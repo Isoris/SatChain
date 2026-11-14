@@ -27,7 +27,7 @@ Sweep (--sweep, D09): min_copies 2 / 3 / 4 x t -> coverage, null, excess, chosen
 Outputs (<dest>/<name>_): thresholds.tsv (t, monomers, HOR coverage, null coverage, null p95, excess, top HOR, plateau, chosen),
 hors.tsv (chosen t: rank, name, pattern, length, copies, coverage, depth, runs), monomer_track.tsv (copy -> monomer at the chosen t).
 usage: 65_hor_mining.py --catalogue <59> --copies <03> [...] --runs id1,id2 --dest <dir> --name <n> [--t-min 0.90 --t-max 0.995 --t-step 0.005]
-       [--max-unit 40] [--min-copies 3] [--min-identity 60] [--max-unique 1500] [--null 20] [--sweep] [--sweep-out path]
+       [--max-unit 40] [--min-copies 3] [--min-identity 80] [--include-truncated] [--max-unique 1500] [--null 20] [--sweep] [--sweep-out path]
 """
 import argparse, collections, csv, os, random
 import numpy as np
@@ -157,7 +157,10 @@ def main():
     ap.add_argument('--dest', required=True); ap.add_argument('--name', required=True)
     ap.add_argument('--t-min', type=float, default=0.90); ap.add_argument('--t-max', type=float, default=0.995); ap.add_argument('--t-step', type=float, default=0.005)
     ap.add_argument('--max-unit', type=int, default=40); ap.add_argument('--min-copies', type=int, default=3); ap.add_argument('--null', type=int, default=20)
-    ap.add_argument('--min-identity', type=float, default=60); ap.add_argument('--max-unique', type=int, default=1500); ap.add_argument('--seed', type=int, default=65)
+    # R6 2026-11-10: confident copies = complete AND identity >= 80 (catalogue n_conf rule; 62 since D07). The default was 60, so weak
+    # (65-80) and junk (60-65) tiles entered the alphabet; --min-identity 60 --include-truncated restores the old behaviour
+    ap.add_argument('--min-identity', type=float, default=80); ap.add_argument('--include-truncated', action='store_true')
+    ap.add_argument('--max-unique', type=int, default=1500); ap.add_argument('--seed', type=int, default=65)
     ap.add_argument('--sweep', action='store_true'); ap.add_argument('--sweep-out', default='')
     a = ap.parse_args(); os.makedirs(a.dest, exist_ok=True); want = a.runs.split(','); rng = random.Random(a.seed)
     runs = {r['run_id']: r for r in csv.DictReader(open(a.catalogue), delimiter='\t') if r['run_id'] in want}
@@ -170,6 +173,7 @@ def main():
             for row in rd:
                 c = row[ix['chrom']]
                 if c not in span or float(row[ix['best_alignment_identity']] or 0) < a.min_identity: continue
+                if not a.include_truncated and 'complete_or_truncated' in ix and row[ix['complete_or_truncated']] != 'complete': continue
                 s, e = int(row[ix['genomic_start_0based']]), int(row[ix['genomic_end']])
                 for rs, re_, rid in span[c]:
                     if s >= rs and e <= re_: cp[rid].append((s, e, row[ix['strand']], row[ix['sequence']].upper())); break

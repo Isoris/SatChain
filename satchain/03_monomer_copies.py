@@ -162,7 +162,8 @@ def same_class(a, b):
 
 # COMPARISON RECOMMENDATION [DESIGN_ONLY]: Keep local per-array classes; test overflow MAX_CLASSES=12 without forced merging and compare greedy vs hierarchical clustering.
 def cluster_copies(copies):
-    """greedy on frequency-ordered seeds; returns list of member-index lists"""
+    """greedy on LENGTH-ordered seeds (longest copy first; the docstring said frequency-ordered until 2026-11-10, R2); returns
+    member-index lists, largest class first"""
     order = sorted(range(len(copies)), key=lambda i: -len(copies[i]))
     reps, lab = [], [-1] * len(copies)
     for i in order:
@@ -468,6 +469,14 @@ def decompose_array(r):
     return out
 
 
+def _park(p):
+    """rename p to p.stale, or p.stale2, p.stale3 ... when an earlier parked copy exists (2026-11-10, R2: os.replace onto p.stale
+    destroyed the outputs parked by an earlier invalidation)"""
+    q = p + '.stale'; k = 1
+    while os.path.exists(q): k += 1; q = f'{p}.stale{k}'
+    os.replace(p, q); return q
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--genome', required=True)
@@ -509,7 +518,7 @@ def main():
         fp_h.update(f"{r['array_id']}\t{r['chrom']}\t{r['start_0based']}\t{r['end']}\t{r['period_mode_bp']}\n".encode())
     fp_h.update(f'seed_multiples={int(a.seed_multiples)}\n'.encode())
     fp_tag = '#fingerprint=' + fp_h.hexdigest()
-    done = set()
+    done = set(); ckstat = {}
     if os.path.exists(ckpt):
         lines = [l.rstrip('\n') for l in open(ckpt)]
         head = lines[0] if lines else ''
@@ -517,9 +526,15 @@ def main():
             why = 'inputs/script changed' if head != fp_tag else 'an output table is missing'
             print(f'    step-03 checkpoint invalid ({why}); previous outputs parked as *.stale, restarting')
             for p in (monp, conp, itp, ckpt, os.path.join(a.out, '03_array_status.tsv')):
-                if os.path.exists(p): os.replace(p, p + '.stale')
+                if os.path.exists(p): _park(p)
         else:
-            done = {l for l in lines[1:] if l}
+            # 2026-11-10 (R2): checkpoint lines are 'array_id<TAB>status<TAB>STATUS_EXTRA...' (bare ids in older checkpoints). The
+            # status table is written only when the step ends, so a killed pass lost the status and CB08 columns of every array it had
+            # finished (v4.7 new03v47_Gar: 529 arrays left as DONE_PREVIOUS_CHECKPOINT with NA columns); they are restored from here.
+            for l in lines[1:]:
+                if not l: continue
+                f = l.split('\t'); done.add(f[0])
+                if len(f) >= 2: ckstat[f[0]] = (f[1], dict(zip(STATUS_EXTRA, f[2:])))
             print(f'    resuming: {len(done)} arrays already decomposed')
     if done:
         # FIX v4.5.1 (audit #7): drop rows of arrays that were only partially
@@ -539,7 +554,7 @@ def main():
         for p in ('03_monomer_copies.pre_family_v3.tsv', '04_class_family_assignments.tsv', '04_satellite_families.tsv',
                   '04_array_dominant_family.tsv', '04_satellite_family_consensuses.fa', '04_consensus_identity_matrix.npy'):
             q = os.path.join(a.out, p)
-            if os.path.exists(q): os.replace(q, q + '.stale')
+            if os.path.exists(q): _park(q)
     # previous per-array statuses (and their CB08 columns) survive a resume (FAILED arrays are retried)
     prevstat = os.path.join(a.out, '03_array_status.tsv')
     if done and os.path.exists(prevstat):
@@ -547,6 +562,9 @@ def main():
             if r['array_id'] in done and r['status'].startswith(('DECOMPOSED', 'NO_MONOMER', 'SKIPPED', 'INVALID')):
                 status[r['array_id']] = r['status']
                 extra[r['array_id']] = {k: r.get(k, 'NA') for k in STATUS_EXTRA}
+    for aid, (sv, xv) in ckstat.items():                                  # R2: the checkpoint record fills what the status table lacks
+        if status.get(aid) == 'DONE_PREVIOUS_CHECKPOINT':
+            status[aid] = sv; extra[aid] = {k: xv.get(k, 'NA') for k in STATUS_EXTRA}
     mode = 'a' if done else 'w'
     mfh = open(monp, mode, newline=''); cfh = open(conp, mode, newline='')
     ifh = open(itp, mode, newline='')
@@ -595,7 +613,7 @@ def main():
                 mfh.flush(); cfh.flush(); ifh.flush()
                 # checkpoint only final outcomes; FAILED arrays are retried on resume
                 if not res['status'].startswith('FAILED'):
-                    ck.write(aid + '\n'); ck.flush()
+                    ck.write('\t'.join([aid, res['status']] + [str(extra[aid].get(k, 'NA')) for k in STATUS_EXTRA]) + '\n'); ck.flush()
                 if ai % 5 == 0 or ai == len(todo):
                     print(f'    {ai}/{len(todo)} arrays, {nrows:,} copies, '
                           f'{res["nlib"]} classes on last array', flush=True)

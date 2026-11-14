@@ -58,6 +58,11 @@ def rng(vals, f=pct):
 def rd(p): return pd.read_csv(p, sep='\t', comment='#') if os.path.exists(p) else None
 
 
+def skip(fig, name):
+    """R6 2026-11-10: no table for any tag -> no figure (before: an empty figure was saved, or rng([]) / min([]) raised ValueError)"""
+    plt.close(fig); print('skipped', name, '(no input table)')
+
+
 # ---- k_choice
 k = rd(f'{V}/lin55/55_K_choice.tsv'); cs = rd(f'{V}/lin55/55_cluster_summary.tsv')
 if k is not None:
@@ -84,7 +89,7 @@ if k is not None:
         cc = cs[(cs.k == 6) & (cs.K == ch)]
         comp = '; ' + ', '.join(f'{r.cluster} = {r.n:,} copies (top {r.top_families.split(";")[0].split(":")[0]})' for r in cc.itertuples())
     banner(fig, '7', f'Step 55, K choice: the k-mer clusters of the sampled monomers of candidate centromeric arrays pass the rule only at K = {ch} '
-                     f'({k[k.chosen == "yes"].note.iloc[0] or "rule"}; ARI {k[k.K == ch].min_ARI_across_k.iloc[0]:.2f}{comp}); {why}; so the clusters are a grouping, not a history')
+                     f'({(lambda v: v if isinstance(v, str) and v else "rule")(k[k.chosen == "yes"].note.iloc[0])}; ARI {k[k.K == ch].min_ARI_across_k.iloc[0]:.2f}{comp}); {why}; so the clusters are a grouping, not a history')
     save(fig, 'k_choice')
 # ---- gene arrays
 fig, axs = plt.subplots(1, len(TAGS), figsize=(5 * len(TAGS), 4), sharey=True); ga_txt = []
@@ -100,39 +105,49 @@ for ax, G in zip(np.atleast_1d(axs), TAGS):
     tidy(ax, f'{SP[G]}: gene array = ratio >= 0.7 AND unit share >= 0.5; area = family bp')
     for lab, c in (('5S rRNA', '#e6a817'), ('tRNA', '#2e86c1'), ('snRNA U1/U2/U4/U5/U6', '#9b59b6'), ('miR-430', '#1e8449'), ('rRNA, other', '#8e5a2b'), ('other gene class', '#999999')): ax.scatter([], [], c=c, label=lab)
     ax.legend(frameon=False, fontsize=7, loc='lower right')
-banner(fig, '4', 'Step 59b, gene arrays: tandem copies of a gene are not satellites; two criteria call ' + ' and '.join(ga_txt) + ' families with gene hits gene arrays (5S rDNA = GarSat49, MacSat06), '
+if not ga_txt: skip(fig, 'gene_arrays')
+else:
+  banner(fig, '4', 'Step 59b, gene arrays: tandem copies of a gene are not satellites; two criteria call ' + ' and '.join(ga_txt) + ' families with gene hits gene arrays (5S rDNA = GarSat49, MacSat06), '
                  'while GarSat04 stays a satellite (a 5S segment in the unit, but no annotated gene)')
-save(fig, 'gene_arrays')
+  save(fig, 'gene_arrays')
 # ---- gates
-fig, axs = plt.subplots(1, len(TAGS), figsize=(5 * len(TAGS), 3.4), sharey=True); gt_def, gt_rng = [], []
+fig, axs = plt.subplots(1, len(TAGS), figsize=(5 * len(TAGS), 3.4), sharey=True); gt_def, gt_rng = [], []; gt_eff = collections.defaultdict(list)
 for ax, G in zip(np.atleast_1d(axs), TAGS):
     s = rd(f'{V}/cat59/59_gates_sweep_{G}.tsv')
     if s is None: continue
     s['pct'] = 100 * s.n_pass_all / s.n_runs; x = np.arange(len(s)); gt_rng += [s.pct.min(), s.pct.max()]
+    for gcol, gname in (('G1_gc_points', 'GC gate G1'), ('G2_identity', 'identity gate G2'), ('G3_band', 'band gate G3')):   # R6 2026-11-10: effect per gate from the table
+        mm = s.groupby(gcol).pct.mean(); gt_eff[gname].append(float(mm.max() - mm.min()))
     col = s.G2_identity.map({80: '#b7d3f6', 85: '#2a78d6', 90: '#0d366b'})
     ax.bar(x, s.pct, color=col, width=0.8); ax.set_ylim(0, 100); ax.set_ylabel('% runs passing G1, G2 and G3'); ax.set_xticks(x); ax.set_xticklabels([f"{r.G1_gc_points}/{r.G2_identity}/{r.G3_band}" for r in s.itertuples()], rotation=90, fontsize=5.5)
     d = s[(s.G1_gc_points == 5) & (s.G2_identity == 85) & (s.G3_band == '0.35-0.65')]
     if len(d): ax.bar(d.index, d.pct, color='#eb6834', width=0.8); ax.text(d.index[0], d.pct.iloc[0] + 2, f'default {d.pct.iloc[0]:.0f} %', fontsize=7, ha='center', color='#eb6834'); gt_def.append(f'{d.pct.iloc[0]:.0f} % ({SP[G]})')
     for v, c in ((80, '#b7d3f6'), (85, '#2a78d6'), (90, '#0d366b')): ax.bar([0], [0], color=c, label=f'G2 identity >= {v}')
     ax.legend(frameon=False, fontsize=7, loc='lower left'); tidy(ax, f'{SP[G]}: G1 GC points / G2 identity / G3 band')
-banner(fig, '3', f'Step 59, QC gates: the default setting (orange) keeps {" and ".join(gt_def)} of the runs; over the 27 settings {min(gt_rng):.0f}-{max(gt_rng):.0f} % pass, '
-                 'and it is the identity gate G2 (80 / 85 / 90 %) that moves the count, not the GC or band gates')
-save(fig, 'gates')
+if not gt_rng: skip(fig, 'gates')
+else:
+  banner(fig, '3', f'Step 59, QC gates: the default setting (orange) keeps {" and ".join(gt_def)} of the runs; over the 27 settings {min(gt_rng):.0f}-{max(gt_rng):.0f} % pass, '
+                 + (lambda e: f'the setting of the {e[0][0]} moves the count most (mean pass share spans up to {e[0][1]:.0f} points), '
+                              + ', '.join(f'{n} {v:.0f}' for n, v in e[1:]) + ' points')(sorted(((n, max(v)) for n, v in gt_eff.items()), key=lambda t: -t[1])))
+                 # R6 2026-11-10: was hard-coded 'the identity gate G2 moves the count, not the GC or band gates'; v4.7: G2 21-29, G1 14-15 points
+  save(fig, 'gates')
 # ---- val56
-fig, axs = plt.subplots(1, 3, figsize=(10, 3.2)); v_kept, v_old, v_add = [], [], []
+fig, axs = plt.subplots(1, 3, figsize=(10, 3.2)); v_kept, v_old, v_add, v_q = [], [], [], []
 for G in TAGS:
     b = rd(f'{V}/hmm56_{G}/val56_benchmark_{G}.tsv')
     if b is None: continue
-    v_kept += list(b.runs_kept / b.runs_total); v_old += list(b.frac_36_bp_kept.clip(upper=1)); v_add += list(b.added_beyond_36_Mb)
+    v_q += list(b.q); v_kept += list(b.runs_kept / b.runs_total); v_old += list(b.frac_36_bp_kept.clip(upper=1)); v_add += list(b.added_beyond_36_Mb)
     axs[0].plot(b.q, 100 * b.runs_kept / b.runs_total, 'o-', color=HAP[G], label=SP[G]); axs[1].plot(b.q, b.added_beyond_36_Mb, 'o-', color=HAP[G]); axs[2].plot(b.q, 100 * b.frac_36_bp_kept, 'o-', color=HAP[G])
 axs[0].set_ylabel('% HMM runs kept'); axs[1].set_ylabel('Mb added beyond v4.5'); axs[2].set_ylabel('% of v4.5 bp kept')
 for ax, t in zip(axs, ('runs kept', 'sequence added', 'old sequence kept (summed per run; > 100 % = overlapping runs)')): ax.set_xlabel('background quantile q'); tidy(ax, t)
 axs[0].legend(frameon=False, fontsize=7)
-banner(fig, '2', f'val56, background check: every run is re-tested against windows outside all candidate intervals; at q = 0.8-0.95 {rng(v_kept)} % of the runs survive, '
+if not v_kept: skip(fig, 'val56')
+else:
+  banner(fig, '2', f'val56, background check: every run is re-tested against windows outside all candidate intervals; at q = {rng(v_q, lambda v: f"{v:g}")} {rng(v_kept)} % of the runs survive, '
                  f'{rng(v_old)} % of the v4.5 satellite sequence is kept and {rng(v_add, lambda v: f"{v:.1f}")} Mb is new, so the check removes little and the quantile is not a sensitive choice')
-save(fig, 'val56')
+  save(fig, 'val56')
 # ---- band test
-fig, ax = plt.subplots(figsize=(6, 3.4)); bt_cliff, bt_null = [], []
+fig, ax = plt.subplots(figsize=(6, 3.4)); bt_cliff, bt_null = [], []; cut_x = None
 for G in TAGS:
     t = rd(f'{V}/benchmarks/threshold_band_test_{G}_summary.tsv')
     if t is None: continue
@@ -140,16 +155,22 @@ for G in TAGS:
     bt_cliff += list(bands[bands.band.isin(('0.30-0.32', '0.32-0.34'))].tandem_above_null_p95); bt_null += list(t[t.band == 'random_outside_arrays'].tandem_above_null_p95); ax.plot(x + (0.08 if G == 'Mac' else -0.08), 100 * bands.tandem_above_null_p95, 'o-', color=HAP[G], label=f'{SP[G]} (above null p95)')
     nullv = 100 * t[t.band == 'random_outside_arrays'].tandem_above_null_p95.iloc[0]; ax.axhline(nullv, color=HAP[G], ls=':', lw=0.8)
     ax.set_xticks(x); ax.set_xticklabels(bands.band)
-ax.axvline(2.5, color=INK2, ls='--', lw=0.8); ax.text(2.55, 8, 'old cut 0.34', fontsize=7, color=INK2); ax.set_ylabel('% windows tandem on the sequence'); ax.set_xlabel('lag-identity band of the v4.5 scan'); ax.legend(frameon=False, fontsize=7); tidy(ax, 'dotted: random windows outside arrays, runs and TRF')
-banner(fig, '1', f'Band test: the old lag-identity cut (0.34) lost real satellite; windows just below it, at 0.30-0.34, are tandem on the sequence in {rng(bt_cliff)} % of cases, '
+    lo_b = [float(str(v).split('-')[0]) for v in bands.band]; above = [i for i, v in enumerate(lo_b) if v >= 0.34 - 1e-9]
+    if above: cut_x = above[0] - 0.5                     # R6 2026-11-10: between the last band below 0.34 and the first band from 0.34
+if cut_x is not None: ax.axvline(cut_x, color=INK2, ls='--', lw=0.8); ax.text(cut_x + 0.05, 8, 'old cut 0.34', fontsize=7, color=INK2)
+ax.set_ylabel('% windows tandem on the sequence'); ax.set_xlabel('lag-identity band of the v4.5 scan'); ax.legend(frameon=False, fontsize=7); tidy(ax, 'dotted: random windows outside arrays, runs and TRF')
+if not bt_null: skip(fig, 'band_test')
+else:
+  banner(fig, '1', f'Band test: the old lag-identity cut (0.34) lost real satellite; windows just below it, at 0.30-0.34, are tandem on the sequence in {rng(bt_cliff)} % of cases, '
                  f'random windows in {rng(bt_null)} %')
-save(fig, 'band_test')
+  save(fig, 'band_test')
 # ---- interruptions
-fig, axs = plt.subplots(1, len(TAGS), figsize=(5.5 * len(TAGS), 3.6), sharey=True); it_txt = []
+fig, axs = plt.subplots(1, len(TAGS), figsize=(5.5 * len(TAGS), 3.6), sharey=True); it_txt = []; it_min = []
 for ax, G in zip(np.atleast_1d(axs), TAGS):
     s = rd(f'{V}/cat59/59e_sweep_{G}.tsv')
     if s is None: continue
     tot = s.groupby(['class_cut', 'intrinsic_cut', 'max_gap']).Mb.first(); tsh = s[s['class'] == 'TE_insertion'].groupby(['class_cut', 'intrinsic_cut', 'max_gap']).Mb_class.sum() / tot
+    it_min.append(float(tsh.min()))
     it_txt.append(f'{100 * tsh.min():.0f}-{100 * tsh.max():.0f} % of the {tot.min():.1f}-{tot.max():.1f} Mb in {SP[G]}')
     s['setting'] = s.class_cut.astype(str) + '/' + s.intrinsic_cut.astype(str) + '/' + (s.max_gap // 1000).astype(str) + 'k'; piv = s.pivot_table(index='setting', columns='class', values='Mb_class', aggfunc='sum').fillna(0)
     piv = piv.loc[sorted(piv.index, key=lambda v: (float(v.split('/')[0]), float(v.split('/')[1]), int(v.split('/')[2][:-1])))]
@@ -157,10 +178,13 @@ for ax, G in zip(np.atleast_1d(axs), TAGS):
     bottom = np.zeros(len(piv))
     for c in [c for c in cols if c in piv]: ax.bar(np.arange(len(piv)), piv[c], bottom=bottom, color=cols[c], label=c, width=0.85); bottom += piv[c].values
     ax.set_xticks(np.arange(len(piv))); ax.set_xticklabels(piv.index, rotation=90, fontsize=5.5); ax.set_ylabel('Mb of interruptions'); tidy(ax, f'{SP[G]}: class cut / intrinsic cut / max gap')
-axs[0].legend(frameon=False, fontsize=6.5)
-banner(fig, '6', 'Step 59e, interruptions: what sits between two consecutive runs of the same family is mostly inserted TEs (' + '; '.join(it_txt) + ' over the 27 settings); '
+np.atleast_1d(axs)[0].legend(frameon=False, fontsize=6.5)    # R6 2026-11-10: axs is a single Axes with one tag
+if not it_txt: skip(fig, 'interruptions')
+else:
+  banner(fig, '6', 'Step 59e, interruptions: what sits between two consecutive runs of the same family is ' + ('mostly inserted TEs' if min(it_min) >= 0.5 else 'inserted TEs in a share that depends on the setting')
+                 + ' (' + '; '.join(it_txt) + ' over the 27 settings); '   # R6 2026-11-10: 'mostly' only when TE_insertion >= 50 % in every setting (Mac v4.7: 13-76 %)
                  'the rest is intron or unannotated sequence, and the wider the allowed gap, the more non-TE sequence is swept in')
-save(fig, 'interruptions')
+  save(fig, 'interruptions')
 # ---- order 2
 o = rd(f'{V}/cat53/o2/53b_o2_sweep.tsv')
 if o is not None:
@@ -185,6 +209,8 @@ for G in TAGS:
         ax.bar([x, x + 1, x + 2], vals, color=c, width=0.9, label=rule if G == TAGS[0] else None); ticks += [(x + 1, f'{SP[G]}\n{rule.split(" (")[0][:14]}')]; x += 4
 ax.set_xticks([t[0] for t in ticks]); ax.set_xticklabels([t[1] for t in ticks], fontsize=6.5); ax.set_ylabel('TE insertions, % of run bp'); ax.legend(frameon=False, fontsize=7); tidy(ax, 'three bars per group = intrinsic cut 0.2 / 0.3 / 0.5')
 f1 = lambda v: f'{v:.1f}'
-banner(fig, '5', f'Step 59c, TE layer: how a TE label is carried into a run matters more than the intrinsic cut; TE insertions are {rng(te_v["cat59_minrule"], f1)} % of the run sequence under the v4.6 rule '
+if not (te_v['cat59_minrule'] and te_v['cat59']): skip(fig, 'te_layer')
+else:
+  banner(fig, '5', f'Step 59c, TE layer: how a TE label is carried into a run matters more than the intrinsic cut; TE insertions are {rng(te_v["cat59_minrule"], f1)} % of the run sequence under the v4.6 rule '
                  f'but {rng(te_v["cat59"], f1)} % when the feature must cover >= 50 % of the copy (both species, cuts 0.2-0.5)')
-save(fig, 'te_layer')
+  save(fig, 'te_layer')

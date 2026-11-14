@@ -15,11 +15,22 @@ Per run, from its step-03 copies (exact duplicate tiles dropped, audit CB01):
   EDTA overlap fraction on the clipped union of features (<= 1; NOT TE embedding: EDTA labels satellites as TE)
 Overlapping runs (existing vs new source) are resolved before anything is counted (audit C08): same family -> one merged run, different
 families -> the run with fewer confident copies is trimmed to the other's edge; column overlap_note records it.
-Gene arrays are called HERE, before tiers and the centromere flag (audit C04): 59b_gene_arrays.classify() gives element_class =
+Gene arrays are called HERE, before tiers and the centromere flag (audit C04): 59b_gene_arrays.classify() gives element_class_59b =
 gene_array:<class> (observed/expected bp ratio >= 0.7 AND >= 0.5 of the units carry a hit), gene_related:<class> (ratio >= 0.2) or
 satellite; gene_flag = <class> for both gene_array and gene_related families (audit C25).
-Tiers by cumulative share of the SATELLITE bp (gene arrays excluded; tier 'gene_array'), families ranked by bp: core (first 50 %),
-major (to 90 %), minor (to 99 %), rare. 59d recomputes them after the NewSat grouping.
+LABEL OF RECORD (2026-11-10, author choices A-E, docs/decisions/CLASSIFICATION_CHOICES_2026-11-09.md). Two passes, not circular:
+  pass 1 (no --unit-content): element_class = the 59b label (as in v4.7); 59d then gives family_v46; 59g reads this pass-1 catalogue
+          (its 59b label from element_class_59b) and writes the unit-content decision per family_v46.
+  pass 2 (--unit-content <59g dir> --hand-decisions docs/decisions/hand_decisions.tsv --family-v46-from <pass-1 catalogue>):
+          same runs (checked: every run must be in the pass-1 catalogue), element_class from the hand decision, else the 59g decision,
+          else (family without a 59g row) the 59b label; column label_source says which. Mapping (classify_rules.label_of_record):
+          gene_array -> gene_array:<class>; satellite and gene_derived_satellite -> satellite (choice B: column sequence_origin =
+          5S-derived / tRNA-derived / none); unresolved -> 'unresolved' (choice C: causes A and C, column unresolved_cause; outside
+          satellite Mb, gene-array Mb, tiers and both centromere columns). unit_subtype = gene_plus_spacer / long_unit_carrying_gene
+          for gene arrays (choice D), unit_te_frac = 59g TE fraction of the unit. 59b stays in element_class_59b and gene_flag.
+  45S rDNA (choice E): 59_rDNA45S_<G>.tsv (barrnap 18S / 5.8S / 28S features, loci) and 59_rDNA45S_record_<G>.tsv (one record).
+Tiers by cumulative share of the SATELLITE bp (gene arrays and unresolved excluded; tier 'gene_array' / 'unresolved'), families ranked
+by bp: core (first 50 %), major (to 90 %), minor (to 99 %), rare. 59d recomputes them after the NewSat grouping.
 Sequence cluster (was 'lineage'; 2026-11-01: the k-mer clustering of step 55 is a composition cluster of monomers, not an evolutionary
 lineage): column seq_cluster from the 55d table when given ('none' otherwise); 59f_apply_clusters.py can add it later.
 Centromere location (L1 only): putative_centromeric_array_L1 = satellite run overlapping the step-31 candidate interval (as before;
@@ -30,6 +41,7 @@ Outputs: 59_catalogue_<G>.tsv, 59_catalogue_<G>.bed (BED9 by seq_cluster), 59_fa
 59b_gene_arrays_<G>.tsv (+ _sweep), 59_gates_sweep_<G>.tsv, 59_dropped_runs_<G>.tsv
 usage: 59_final_catalogue.py <G> <pipeline out> <hmm56 dir> <new03 dir|-> <hmm56new dir|-> <famnew tsv|-> <cluster tsv|-> <func folder> <genome fasta> <dest>
        [--overlays <annotation_overlays/G>] [--carry-new <draft catalogue>] [--validated-name 56_runs_validated_q0.9.bed]
+       [--unit-content <59g dir> --hand-decisions <tsv> --family-v46-from <pass-1 59_catalogue_<G>.tsv>]   (pass 2)
 --carry-new: rows of source 'new' are taken from an earlier catalogue when the new-array 03 table is lost (Mac, 2026-10-31); they are
 flagged carried_from and get no copy-level recomputation.
 """
@@ -37,10 +49,14 @@ import sys, os, csv, collections, bisect, gzip, argparse, importlib.util
 csv.field_size_limit(1 << 30)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from satpaths import func_path
+import classify_rules as CR
 ap = argparse.ArgumentParser()
 for k in ('G', 'OUT', 'H', 'N03', 'HN', 'FAMNEW', 'CLUS', 'FUNC', 'FA', 'DEST'): ap.add_argument(k)
 ap.add_argument('--overlays', default=''); ap.add_argument('--carry-new', default=''); ap.add_argument('--validated-name', default='56_runs_validated_q0.9.bed')
 ap.add_argument('--gene-cut', type=float, default=0.7); ap.add_argument('--unit-cut', type=float, default=0.5)
+ap.add_argument('--unit-content', default='', help='59g table (file, or folder holding 59g_unit_content_<G>.tsv): pass 2, label of record = 59g decision')
+ap.add_argument('--hand-decisions', default='', help='docs/decisions/hand_decisions.tsv: author decisions, override the 59g label (pass 2)')
+ap.add_argument('--family-v46-from', default='', help='pass-1 catalogue after 59d (59_catalogue_<G>.tsv): maps each run to family_v46, the id 59g is keyed on')
 a = ap.parse_args(); G, OUT, H, N03, HN, FAMNEW, CLUS, FUNC, FA, DEST = [getattr(a, k) for k in ('G', 'OUT', 'H', 'N03', 'HN', 'FAMNEW', 'CLUS', 'FUNC', 'FA', 'DEST')]
 os.makedirs(DEST, exist_ok=True); P = os.path.join(OUT, f'fClaHyb_{G}_satellites'); N03 = '' if N03 == '-' else N03; HN = '' if HN == '-' else HN
 OVL = a.overlays or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(FUNC))), 'satellite_FISH', 'annotation_overlays', G)
@@ -51,6 +67,24 @@ if CLUS and CLUS != '-':
 famnew = {}
 if FAMNEW and FAMNEW != '-' and os.path.exists(FAMNEW):
     for r in csv.DictReader(open(FAMNEW), delimiter='\t'): famnew[(r['array_id'], r['monomer_class'])] = r['family']
+# ---- pass 2 inputs (label of record, 2026-11-10): 59g decision + hand decisions, keyed on family_v46 (from the pass-1 catalogue)
+UC, HAND, FV46 = {}, {}, {}
+if (a.unit_content or a.hand_decisions) and not a.family_v46_from:
+    raise SystemExit('--unit-content / --hand-decisions need --family-v46-from <pass-1 catalogue after 59d>: 59g and the hand decisions are keyed on family_v46')
+if a.unit_content:
+    p = os.path.join(a.unit_content, f'59g_unit_content_{G}.tsv') if os.path.isdir(a.unit_content) else a.unit_content.format(G=G)
+    UC = {r['family']: r for r in csv.DictReader(open(p, encoding='utf-8'), delimiter='\t')}
+    if UC and 'unresolved_cause' not in next(iter(UC.values())):
+        raise SystemExit(f'{p} predates the 2026-11-10 59g rule (no unresolved_cause column): rerun 59g_unit_content.py')
+    print(f'unit content (59g): {len(UC)} families from {p}', flush=True)
+if a.hand_decisions:
+    for r in csv.DictReader(open(a.hand_decisions, encoding='utf-8'), delimiter='\t'):
+        if r['haplotype'] == G: HAND[r['family']] = r
+    hd_txt = ', '.join(f"{k} -> {v['hand_decision']}" for k, v in HAND.items()) or 'none'
+    print(f'hand decisions for {G}: {len(HAND)} ({hd_txt})', flush=True)
+if a.family_v46_from:
+    for r in csv.DictReader(open(a.family_v46_from, encoding='utf-8'), delimiter='\t'):
+        FV46[(r['chrom'], int(r['start0']), int(r['end']), r['array_id'])] = r['family_v46']
 
 
 def load_copies(path, keep):
@@ -113,14 +147,21 @@ for c in te:                                                # clipped union (C11
     te[c] = m
 cen = collections.defaultdict(list)
 for r in csv.DictReader(open(os.path.join(P, '31_centromere_summary.tsv')), delimiter='\t'): cen[r['chrom']].append((int(r['cen_start_0based']), int(r['cen_end'])))
+for c in cen: cen[c].sort()                                 # ov() bisects: the list must be sorted (file order is not guaranteed)
 
 
 def ov(d, c, s, e):
-    v = d.get(c, []); i = bisect.bisect_left(v, (s - 2000000, 0)); t = 0
+    """bp of [s, e) covered by the sorted intervals of d[c]. The scan starts at the first interval that can still reach s: start >= s -
+    (longest interval of the chromosome). The old fixed 2-Mb look-back missed a longer interval (no such interval on fClaHyb: longest
+    merged EDTA 0.92 Mb, longest step-31 interval 1.58 Mb; R5 review 2026-11-10, no output change)."""
+    v = d.get(c, [])
+    if not v: return 0
+    w = MAXLEN.setdefault((id(d), c), max(x[1] - x[0] for x in v)); i = bisect.bisect_left(v, (s - w, -1)); t = 0
     for x in v[i:]:
         if x[0] >= e: break
         t += max(0, min(e, x[1]) - max(s, x[0]))
     return t
+MAXLEN = {}
 
 
 fai = {l.split()[0]: list(map(int, l.split()[1:5])) for l in open(FA + '.fai')}; fh_ = open(FA, 'rb')
@@ -210,8 +251,38 @@ spec = importlib.util.spec_from_file_location('ga', os.path.join(os.path.dirname
 calls, sweep = ga.classify(rows, G, OVL, cut=a.gene_cut, unit_cut=a.unit_cut)
 ga.write(calls, sweep, os.path.join(DEST, f'59b_gene_arrays_{G}.tsv'))
 for r in rows:
-    cl = calls.get(r['family']); r['element_class'] = cl['element_class'] if cl else 'satellite'; r['gene_flag'] = cl['gene_flag'] if cl else 'none'
-    r['seq_cluster'] = clus.get(r['family'], 'none') if r['element_class'] == 'satellite' else 'na'
+    cl = calls.get(r['family']); r['element_class_59b'] = cl['element_class'] if cl else 'satellite'; r['gene_flag'] = cl['gene_flag'] if cl else 'none'
+# ---- label of record (2026-11-10, author choices A-D): pass 1 (no --unit-content) = the 59b label as before; pass 2 = 59g decision,
+# overridden by the hand decisions, per family_v46. element_class: gene_array:<class> / satellite (incl. gene-derived satellites) /
+# unresolved (causes A and C: outside satellite Mb, gene-array Mb and centromere candidacy). 59b stays in element_class_59b.
+if FV46:
+    miss = [(r['chrom'], r['start0'], r['end'], r['array_id']) for r in rows if (r['chrom'], r['start0'], r['end'], r['array_id']) not in FV46]
+    if miss: raise SystemExit(f'{len(miss)} runs not in the pass-1 catalogue {a.family_v46_from} (pass 1 and pass 2 must use the same inputs), e.g. {miss[:3]}')
+    for r in rows: r['family_v46'] = FV46[(r['chrom'], r['start0'], r['end'], r['array_id'])]
+    fam59b = collections.defaultdict(collections.Counter)
+    for r in rows: fam59b[r['family_v46']][r['element_class_59b']] += r['bp']
+    fam59b = {f: c.most_common(1)[0][0] for f, c in fam59b.items()}
+    for f in HAND:
+        if f not in fam59b: print(f'WARNING hand decision for {f} ({G}): family not in this catalogue', flush=True)
+    nouc = sorted({r['family_v46'] for r in rows} - set(UC)) if UC else []
+    if UC and nouc: print(f'{len(nouc)} families without a 59g row keep the 59b label (label_source 59b_no_unit_content), e.g. {nouc[:5]}', flush=True)
+for r in rows:
+    if not FV46:
+        r.update(element_class=r['element_class_59b'], label_source='59b', unit_content_rule='NA', hand_decision='none', unresolved_cause='none',
+                 sequence_origin='not_assessed', unit_subtype='not_assessed', unit_te_frac='NA')
+        continue
+    fv = r['family_v46']; g = UC.get(fv); h = HAND.get(fv); b = fam59b[fv]
+    if h: lab, src = h['hand_decision'], 'hand_decision'
+    elif g: lab, src = g['unit_content_rule'], '59g'
+    else: lab, src = ('gene_array' if b.startswith('gene_array') else 'satellite'), '59b_no_unit_content'
+    r['element_class'] = CR.label_of_record(lab, b, g['gene_best_class'] if g else '', g.get('top_class_59b', '') if g else '')
+    r['label_source'] = src; r['unit_content_rule'] = g['unit_content_rule'] if g else 'NA'; r['hand_decision'] = h['hand_decision'] if h else 'none'
+    r['unresolved_cause'] = ((g['unresolved_cause'] or 'NA') if g else 'NA') if r['element_class'] == 'unresolved' else 'none'
+    r['sequence_origin'] = CR.sequence_origin(g['sequence_axis'], g['gene_best_class']) if g else 'not_assessed'
+    r['unit_subtype'] = CR.unit_subtype(r['element_class'], g['unit_organization'] if g else '')
+    r['unit_te_frac'] = g['te_frac'] if g else 'NA'
+for r in rows:
+    r['seq_cluster'] =clus.get(r['family'], 'none') if r['element_class'] == 'satellite' else 'na'
     r['EDTA_overlap_fraction'] = round(min(1.0, ov(te, r['chrom'], r['start0'], r['end']) / r['bp']), 3)
     r['putative_centromeric_array_L1'] = ('yes' if ov(cen, r['chrom'], r['start0'], r['end']) > 0 else 'no') if r['element_class'] == 'satellite' else 'na'
     r['evidence'] = 'L1'
@@ -236,10 +307,11 @@ tot = sum(fbp.values()); cum = 0; tier = {}
 for f, b in fbp.most_common():
     cum += b; frac_before = (cum - b) / tot
     tier[f] = 'core' if frac_before < 0.5 else 'major' if frac_before < 0.9 else 'minor' if frac_before < 0.99 else 'rare'
-for r in rows: r['tier'] = tier.get(r['family'], 'gene_array')
+for r in rows: r['tier'] = tier.get(r['family'], r['element_class'].split(':')[0])      # non-satellite: 'gene_array' or 'unresolved'
 cols = ['run_id', 'subgenome', 'chrom', 'start0', 'end', 'bp', 'source', 'array_id', 'array_id_v46', 'gap_segment', 'unit_bp', 'unit_class', 'n_conf', 'n_weak', 'n_junk',
         'mean_identity_conf', 'reverse_fraction', 'run_GC', 'consensus_GC', 'G1', 'G2', 'G3', 'gates_passed', 'dominant_class', 'family', 'element_class', 'gene_flag', 'seq_cluster',
-        'EDTA_overlap_fraction', 'putative_centromeric_array_L1', 'cen_candidate_ror', 'tier', 'overlap_note', 'carried_from', 'evidence']
+        'EDTA_overlap_fraction', 'putative_centromeric_array_L1', 'cen_candidate_ror', 'tier', 'overlap_note', 'carried_from', 'evidence',
+        'element_class_59b', 'label_source', 'unit_content_rule', 'hand_decision', 'unresolved_cause', 'sequence_origin', 'unit_subtype', 'unit_te_frac'] + (['family_v46'] if FV46 else [])
 for r in rows: r.setdefault('carried_from', 'none')
 with open(os.path.join(DEST, f'59_catalogue_{G}.tsv'), 'w', newline='') as fh:
     w = csv.DictWriter(fh, fieldnames=cols, delimiter='\t', lineterminator='\n', extrasaction='ignore'); w.writeheader(); w.writerows(rows)
@@ -261,9 +333,18 @@ S = collections.Counter(); B = collections.Counter()
 for r in rows:
     for kk in (('source', r['source']), ('unit_class', r['unit_class']), ('element_class', r['element_class'].split(':')[0]), ('seq_cluster', r['seq_cluster']), ('tier', r['tier']),
                ('gates_passed', r['gates_passed']), ('putative_centromeric_array_L1', r['putative_centromeric_array_L1']), ('cen_candidate_ror', r['cen_candidate_ror']),
-               ('overlap_note', r['overlap_note'].split(':')[0])):
+               ('overlap_note', r['overlap_note'].split(':')[0]), ('element_class_59b', r['element_class_59b'].split(':')[0]), ('label_source', r['label_source']),
+               ('unresolved_cause', r['unresolved_cause']), ('sequence_origin', r['sequence_origin']), ('unit_subtype', r['unit_subtype'])):
         S[kk] += 1; B[kk] += r['bp']
 with open(os.path.join(DEST, f'59_summary_{G}.tsv'), 'w') as fh:
     fh.write('kind\tvalue\tn_runs\tMb\n')
     for kk in sorted(S, key=str): fh.write(f'{kk[0]}\t{kk[1]}\t{S[kk]}\t{B[kk] / 1e6:.3f}\n')
+# ---- 45S rDNA (author choice E): barrnap 18S / 5.8S / 28S coordinates, one record per genome; L1 location only, no new method.
+#      The 45S unit (> 10 kb) is longer than any SatChain scan looks for and the assembly holds collapsed copies: the record says so.
+feats45, rec45 = ga.rdna45s(G, OVL)
+with open(os.path.join(DEST, f'59_rDNA45S_{G}.tsv'), 'w', newline='') as fh:
+    w = csv.DictWriter(fh, fieldnames=list(feats45[0]) if feats45 else ['chrom'], delimiter='\t', lineterminator='\n'); w.writeheader(); w.writerows(feats45)
+with open(os.path.join(DEST, f'59_rDNA45S_record_{G}.tsv'), 'w', newline='') as fh:
+    w = csv.DictWriter(fh, fieldnames=list(rec45), delimiter='\t', lineterminator='\n'); w.writeheader(); w.writerow(rec45)
+print(G, '45S rDNA record:', rec45['record_text'], flush=True)
 print(G, len(rows), 'runs,', round(sum(r['bp'] for r in rows) / 1e6, 3), 'Mb (satellite families', round(tot / 1e6, 3), 'Mb);', len(dropped), 'runs dropped'); print(open(os.path.join(DEST, f'59_summary_{G}.tsv')).read())

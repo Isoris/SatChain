@@ -18,12 +18,20 @@ Per haplotype <dest>/<G>/:
   family_metrics.tsv, unit_content.tsv     copies of the 59h and 59g tables for lookup
   igv_session.xml, README.md
 usage: igv_tracks_v47.py <final dir> <annotation root> <v4.5 out root> <loci tsv> <dest> [--tags Gar,Mac]
+       [--catalogue <dir>] [--unit-content <dir>] [--metrics <dir>] [--runs-of-record <dir>]   (defaults: the v4.7 final sub-folders)
+2026-11-10 (R5): with a 59 v4.8 catalogue (column label_source) the decision colour is the label of record (element_class: satellite /
+gene_array / unresolved; satellite with a sequence_origin shown as gene_derived_satellite); the GFF carries element_class_59b,
+label_source, sequence_origin, unit_subtype, unresolved_cause. Unresolved runs are their own locus class in loci_top3 (they were
+labelled 'satellite array'); a gene_related locus is 'gene-related satellite' (the old label said 'tRNA-derived' for every class).
+The 'loci tsv' argument is not read (kept for the command line of record).
 """
 import sys, os, csv, argparse, collections, shutil, colorsys
 ap = argparse.ArgumentParser(); ap.add_argument('final'); ap.add_argument('ann'); ap.add_argument('out45'); ap.add_argument('loci'); ap.add_argument('dest'); ap.add_argument('--tags', default='Gar,Mac')
+ap.add_argument('--catalogue', default=''); ap.add_argument('--unit-content', default=''); ap.add_argument('--metrics', default=''); ap.add_argument('--runs-of-record', default='')
 a = ap.parse_args(); tags = a.tags.split(',')
+CATD = a.catalogue or f'{a.final}/cat59'; UCD = a.unit_content or f'{a.final}/unit_content_2026-11-07'; METD = a.metrics or f'{a.final}/family_metrics_2026-11-07'; RORD = a.runs_of_record or f'{a.final}/runs_of_record'
 DEC = {'satellite': (138, 28, 43), 'gene_array': (17, 17, 17), 'gene_derived_satellite': (217, 119, 6), 'unresolved': (111, 66, 193)}
-LOC = {'satellite array': (138, 28, 43), 'tandem gene array': (17, 17, 17), 'gene-related satellite (tRNA-derived)': (154, 107, 0), 'minisatellite cluster': (74, 93, 138)}
+LOC = {'satellite array': (138, 28, 43), 'tandem gene array': (17, 17, 17), 'gene-related satellite': (154, 107, 0), 'minisatellite cluster': (74, 93, 138), 'unresolved': (111, 66, 193)}
 def rgb(t): return ','.join(map(str, t))
 def pal(n):
     """n distinct colours, evenly spaced hues, two lightness levels so neighbours differ."""
@@ -34,9 +42,10 @@ def pal(n):
 for G in tags:
     D = os.path.join(a.dest, G); os.makedirs(D, exist_ok=True)
     fa = f'{a.ann}/fClaHyb_{G}/fClaHyb_{G}_genome/fClaHyb_{G}_LG.fa'; sizes = {l.split()[0]: int(l.split()[1]) for l in open(fa + '.fai')}
-    cat = list(csv.DictReader(open(f'{a.final}/cat59/59_catalogue_{G}.tsv'), delimiter='\t'))
-    g59 = {r['family']: r for r in csv.DictReader(open(f'{a.final}/unit_content_2026-11-07/59g_unit_content_{G}.tsv'), delimiter='\t')}
-    met = {r['family']: r for r in csv.DictReader(open(f'{a.final}/family_metrics_2026-11-07/59h_family_metrics_{G}.tsv'), delimiter='\t')}
+    cat = list(csv.DictReader(open(f'{CATD}/59_catalogue_{G}.tsv'), delimiter='\t'))
+    g59 = {r['family']: r for r in csv.DictReader(open(f'{UCD}/59g_unit_content_{G}.tsv'), delimiter='\t')}
+    met = {r['family']: r for r in csv.DictReader(open(f'{METD}/59h_family_metrics_{G}.tsv'), delimiter='\t')}
+    v48 = bool(cat) and 'label_source' in cat[0]
     fam = lambda r: r['family_v46'] or r['family']
     fbp = collections.Counter()
     for r in cat:
@@ -51,7 +60,10 @@ for G in tags:
         dens = collections.Counter()
         for i, r in enumerate(cat, 1):
             f = fam(r); g = g59.get(f, {}); m = met.get(f, {}); c, s, e = r['chrom'], int(r['start0']), int(r['end']); name = r.get('name_v46') or f
-            dec = g.get('unit_content_rule', 'satellite' if r['element_class'] == 'satellite' else 'gene_array')
+            if v48:       # label of record of the catalogue
+                dec = r['element_class'].split(':')[0]
+                if dec == 'satellite' and r['sequence_origin'] not in ('none', 'not_assessed', ''): dec = 'gene_derived_satellite'
+            else: dec = g.get('unit_content_rule', 'satellite' if r['element_class'] == 'satellite' else 'gene_array')
             ga = r['element_class'].startswith('gene_array')
             attrs = [('ID', f'{G}_R{i:05d}'), ('Name', name), ('family', f), ('element_class', r['element_class']), ('gene_flag', r['gene_flag']), ('unit_content_rule', dec),
                      ('sequence_axis', g.get('sequence_axis', '')), ('unit_organization', g.get('unit_organization', '')), ('gene_class', g.get('gene_best_class', '')), ('gene_identity', g.get('gene_best_ident', '')),
@@ -60,6 +72,7 @@ for G in tags:
                      ('putative_centromeric_array_L1', r['putative_centromeric_array_L1']), ('cen_candidate_ror', r['cen_candidate_ror']), ('EDTA_overlap_fraction', r['EDTA_overlap_fraction']),
                      ('family_total_bp', m.get('total_bp', '')), ('family_genome_pct', m.get('genome_pct', '')), ('family_n_loci', m.get('n_loci', '')), ('family_divergence_pct', m.get('divergence_pct', '')),
                      ('homolog_other_haplotype', m.get('homolog_other_haplotype', '')), ('source', r['source']), ('array_id', r['array_id_v46'] or r['array_id'])]
+            if v48: attrs += [(k, r[k]) for k in ('element_class_59b', 'label_source', 'sequence_origin', 'unit_subtype', 'unresolved_cause')]
             gff.write(f"{c}\tSatChain_v4.7\t{'tandem_gene_array' if ga else 'satellite_DNA'}\t{s + 1}\t{e}\t.\t.\t.\t" + ';'.join(f'{k}={v}' for k, v in attrs if v not in ('', None)) + '\n')
             rc = (17, 17, 17) if ga else col.get(f, (160, 160, 160))
             bf.write(f'{c}\t{s}\t{e}\t{name}\t{min(1000, int(r["n_conf"]))}\t.\t{s}\t{e}\t{rgb(rc)}\n')
@@ -87,15 +100,15 @@ for G in tags:
                 bp = sum(int(r['bp']) for r in L); comp = collections.Counter()
                 for r in L:
                     lab = r['element_class'] if r['element_class'] != 'satellite' else ('minisat' if r['unit_class'] != 'satellite' else 'satellite')
-                    if r['gene_flag'].startswith('gene_related'): lab = 'gene_related'
+                    if r['gene_flag'].startswith('gene_related') and r['element_class'] == 'satellite': lab = 'gene_related'
                     comp[lab] += int(r['bp'])
                 t = comp.most_common(1)[0][0]
-                lc = 'tandem gene array' if t.startswith('gene_array') else 'gene-related satellite (tRNA-derived)' if t == 'gene_related' else 'minisatellite cluster' if t == 'minisat' else 'satellite array'
+                lc = 'tandem gene array' if t.startswith('gene_array') else 'unresolved' if t == 'unresolved' else 'gene-related satellite' if t == 'gene_related' else 'minisatellite cluster' if t == 'minisat' else 'satellite array'
                 s, e = int(L[0]['start0']), max(int(r['end']) for r in L)
                 fh.write(f"{c}\t{s}\t{e}\t{k}:{lc.split(' (')[0].replace(' ', '_')}:{bp // 1000}kb\t{min(1000, bp // 1000)}\t.\t{s}\t{e}\t{rgb(LOC[lc])}\n")
     with open(f'{D}/candidate_centromere_intervals.bed', 'w') as fh:
         fh.write(f'track name="candidate centromere intervals, June synteny BED ({G})" description="support = satellite share inside; location call only" visibility=2 color=0,0,0\n')
-        for r in csv.DictReader(open(f'{a.final}/runs_of_record/{G}/centromere_check.tsv'), delimiter='\t'):
+        for r in csv.DictReader(open(f'{RORD}/{G}/centromere_check.tsv'), delimiter='\t'):
             fh.write(f"{r['chrom']}\t{r['cen_start0']}\t{r['cen_end']}\tsupport={float(r['support']):.2f}|{r['verdict']}|{r['dominant_family']}\t{int(float(r['support']) * 1000)}\t.\n")
     tel = f'{a.out45}/fClaHyb_{G}_satellites/11_telomere_blocks.tsv'
     if os.path.exists(tel):
@@ -103,7 +116,7 @@ for G in tags:
             fh.write(f'track name="telomere blocks >= 500 bp ({G})" visibility=1 color=30,132,73\n')
             for r in csv.DictReader(open(tel), delimiter='\t'):
                 if int(r['block_length_bp']) >= 500: fh.write(f"{r['chrom']}\t{r['start_0based']}\t{r['end']}\ttelomere_{r['block_length_bp']}bp\t{min(1000, int(r['block_length_bp']) // 10)}\t.\n")
-    shutil.copy(f'{a.final}/family_metrics_2026-11-07/59h_family_metrics_{G}.tsv', f'{D}/family_metrics.tsv'); shutil.copy(f'{a.final}/unit_content_2026-11-07/59g_unit_content_{G}.tsv', f'{D}/unit_content.tsv')
+    shutil.copy(f'{METD}/59h_family_metrics_{G}.tsv', f'{D}/family_metrics.tsv'); shutil.copy(f'{UCD}/59g_unit_content_{G}.tsv', f'{D}/unit_content.tsv')
     tracks = ['satDNA_v47.runs_by_decision.bed', 'satDNA_v47.runs_by_family.bed', 'satDNA_v47.runs.gff3', 'satDNA_v47.gene_arrays.bed', 'satDNA_v47.largest_satellite_cluster.bed', 'satDNA_v47.loci_top3.bed',
               'candidate_centromere_intervals.bed', 'telomere_blocks.bed', 'satDNA_v47.density_100kb.bedgraph']
     tracks = [t for t in tracks if os.path.exists(f'{D}/{t}')]

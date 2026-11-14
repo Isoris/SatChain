@@ -155,9 +155,14 @@ def main():
         aid = ch['array_id']
         for i, r in enumerate(ch['runs']):
             objs.append(('run', r['run_id'], r['chrom'], int(r['start0']), int(r['end']), strand_of(r['run_id']), dict(array_id=aid, run_id=r['run_id'], run_index=i)))
+    n_touch = 0
     for j in JX:
+        # R6 2026-11-10: two runs that touch (gap 0 is a link since D23) leave no interruption sequence; the empty object used to enter the
+        # profiles (GC 0, entropy 0) and the separation tests with an all-zero k-mer vector (JSD sqrt(0.5) to everything)
+        if j['right_start0'] <= j['left_end']: n_touch += 1; continue
         objs.append(('gap', f"{j['chain_id']}#gap{j['gap_index']}", j['chrom'], j['left_end'], j['right_start0'], strand_of(j['left_run'], j['right_run']),
                      dict(array_id=j['array_id'], run_id=j['left_run'], run_index=j['gap_index'])))
+    if n_touch: print(f'{n_touch} zero-length interruptions (touching runs) not profiled', flush=True)
     for rid, L in per_run.items():
         L.sort(); n = len(L)
         for j, (s, e, c, aid, cl, st_, idt) in enumerate(L):

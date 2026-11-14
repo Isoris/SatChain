@@ -2,8 +2,8 @@
 """One-at-a-time sweep of the 53b cutoffs on one step-53 run of the RUNS OF RECORD (--runs): major-edge probability / count,
 intrinsic-annotation fraction. Per setting vs default: edges whose core/accessory role changes, runs whose intrinsic annotations change,
 segments whose variant structure index changes sign, library types at the first split-half null cut.
-2026-11-01 (CA27 / HB17 / HB02): each setting writes to <53 run dir>/53b_sweep_<setting> (53b --dest), so the production <run>/53b is
-never overwritten; 53b's stderr is not captured (shown live) and a failing setting stops the sweep with 53b's own traceback; the
+2026-11-01 (CA27 / HB17 / HB02): each setting writes to <outdir>/53b_sweep_<setting> (53b --dest; 2026-11-10 R3: was <53 run dir>/,
+i.e. inside the run of record, and a second sweep overwrote the first), so the production <run>/53b is never overwritten; 53b's stderr is not captured (shown live) and a failing setting stops the sweep with 53b's own traceback; the
 library column is the current type_at_nullq*_D* name; --runs / --gaps / --allow-missing are passed through to 53b.
 usage: sweep53b.py <53 run dir> <out> <func> <overlays> <tag> <outdir> --runs <runs of record tsv> [--gaps <bed>] [--perms 50]"""
 import sys, subprocess, csv, os, argparse
@@ -21,7 +21,8 @@ common = ['--out', a.out, '--run', RUN, '--func', a.func, '--overlays', a.overla
 if a.gaps: common += ['--gaps', a.gaps]
 if a.allow_missing: common += ['--allow-missing', a.allow_missing]
 for name, extra in SET.items():
-    d = os.path.join(RUN, f'53b_sweep_{name}')
+    d = os.path.join(DEST, f'53b_sweep_{name}')   # 2026-11-10 (R3): under <outdir>, never inside the 53 run folder (a run of record is read-only)
+    if os.path.exists(os.path.join(d, '53b_topologies.tsv')): sys.exit(f'sweep53b: {d} already holds a 53b result; give a new <outdir> (no overwrite)')
     r = subprocess.run([sys.executable, '-P', os.path.join(HERE, '53b_topology_compare.py')] + common + ['--dest', d] + extra)
     if r.returncode: sys.exit(f'sweep53b: setting {name} failed (53b exit {r.returncode}, traceback above); nothing overwritten, stopping')
     R = lambda f: list(csv.DictReader(open(os.path.join(d, f)), delimiter='\t'))

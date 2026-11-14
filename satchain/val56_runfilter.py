@@ -14,10 +14,38 @@ BACKGROUND: the same track, bins whose midpoint lies OUTSIDE ALL candidate inter
   the share of exactly-zero background bins is reported because it decides how trivial a low q is (HB08).
 OUTPUTS (--dest): 56_runs_validated_q<q>.bed per q, val56_runs_<tag>.tsv (score, n_bins, lag, flags, kept_q<q>), val56_benchmark_<tag>.tsv
   (q, threshold, runs kept / total, Mb kept / dropped, Mb shared with 36, fraction of 36 bp kept, Mb added, background bins, zero share):
-  the table every README / METHODS val56 number must be read from (HB19).
+  the table every README / METHODS val56 number must be read from (HB19). 2026-11-10 (R2): every Mb column is the bp of the UNION of the
+  runs (column bp_rule = union); before, per-run sums double counted overlapping runs and frac_36_bp_kept could exceed 1.
 usage: val56_runfilter.py --tag G --runs <bed|tsv> --bed36 <36 bed> --a02 <02 tsv> --dest <dir> (--signal <48 bedgraph> | --scan57 <57 tsv>)
        [--exclude <bed> ...] [--q 0.8,0.9,0.95] [--min-bins 2] [--subsample 1] [--scan57-scale small|large|both]"""
 import argparse, bisect, collections, csv, os, sys
+
+
+def _union(iv):
+    """{chrom: [(s, e, ...)]} -> {chrom: merged [[s, e]]} (2026-11-10, R2)"""
+    out = {}
+    for c, v in iv.items():
+        m = []
+        for x in sorted((x[0], x[1]) for x in v):
+            if m and x[0] <= m[-1][1]: m[-1][1] = max(m[-1][1], x[1])
+            else: m.append([x[0], x[1]])
+        out[c] = m
+    return out
+
+
+def _ubp(u): return sum(e - s for v in u.values() for s, e in v)
+
+
+def _ishared(x, y):
+    """bp shared by two merged interval sets"""
+    t = 0
+    for c, X in x.items():
+        Y = y.get(c, []); j = 0
+        for s, e in X:
+            while j < len(Y) and Y[j][1] <= s: j += 1
+            k = j
+            while k < len(Y) and Y[k][0] < e: t += max(0, min(e, Y[k][1]) - max(s, Y[k][0])); k += 1
+    return t
 
 
 def bed(p, name=True):
@@ -118,18 +146,23 @@ def main():
             lm = 'NA' if lag is None or not u else ('yes' if any(abs(lag - k * u) <= 0.06 * k * u for k in (1, 2, 0.5)) else 'no')
             rows.append(dict(run_id=nm, chrom=c, start0=s, end=e, bp=e - s, score=round(sc, 4) if sc != float('inf') else 'untested', n_bins=n, few_bins='yes' if n < a.min_bins else 'no', untested='yes' if c in missing else 'no',
                              modal_lag=lag if lag is not None else 'NA', unit_bp=u if u else 'NA', lag_matches_unit=lm, shared36_bp=cov(R36, c, s, e)))
-    tot36 = sum(e - s for v in R36.values() for s, e, _ in v); ntot = len(rows); bench = []
+    if not rows: sys.exit('ERROR no runs to test in ' + a.runs)
+    # 2026-11-10 (R2): every Mb of the benchmark is a UNION. Runs of overlapping arrays overlap (v4.7: 0.16 Mb Gar / 0.34 Mb Mac at
+    # post 0.95), and the old per-run sums counted that bp twice: frac_36_bp_kept came out > 1 (1.0021 Gar, 1.0143 Mac at q0.8).
+    U36 = _union(R36); tot36 = _ubp(U36); ntot = len(rows); bench = []
+    Uall = _union({c: [(r['start0'], r['end']) for r in rows if r['chrom'] == c] for c in runs})
     for q in Q:
         thr = bg[min(len(bg) - 1, int(q * len(bg)))]; ok = lambda r: r['untested'] == 'yes' or r['score'] > thr; kept = [r for r in rows if ok(r)]
         for r in rows: r[f'kept_q{q}'] = 'yes' if ok(r) else 'no'
-        bp = sum(r['bp'] for r in kept); sh = sum(r['shared36_bp'] for r in kept); lost = sum(r['bp'] for r in rows) - bp
-        with open(os.path.join(a.dest, f'56_runs_validated_q{q}.bed'), 'w') as fh:
+        Uk = _union({c: [(r['start0'], r['end']) for r in kept if r['chrom'] == c] for c in runs})
+        bp = _ubp(Uk); sh = _ishared(Uk, U36); lost = _ubp(Uall) - bp                 # union bp; lost = bp of no kept run
+        with open(os.path.join(a.dest, f'56_runs_validated_q{q}.bed'), 'w', newline='') as fh:
             for r in kept: fh.write(f"{r['chrom']}\t{r['start0']}\t{r['end']}\t{r['run_id']}\t0\t.\n")
         bench.append(dict(tag=a.tag, track='scan57_any_lag' if a.scan57 else 'signal48_02period', q=q, threshold=round(thr, 4), runs_kept=len(kept), runs_total=ntot,
                           kept_Mb=round(bp / 1e6, 3), dropped_Mb=round(lost / 1e6, 3), shared_with_36_Mb=round(sh / 1e6, 3),
                           frac_36_bp_kept=round(sh / tot36, 4) if tot36 else 'NA', added_beyond_36_Mb=round((bp - sh) / 1e6, 3),
                           runs_few_bins=sum(1 for r in rows if r['few_bins'] == 'yes'), runs_untested=sum(1 for r in rows if r['untested'] == 'yes'), background_bins=len(bg), background_zero_share=round(zero, 3),
-                          background_rule='outside_all_candidates', subsample=a.subsample, min_bins=a.min_bins))
+                          background_rule='outside_all_candidates', subsample=a.subsample, min_bins=a.min_bins, bp_rule='union'))
         print(f"{a.tag}\tq{q} threshold={thr:.4f}\truns kept {len(kept)}/{ntot}\tkept {bp / 1e6:.2f} Mb (dropped {lost / 1e6:.2f})\t"
               f"shared with 36 {sh / 1e6:.2f} Mb = {sh / tot36 if tot36 else float('nan'):.3f} of step-36 bp\tadded beyond 36 {(bp - sh) / 1e6:.2f} Mb")
     print(f'{a.tag}\tbackground: {len(bg)} bins outside all candidate intervals (of {nbg_all} sampled), zero share {zero:.3f}; '

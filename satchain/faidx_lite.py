@@ -15,6 +15,8 @@ class Fai:
         self.path = path
         self.idx = {}
         for name, off, ln in self._index(path):
+            if name in self.idx:                       # 2026-11-10 (R2): a repeated record name silently replaced the first record
+                raise ValueError(f'duplicate FASTA record name {name!r} in {path}')
             self.idx[name] = (off, ln)
 
     @staticmethod
@@ -27,7 +29,9 @@ class Fai:
                 if line.startswith(b'>'):
                     if name is not None:
                         recs.append((name, start, pos - start))
-                    name = line[1:].split()[0].decode()
+                    w = line[1:].split()
+                    if not w: raise ValueError(f'empty FASTA header at byte {pos} of {path}')   # R2: was an IndexError
+                    name = w[0].decode()
                     start = pos + len(line)
                 pos += len(line)
             if name is not None:

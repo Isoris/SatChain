@@ -25,11 +25,14 @@ UNIT = 'run' if rrow else 'step-02 interval'
 INK, INK2, GRID = '#1f1f1e', '#5f5e58', '#e4e2dc'
 segs = {r['segment']: r for r in csv.DictReader(open(f'{RUN}/53_segments.tsv'), delimiter='\t') if r['array_id'] == AID}
 cps = [int(r['position']) for r in csv.DictReader(open(f'{RUN}/53_change_points.tsv'), delimiter='\t') if r['array_id'] == AID and r['status'] == 'accepted']
-SEGCOL = {'homogeneous_monomeric': '#2a78d6', 'variant_mixed': '#1baf7a', 'alternating': '#6250d6', 'interleaved_families': '#eb6834', 'unresolved': '#b4b2a9'}
+SEGCOL = {'homogeneous_monomeric': '#2a78d6', 'variant_mixed': '#1baf7a', 'alternating': '#6250d6', 'interleaved_families': '#eb6834', 'unresolved': '#b4b2a9',
+          'too_short': '#d2d2d2'}   # 2026-11-10 (R3): 'too_short' was missing -> KeyError
 period = float(next(iter(segs.values()))['period_02'])
 merge = {}
 for r in csv.DictReader(open(f'{RUN}/53_class_merges.tsv'), delimiter='\t'):
-    if r['array_id'] == AID and r['decision'] == 'merge': merge.setdefault(r['class_a'], set()).add(r['class_b'])
+    # 2026-11-10 (R3): 53_class_merges.tsv is keyed by the PARENT array (53 merges classes per array), not by run_id; matching AID found
+    # no merge in run mode, so the 'after class merge' graphs were the unmerged ones
+    if r['array_id'] == PARENT and r['decision'] == 'merge': merge.setdefault(r['class_a'], set()).add(r['class_b'])
 parent = {}
 def find(x):
     parent.setdefault(x, x)

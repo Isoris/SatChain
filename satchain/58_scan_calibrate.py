@@ -19,6 +19,9 @@ Validation:
   new       candidate bp outside every step-02 array, by unit class (7-39, 40-60, 61-1000, > 1000 bp); 2026-11-01 (CB20) TE_derived
             when EDTA covers > 50 % of the part OUTSIDE the step-02 arrays (the part that is counted)
   scales    small (2 kb) vs large (10 kb) contributions
+2026-11-10 (R1 review): 58_validation.tsv column candidate_Mb_union is the SUM over the merged candidates (overlapping candidates
+with incompatible units counted twice); candidate_Mb is the true union (merged bed). Column names kept; the stdout line now says
+so. A scale whose clean lag >= 7 null is empty stops with a message (was a bare numpy IndexError).
 Annotation files are resolved with satpaths.func_path (2026-11-01, CB16): a missing mask raises.
 Outputs (<dest>/): 58_null_quantiles.tsv, 58_candidates_<tier>.bed (name: scale|lag<unit>|ex<max excess>|medlag<median>|n<windows>),
 58_validation.tsv
@@ -161,6 +164,7 @@ def main():
             clean = [x for x in R if x[3] == 0 and not (overlap_bp(trf, x[0], x[1], x[2]) or overlap_bp(a02, x[0], x[1], x[2]))]
             coded0 = np.array([(x[4] if x[5] >= MIN_LAG else 0.0) for x in clean])      # pre-2026-11-01: best lag < 7 -> 0
             lag7 = np.array([x[4] for x in clean if x[5] >= MIN_LAG])                   # CB04: lag >= 7 windows only
+            if len(lag7) == 0: raise SystemExit(f'58: scale {sc}: no clean null window with best lag >= {MIN_LAG} (masks cover everything?)')
             q0 = {t: float(np.quantile(coded0, t)) for t in TIERS}; q7 = {t: float(np.quantile(lag7, t)) for t in TIERS}
             q[sc] = q7 if a.null == 'lag7' else q0
             fh.write(f'{sc}\t{len(R)}\t{len(clean)}\t{len(lag7)}\t' + '\t'.join(f'{q0[t]:.4f}' for t in TIERS) + '\t'
@@ -197,7 +201,8 @@ def main():
         val.append([tier, round(sum_bp / 1e6, 2), round(union_bp / 1e6, 2), round(cbp / 1e6, 2), len(regs), len(cand), n_left, rec_h, rec_36,
                     round(cover(a02, civ) / max(1, tot(a02)), 3), round(new_sum / 1e6, 2), round(new_union / 1e6, 2)] +
                    [f'{new[k] / 1e6:.2f}Mb' for k in ('7-39', '40-60', '61-1000', '>1000', 'TE_derived')])
-        print(f'{TAG} p{tier}: {len(regs)} per-scale regions ({sum_bp / 1e6:.2f} Mb sum) -> {len(cand)} candidates ({union_bp / 1e6:.2f} Mb union; '
+        print(f'{TAG} p{tier}: {len(regs)} per-scale regions ({sum_bp / 1e6:.2f} Mb sum) -> {len(cand)} candidates ({union_bp / 1e6:.2f} Mb summed, '
+              f'{cbp / 1e6:.2f} Mb union; '
               f'{n_left} overlapping pairs with incompatible lags left); new outside 02: sum {new_sum / 1e6:.2f} / union {new_union / 1e6:.2f} Mb')
     with open(os.path.join(DEST, '58_validation.tsv'), 'w', newline='') as fh:
         w = csv.writer(fh, delimiter='\t', lineterminator='\n')

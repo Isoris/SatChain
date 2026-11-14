@@ -9,6 +9,10 @@
 k-mers are forward-strand 10-mers (not canonical; copies of one array lie on one strand).
 2026-11-01 (CA10 / CB16): the helpers are plain functions (58b and 58c import this module instead of exec()-ing its source) and
 every annotation file is resolved with satpaths.func_path (raises when missing).
+2026-11-10 (R1 review): ov() and trf_support() look back by the longest interval of the chromosome instead of a fixed 3 Mb / 200 kb
+(fClaHyb TRF calls reach 1.04 Mb: 33 Gar / 11 Mac calls > 200 kb were invisible to candidates more than 200 kb past their start);
+dinuc_shuffle() keeps 2-mer blocks that contain a non-ACGT base in place (CB15 analogue: scattered N broke k-mers of the null only;
+identical output and random stream for N-free sequences); fetch() clamps the slice to the chromosome (never reads the next record).
 usage: val58_new.py <tag> <cal58 dir> <tier> <func genome folder> <pipeline out> <genome fasta> [n] [--trf-cover 0.5] [--min-per 7]"""
 import sys, os, gzip, bisect, collections, csv, random, re
 import numpy as np
@@ -19,21 +23,37 @@ for i, ch in enumerate(b'ACGT'): CODE[ch] = i; CODE[ch + 32] = i
 CLASSES = ('7-39', '40-60', '61-1000', '>1000')
 
 
+class IvDict(collections.defaultdict):
+    """per-chromosome sorted interval lists plus .longest[chrom] = longest interval (bp), the safe look-back of ov / trf_support"""
+    def __init__(self):
+        super().__init__(list); self.longest = {}
+
+    def finish(self):
+        for c, v in self.items(): v.sort(); self.longest[c] = max((x[1] - x[0] for x in v), default=0)
+        return self
+
+
+def _lookback(d, c, v):
+    """longest interval of d[c] (IvDict.longest, else computed): every interval starting before s - lookback ends before s"""
+    lb = getattr(d, 'longest', None)
+    return lb[c] if lb is not None and c in lb else max((x[1] - x[0] for x in v), default=0)
+
+
 def unit_class(lag): return '7-39' if lag <= 39 else '40-60' if lag <= 60 else '61-1000' if lag <= 1000 else '>1000'
 
 
 def load_a02(out, tag):
     """step-02 arrays per chromosome, sorted (start, end)"""
-    a02 = collections.defaultdict(list)
+    a02 = IvDict()
     for r in csv.DictReader(open(f'{out}/fClaHyb_{tag}_satellites/02_satellite_arrays.tsv'), delimiter='\t'):
         a02[r['chrom']].append((int(r['start_0based']), int(r['end'])))
-    for v in a02.values(): v.sort()
-    return a02
+    return a02.finish()
 
 
 def ov(d, c, s, e):
-    """bp of [s, e) covered by the (possibly overlapping) intervals of d[c]; summed, not a union"""
-    v = d.get(c, []); i = bisect.bisect_left(v, (s - 3000000, 0)); t = 0
+    """bp of [s, e) covered by the (possibly overlapping) intervals of d[c]; summed, not a union (fClaHyb step-02 arrays do not
+    overlap: R1 check 2026-11-10). 2026-11-10: look-back = longest interval of the chromosome (was a fixed 3 Mb)"""
+    v = d.get(c, []); i = bisect.bisect_left(v, (s - _lookback(d, c, v), 0)); t = 0
     for x in v[i:]:
         if x[0] >= e: break
         t += max(0, min(e, x[1]) - max(s, x[0]))
@@ -42,13 +62,12 @@ def ov(d, c, s, e):
 
 def load_trf(func, tag):
     """TRF calls per chromosome: (start, end, period, copies), sorted; from the full TRF bed (name 'NNbpxC' or 'MOTIFxC')"""
-    trf = collections.defaultdict(list)
+    trf = IvDict()
     for l in gzip.open(func_path(func, tag, '_TR', f'TRF/fClaHyb_{tag}.TRF.bed.gz'), 'rt'):
         f = l.rstrip('\n').split('\t'); m = re.match(r'(?:(\d+)bp|([ACGTN]+))x([\d.]+)', f[3])
         if not m: continue
         per = int(m.group(1)) if m.group(1) else len(m.group(2)); trf[f[0]].append((int(f[1]), int(f[2]), per, float(m.group(3))))
-    for v in trf.values(): v.sort()
-    return trf
+    return trf.finish()
 
 
 def compatible_period(per, lag):
@@ -58,8 +77,9 @@ def compatible_period(per, lag):
 
 def trf_support(trf, c, s, e, lag, min_per=7):
     """-> (trf_asis, cover): trf_asis = pre-2026-11-01 flag (any compatible call with >= 3 copies overlapping by >= 1 bp, any period);
-    cover = fraction of [s, e) covered by the union of compatible calls with period >= min_per and >= 3 copies (CB03)."""
-    v = trf.get(c, []); i = bisect.bisect_left(v, (s - 200000, 0, 0, 0)); asis = False; pieces = []
+    cover = fraction of [s, e) covered by the union of compatible calls with period >= min_per and >= 3 copies (CB03).
+    2026-11-10: look-back = longest call of the chromosome (was a fixed 200 kb; fClaHyb calls reach 1.04 Mb)."""
+    v = trf.get(c, []); i = bisect.bisect_left(v, (s - _lookback(trf, c, v), 0, 0, 0)); asis = False; pieces = []
     for x in v[i:]:
         if x[0] >= e: break
         if x[1] <= s or x[3] < 3 or not compatible_period(x[2], lag): continue
@@ -76,11 +96,14 @@ def trf_support(trf, c, s, e, lag, min_per=7):
 
 
 def make_fetch(fa):
-    """fetch(c, s, e) -> bytes of the genome slice [s, e) through the .fai (line width from the index; LF genome)"""
+    """fetch(c, s, e) -> bytes of the genome slice [s, e) through the .fai (line width from the index; LF or CRLF); 2026-11-10: the
+    slice is clamped to [0, chromosome length] (an end past the chromosome returned bases and header text of the next record)"""
     fai = {l.split()[0]: list(map(int, l.split()[1:5])) for l in open(fa + '.fai')}
     fh = open(fa, 'rb')
     def fetch(c, s, e):
-        L, off, lb, lB = fai[c]; fh.seek(off + (s // lb) * lB + s % lb)
+        L, off, lb, lB = fai[c]; s = max(0, s); e = min(e, L)
+        if e <= s: return b''
+        fh.seek(off + (s // lb) * lB + s % lb)
         return fh.read(int((e - s) * lB / lb) + 2 * lB).replace(b'\n', b'').replace(b'\r', b'')[:e - s]
     return fetch
 
@@ -113,7 +136,12 @@ def chain_at(c, L, k=10, tol=0.06, count=False):
 
 
 def dinuc_shuffle(c, nr):
-    n = len(c) // 2 * 2; b = c[:n].reshape(-1, 2); return np.concatenate([b[nr.permutation(len(b))].ravel(), c[n:]])
+    """non-overlapping 2-mer blocks permuted; 2026-11-10: blocks holding a non-ACGT base (code >= 4) stay in place, so the null keeps
+    the N layout of the real sequence (as 57 since CB15). N-free input: same permutation call, same output as before."""
+    n = len(c) // 2 * 2; b = c[:n].reshape(-1, 2); okb = np.flatnonzero((b < 4).all(axis=1))
+    if len(okb) == len(b): return np.concatenate([b[nr.permutation(len(b))].ravel(), c[n:]])
+    b2 = b.copy(); b2[okb] = b[okb][nr.permutation(len(okb))]
+    return np.concatenate([b2.ravel(), c[n:]])
 
 
 def load_classes(cal, tier, a02):

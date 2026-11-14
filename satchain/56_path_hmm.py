@@ -42,7 +42,8 @@ def paths(outs, conf, weak, gapu, gaps=None):
     # copies overlapping a gap are dropped. v4.6 bug fixed: chrom of arrays missing from 02 was taken from a coordinate.
     P = {}; dropped = 0
     for (ti, aid), cs in cop.items():
-        cs.sort(); per = float(arr[aid]['period_mode_bp'] or 0) if aid in arr else 0
+        cs.sort(key=lambda x: (x[0], x[1], -x[2]))   # 2026-11-10 (R2): an exact duplicate keeps the HIGHER identity (CB01 rule of 03 / 03b; was: lower)
+        per = float(arr[aid]['period_mode_bp'] or 0) if aid in arr else 0
         chrom = arr[aid]['chrom'] if aid in arr else cs[0][4]
         seg = 1; obs, pos = [], []; last = None; prev = None
         for s, e, idt, comp, _c in cs:
@@ -59,6 +60,15 @@ def paths(outs, conf, weak, gapu, gaps=None):
     print(f'{len(outs)} table(s): {len(cop)} arrays, {len(P)} paths; {ndup} duplicate tiles skipped', flush=True)
     if gaps is not None: print(f'gap stop: {sum(1 for k in P if k[1] > 1)} extra segments, {dropped} copies overlapping a gap dropped', flush=True)
     return P, arr
+
+
+def _merge(v):
+    """sorted union of half-open intervals (2026-11-10, R2)"""
+    m = []
+    for s, e in sorted(v):
+        if m and s <= m[-1][1]: m[-1][1] = max(m[-1][1], e)
+        else: m.append([s, e])
+    return m
 
 
 def fb(obs, T, E, pi):
@@ -106,7 +116,7 @@ def main():
     aids = sorted({k[0] for k in P}); rs = np.random.default_rng(56); tr = {aids[i] for i in rs.choice(len(aids), min(a.train_n, len(aids)), replace=False)}
     seqs = [v[1] for k, v in sorted(P.items()) if k[0] in tr]
     T, E, pi, ll, nit = baum_welch(seqs)
-    with open(os.path.join(a.dest, '56_hmm_params.tsv'), 'w') as fh:
+    with open(os.path.join(a.dest, '56_hmm_params.tsv'), 'w', newline='') as fh:
         fh.write(f'iterations\t{nit}\nloglik\t{ll:.1f}\nP(A->A)\t{T[0,0]:.5f}\nP(B->B)\t{T[1,1]:.5f}\ntrain_arrays\t{len(tr)}\ttrain_paths\t{len(seqs)}\ttables\t{len(a.out)}\n')
         for i, st in enumerate('AB'):
             fh.write(f'emission_{st}\t' + '\t'.join(f'{k}:{E[i, j]:.4f}' for k, j in SYM.items()) + '\n')
@@ -118,7 +128,7 @@ def main():
         f = l.split('\t'); r36[f[0]].append((int(f[1]), int(f[2])))
     summ = []
     for post in [float(x) for x in a.post.split(',')]:
-        runs = collections.defaultdict(list); bed = open(os.path.join(a.dest, f'56_runs_post{post}.bed'), 'w'); n = 0
+        runs = collections.defaultdict(list); bed = open(os.path.join(a.dest, f'56_runs_post{post}.bed'), 'w', newline=''); n = 0   # LF on Windows too (R2)
         for aid, (chrom, o, pos, ti) in sorted(P.items()):
             if len(o) < 2: continue
             _, _, _, g = fb(o, T, E, pi); inA = g[:, 0] >= post; i = 0
@@ -145,9 +155,12 @@ def main():
                 if cs_ is not None: tot += ce - cs_
             return tot
         def inter(x, y):
+            # 2026-11-10 (R2): both sets are MERGED first. Runs of overlapping arrays (new candidates overlap each other and the 02
+            # arrays) overlap, and the unmerged sweep counted their shared bp twice: v4.7 56_summary had shared_Mb > step36_Mb
+            # (step36_only_Mb -0.04 Gar / -0.21 Mac at post 0.95).
             tot = 0
             for c in x:
-                X = sorted(x[c]); Y = sorted(y.get(c, [])); j = 0
+                X = _merge(x[c]); Y = _merge(y.get(c, [])); j = 0
                 for s, e in X:
                     while j < len(Y) and Y[j][1] <= s: j += 1
                     k = j
@@ -155,7 +168,7 @@ def main():
             return tot
         bh, b36 = bp(runs), bp(r36); sh = inter(runs, r36)
         summ.append([post, n, round(bh / 1e6, 2), round(b36 / 1e6, 2), round(sh / 1e6, 2), round((bh - sh) / 1e6, 2), round((b36 - sh) / 1e6, 2)])
-    with open(os.path.join(a.dest, '56_summary.tsv'), 'w') as fh:
+    with open(os.path.join(a.dest, '56_summary.tsv'), 'w', newline='') as fh:
         w = csv.writer(fh, delimiter='\t', lineterminator='\n')
         w.writerow(['posterior_cut', 'n_hmm_runs', 'hmm_Mb', 'step36_Mb', 'shared_Mb', 'hmm_only_Mb', 'step36_only_Mb']); w.writerows(summ)
     print(open(os.path.join(a.dest, '56_hmm_params.tsv')).read()); [print(s) for s in summ]

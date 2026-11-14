@@ -19,6 +19,8 @@ for h in a.tags.split(','):
     C = pd.read_csv(f'{a.CAT}/59_catalogue_{h}.tsv', sep='\t', dtype={'consensus_GC': str})
     fam = C['family_v46'] if 'family_v46' in C else C['family']; name = C['name_v46'] if 'name_v46' in C else fam
     ucls = C.unit_class.where(~C.element_class.str.startswith('gene_array'), 'gene_array')
+    # 2026-11-10 (v4.8 rerun; R5 verify open item 2): unresolved runs (choice C) are neither satellite, mini nor gene array
+    ucls = ucls.where(C.element_class != 'unresolved', 'unresolved')
     R = pd.DataFrame(dict(haplotype=h, run_id=C.run_id, chrom=C.chrom, start0=C.start0, end=C.end, run_bp=C.bp, family=fam, unit_bp=C.unit_bp, unit_class=ucls, copies=C.n_conf,
                           tier='S1', verdict=f'{a.version}_run_of_record', fish_site_ok=(C.bp >= 3000).astype(int), source=f'SatChain_{a.version}', array_id=C.array_id,
                           name_v46=name, seq_cluster=C.get('seq_cluster', 'none'), element_class=C.element_class, gene_flag=C.get('gene_flag', 'none'),
@@ -33,10 +35,11 @@ for h in a.tags.split(','):
     Lc = {l.split()[0]: int(l.split()[1]) for l in open(f'{a.R0}/fClaHyb_{h}/fClaHyb_{h}_genome/fClaHyb_{h}_LG.fa.fai')}
     sat = R[R.unit_class == 'satellite']
     with open(os.path.join(D, 'chrom_totals.tsv'), 'w', newline='\n') as o:
-        o.write('chrom\tchrom_bp\tsatellite_bp\tsatellite_frac\tn_runs\tmini_bp\tgene_array_bp\n')
+        o.write('chrom\tchrom_bp\tsatellite_bp\tsatellite_frac\tn_runs\tmini_bp\tgene_array_bp\tunresolved_bp\n')
         for c, L_ in Lc.items():
             s = sat[sat.chrom == c]; m = R[(R.chrom == c) & (R.unit_class == 'mini')]; g = R[(R.chrom == c) & (R.unit_class == 'gene_array')]
-            o.write(f'{c}\t{L_}\t{int(s.run_bp.sum())}\t{s.run_bp.sum() / L_:.5f}\t{len(s)}\t{int(m.run_bp.sum())}\t{int(g.run_bp.sum())}\n')
+            u_ = R[(R.chrom == c) & (R.unit_class == 'unresolved')]
+            o.write(f'{c}\t{L_}\t{int(s.run_bp.sum())}\t{s.run_bp.sum() / L_:.5f}\t{len(s)}\t{int(m.run_bp.sum())}\t{int(g.run_bp.sum())}\t{int(u_.run_bp.sum())}\n')
     with open(os.path.join(D, 'centromere_check.tsv'), 'w', newline='\n') as o:
         o.write('chrom\tcen_start0\tcen_end\tcen_bp\tsatellite_bp_inside\tsupport\tverdict\tdominant_family\n')
         p = f'{a.R0}/fClaHyb_{h}/fClaHyb_{h}_centromeres_satellites/fClaHyb_{h}.centromeres.confidence.bed'
@@ -44,10 +47,14 @@ for h in a.tags.split(','):
             if l.startswith(('track', '#')): continue
             f = l.split('\t'); c, s, e = f[0], int(f[1]), int(f[2]); ins = sat[(sat.chrom == c) & (sat.end > s) & (sat.start0 < e)]
             bp = int(sum(min(e, r.end) - max(s, r.start0) for r in ins.itertuples())); sup = bp / max(1, e - s)
-            dom = ins.groupby('family').run_bp.sum().idxmax() if len(ins) else 'none'
+            # 2026-11-10 (R2): dominant family = most bp INSIDE the candidate interval (was whole-run bp, so a long run that only touches
+            # the interval could win; no change on the v4.7 catalogue: 0 / 25 intervals per haplotype differ); ties -> first family name
+            inb = collections.Counter()
+            for r in ins.itertuples(): inb[r.family] += min(e, r.end) - max(s, r.start0)
+            dom = max(sorted(inb), key=lambda k: inb[k]) if inb else 'none'
             o.write(f'{c}\t{s}\t{e}\t{e - s}\t{bp}\t{sup:.3f}\t{"satellite_supported" if sup >= 0.3 else "weak" if sup >= 0.05 else "unsupported"}\t{dom}\n')
     for f_, g in R.groupby('family'):
         nom.append(dict(haplotype=h, family=f_, name=g.name_v46.iloc[0], element_class=g.element_class.iloc[0], unit_bp_median=int(g.unit_bp.median()), bp=int(g.run_bp.sum()), n_runs=len(g), seq_cluster=g.seq_cluster.iloc[0]))
-    print(h, 'runs', len(R), '| satellite (>= 100 bp)', round(sat.run_bp.sum() / 1e6, 3), 'Mb | mini', round(R[R.unit_class == 'mini'].run_bp.sum() / 1e6, 3), '| gene arrays', round(R[R.unit_class == 'gene_array'].run_bp.sum() / 1e6, 3),
+    print(h, 'runs', len(R), '| satellite (>= 100 bp)', round(sat.run_bp.sum() / 1e6, 3), 'Mb | mini', round(R[R.unit_class == 'mini'].run_bp.sum() / 1e6, 3), '| gene arrays', round(R[R.unit_class == 'gene_array'].run_bp.sum() / 1e6, 3), '| unresolved', round(R[R.unit_class == 'unresolved'].run_bp.sum() / 1e6, 3),
           '| centromere check:', pd.read_csv(os.path.join(D, 'centromere_check.tsv'), sep='\t').verdict.value_counts().to_dict())
 pd.DataFrame(nom).to_csv(os.path.join(a.OUT, 'satellite_family_nomenclature.tsv'), sep='\t', index=False)

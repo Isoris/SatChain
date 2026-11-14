@@ -13,6 +13,10 @@ zero-length contig join exactly on a run edge is refused too (closed test, audit
 their array_id (the old rule chained inside one v4.5 array_id only, so runs of one family in adjacent candidate intervals were never
 examined and runs of different families inside one interval counted as one array). --sweep writes 59e_sweep_<G>.tsv over class-cut
 0.3 / 0.5 / 0.7 x intrinsic-cut 0.2 / 0.3 / 0.5 (the 59c table carries all three) x max-gap 10 / 20 / 50 kb.
+2026-11-10 (review R4): cover() looks back by the longest interval of each track (was a fixed 200 kb that missed genes > 200 kb, so
+intron cover was under-counted); --intrinsic-cut matched by value and refused when absent from 59c (was a silent fallback); runs with
+no 59c row are reported. Known limit (not changed): an interruption may contain catalogue runs of OTHER families (their bp are classified
+like any other sequence of the gap).
 Output: <cat59 dir>/59e_interruptions_<G><suffix>.tsv and a summary.
 usage: 59e_interruptions.py <G> <cat59 dir> <func folder> <ins54 dir> [--max-gap 50000] [--own 0.8] [--min-len 500] [--class-cut 0.5]
        [--intrinsic-cut 0.3] [--gaps <bed>] [--suffix s] [--sweep] [--all-classes]"""
@@ -25,6 +29,7 @@ ap.add_argument('--suffix', default=''); ap.add_argument('--sweep', action='stor
 a = ap.parse_args(); G, C, FUNC, INS = a.G, a.C, a.FUNC, a.INS; MAXGAP, OWN, MINLEN, SUF = a.max_gap, a.own, a.min_len, a.suffix
 runs = [r for r in csv.DictReader(open(f'{C}/59_catalogue_{G}.tsv'), delimiter='\t') if a.all_classes or r['element_class'] == 'satellite']
 FAM = lambda r: r.get('family_v46') or r['family']
+AID = lambda r: r.get('array_id_v46') or r['array_id'].split('~g')[0]   # 2026-11-10 (R4): same fallback as 59c / 59d (was a bare r['array_id_v46'])
 intr = collections.defaultdict(dict)
 for r in csv.DictReader(open(f'{C}/59c_te_{G}.tsv'), delimiter='\t'):
     for k, v in r.items():
@@ -67,8 +72,19 @@ def own(x, s, e):                      # whole element inside the gap: counts as
     L = x[1] - x[0]; return L >= MINLEN and (min(e, x[1]) - max(s, x[0])) >= OWN * L
 
 
-def cover(iv, c, s, e, skip=None):
-    v = iv.get(c, []); i = bisect.bisect_left(v, (s - 200000,)); pts = []
+def maxlen(iv):                        # longest interval per chromosome: the look-back for the bisect in cover() / te_top()
+    return {c: max((x[1] - x[0] for x in v), default=0) for c, v in iv.items()}
+
+
+TEML = maxlen(te); KML = maxlen(kte); OML = {k: maxlen(d) for k, d in other.items()}
+
+
+def cover(iv, c, s, e, skip=None, ml=None):
+    # 2026-11-10 (R4): the look-back was a fixed 200 kb, so a feature starting > 200 kb before the gap was never seen (194 Gar / 180 Mac
+    # LiftOn genes and 6 / 3 EDTA features are longer than 200 kb): intron and TE cover were under-counted. Look-back = longest interval
+    # of the track on that chromosome.
+    lb = ml.get(c, 0) if ml is not None else maxlen({c: iv.get(c, [])}).get(c, 0)
+    v = iv.get(c, []); i = bisect.bisect_left(v, (s - lb,)); pts = []
     for x in v[i:]:
         if x[0] >= e: break
         if x[1] > s and (skip is None or len(x) < 3 or x[2] not in skip or own(x, s, e)): pts.append((max(s, x[0]), min(e, x[1])))
@@ -94,20 +110,26 @@ def classify(a_, b, cut, icut, maxgap):
     if e <= s or e - s > maxgap: return None
     if GAPS is not None and GAPS.between(c, s, e, closed=True): return 'refused'
     skip = intr[icut].get(a_['run_id'], set()) | intr[icut].get(b['run_id'], set()); L = e - s
-    t = cover(te, c, s, e, skip); k = cover({c: kte.get(c, [])}, c, s, e)
-    ex = cover(other['exon_CDS'], c, s, e); gn = cover(other['gene'], c, s, e); nc = cover(other['ncRNA'], c, s, e); ss = cover(other['SSR'], c, s, e); intron = max(0, gn - ex)
+    t = cover(te, c, s, e, skip, TEML); k = cover(kte, c, s, e, ml=KML)
+    ex = cover(other['exon_CDS'], c, s, e, ml=OML['exon_CDS']); gn = cover(other['gene'], c, s, e, ml=OML['gene'])
+    nc = cover(other['ncRNA'], c, s, e, ml=OML['ncRNA']); ss = cover(other['SSR'], c, s, e, ml=OML['SSR']); intron = max(0, gn - ex)
     oth = max((('exon_CDS', ex), ('intron', intron), ('ncRNA', nc), ('SSR', ss)), key=lambda kv: kv[1])
     cls = 'TE_insertion' if t >= cut * L else 'missed_TE_54' if k >= cut * L else f'other:{oth[0]}' if oth[1] >= cut * L else 'unannotated'
-    top = collections.Counter()
-    for x in te.get(c, []):
-        if x[0] < e and x[1] > s and (x[2] not in skip or own(x, s, e)): top[x[2]] += min(e, x[1]) - max(s, x[0])
-    return [G, FAM(a_), a_['array_id'], b['array_id'], 'same_array' if a_['array_id_v46'] == b['array_id_v46'] else 'across_arrays', c, s, e, L, a_['run_id'], b['run_id'],
+    top = collections.Counter(); v = te.get(c, [])           # 2026-11-10 (R4): bisect window instead of a scan of the whole chromosome (same result)
+    for x in v[bisect.bisect_left(v, (s - TEML.get(c, 0),)):]:
+        if x[0] >= e: break
+        if x[1] > s and (x[2] not in skip or own(x, s, e)): top[x[2]] += min(e, x[1]) - max(s, x[0])
+    return [G, FAM(a_), a_['array_id'], b['array_id'], 'same_array' if AID(a_) == AID(b) else 'across_arrays', c, s, e, L, a_['run_id'], b['run_id'],
             round(t / L, 3), round(k / L, 3), round(ex / L, 3), round(intron / L, 3), round(nc / L, 3), round(ss / L, 3), cls, top.most_common(1)[0][0] if top else 'none']
 
 
 HDR = ['subgenome', 'family', 'array_left', 'array_right', 'array_relation', 'chrom', 'start0', 'end', 'bp', 'run_left', 'run_right', 'TE_frac', 'missed_TE54_frac', 'exon_CDS_frac',
        'intron_frac', 'ncRNA_frac', 'SSR_frac', 'class', 'top_TE_label']
-icut0 = a.intrinsic_cut if a.intrinsic_cut in intr else sorted(intr)[0]
+# 2026-11-10 (R4): the cut is matched by value ('0.30' = '0.3'); a cut absent from 59c used to fall back silently to the smallest one.
+icut0 = next((k for k in sorted(intr) if abs(float(k) - float(a.intrinsic_cut)) < 1e-9), None)
+if icut0 is None: sys.exit(f'--intrinsic-cut {a.intrinsic_cut} not in 59c_te_{G}.tsv (cuts there: {sorted(intr)})')
+no59c = sorted({r['run_id'] for r in runs} - set(intr[icut0]))
+if no59c: print(f'WARNING {G}: {len(no59c)} runs have no 59c row (no intrinsic-label filter next to them), e.g. {no59c[:3]}', file=sys.stderr)
 out = []; refused = 0; S = collections.Counter(); B = collections.Counter()
 for x, y in pairs:
     r = classify(x, y, a.class_cut, icut0, MAXGAP)

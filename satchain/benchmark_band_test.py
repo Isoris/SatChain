@@ -72,7 +72,9 @@ for b in BANDS:
         sq = seqs[c][s:e]
         if sq.upper().count(b'N') > 0.1 * len(sq): continue
         ex, L = excess(sq); rows.append((f'{b[0]:.2f}-{min(b[1], 1):.2f}', len(win[b]), c, s, e, p, mx, ex, L))
-chroms = [c for c in seqs]; lens = [len(seqs[c]) for c in chroms]; got = 0; tried = 0
+# R6 2026-11-10: a sequence <= 10 kb made randrange raise (draw unchanged otherwise). R6-verify 2026-11-10: the comment had been
+# pasted mid-statement, which left lens / got / tried undefined (NameError at the first random draw)
+chroms = [c for c in seqs if len(seqs[c]) > 10000]; lens = [len(seqs[c]) for c in chroms]; got = 0; tried = 0
 while got < N and tried < 100 * N:
     tried += 1; c = rng.choices(chroms, weights=lens)[0]; s = rng.randrange(0, len(seqs[c]) - 10000); sq = seqs[c][s:s + 10000]
     if sq.upper().count(b'N') > 0.1 * len(sq) or masked(c, s, s + 10000): continue

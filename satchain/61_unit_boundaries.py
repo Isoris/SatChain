@@ -64,10 +64,13 @@ GLO = Align.PairwiseAligner(mode='global', match_score=2, mismatch_score=-3, ope
 def refine(fa, chrom, edge, side, cons, flank):
     """side 'R' = genomic right edge of a run (satellite on the left), 'L' = genomic left edge. cons already in genomic orientation."""
     L = len(cons); ref = cons * 4
+    if L == 0: return None
+    # R6 2026-11-10: the window start is clamped at the chromosome start BEFORE it is used as the coordinate origin (Fasta.get clamps
+    # silently; with an unclamped negative origin every refined position near the chromosome start was shifted by the clamped amount)
     if side == 'R':
-        a = edge - 2 * L; w = fa.get(chrom, a, edge + flank)
+        a = max(0, edge - 2 * L); w = fa.get(chrom, a, edge + flank)
     else:
-        a = edge - flank; w = fa.get(chrom, a, edge + 2 * L)
+        a = max(0, edge - flank); w = fa.get(chrom, a, edge + 2 * L)
     if len(w) < L: return None
     al = LOC.align(w, ref)[0]
     blocks = list(zip(al.aligned[0], al.aligned[1]))
@@ -81,8 +84,9 @@ def refine(fa, chrom, edge, side, cons, flank):
 
 def context(fa, chrom, edge, side, rev, inner, flank):
     """array-orientation context; returns (seq, edge index). OUT: satellite then flank; IN: flank then satellite."""
-    if side == 'R': g = fa.get(chrom, edge - inner, edge + flank); gi = inner        # satellite | spacer (genomic)
-    else: g = fa.get(chrom, edge - flank, edge + inner); gi = flank                  # spacer | satellite (genomic)
+    # R6 2026-11-10: edge index = bases actually fetched before the edge (the fetch is clamped at the chromosome start)
+    if side == 'R': g0 = max(0, edge - inner); g = fa.get(chrom, g0, edge + flank); gi = edge - g0        # satellite | spacer (genomic)
+    else: g0 = max(0, edge - flank); g = fa.get(chrom, g0, edge + inner); gi = edge - g0                  # spacer | satellite (genomic)
     if rev: g = rc(g); gi = len(g) - gi
     return g, gi
 
@@ -207,10 +211,13 @@ def main():
             x['homologous_null'] = None if (p99 is None or x['is_medoid']) else int(x['flank_identity'] > p99 and x['flank_identity'] >= min(CU))
     # refined units (main flank = first in list): IN junction of run i -> IN junction of run i+1, array orientation (D11: satellite / interruption split)
     for chain_id, (is_rev, chrom, cg) in info.items():
-        mine = [x for x in J if x['chain'] == chain_id and x['flank'] == FL[0] and x.get('refined')]
-        ins = sorted([x for x in mine if x['type'] == 'IN'], key=lambda x: x['refined'])
+        mine = [x for x in J if x['chain'] == chain_id and x['flank'] == FL[0] and x.get('refined') is not None]
+        ins = sorted([x for x in mine if x['type'] == 'IN'], key=lambda x: x['gap_index'])
         outs = {x['run_id']: x['refined'] for x in mine if x['type'] == 'OUT'}
         for x, y in zip(ins, ins[1:]):               # the unit's satellite run: the left one on '+', the right one on '-' (array orientation)
+            # R6 2026-11-10: only IN edges of CONSECUTIVE links make a unit; when one edge failed to refine, the pair used to span two runs
+            # and two interruptions while satellite_bp counted one run
+            if y['gap_index'] != x['gap_index'] + 1: continue
             u0, u1 = min(x['refined'], y['refined']), max(x['refined'], y['refined']); sx = y if is_rev else x
             sat = abs(outs[sx['run_id']] - sx['refined']) if sx['run_id'] in outs else ''
             units.append((chrom, u0, u1, f"{chain_id}|{sx['run_id']}", '-' if is_rev else '+', sat, (u1 - u0 - sat) if sat != '' else ''))
@@ -230,10 +237,12 @@ def main():
         ph = np.array([x['phase'] for x in ok]); L = ok[0]['cons_len']; mode = collections.Counter(ph).most_common(1)[0][0]
         circ = np.minimum((ph - mode) % L, (mode - ph) % L)
         hn = [x for x in ok if x.get('homologous_null')]
+        # R6 2026-11-10: no null (fewer than 10 null contexts) = untestable -> NaN, not a share of 0
+        null_testable = any(x.get('homologous_null') is not None for x in ok)
         for cu in CU:
             hom = [x for x in ok if x['flank_identity'] >= cu]
             row = dict(chain=ch, array_id=ok[0]['array_id'], family=ok[0]['family'], chrom=ok[0]['chrom'], type=jt, flank=fl, cutoff=cu,
-                       junctions=len(L_), refined=len(ok), homologous_share=len(hom) / len(ok), homologous_share_null=len(hn) / len(ok),
+                       junctions=len(L_), refined=len(ok), homologous_share=len(hom) / len(ok), homologous_share_null=(len(hn) / len(ok)) if null_testable else np.nan,
                        null_p99=ok[0].get('null_p99', ''), phase_concordance=float(np.mean(circ <= 3)),
                        median_abs_delta_hmm=float(np.median([abs(x['delta_hmm']) for x in ok])))
             for tol in TO:
@@ -250,7 +259,7 @@ def main():
     SM = []
     for (jt, fl, cu), rr in sorted(agg.items()):
         SM.append(dict(type=jt, flank=fl, cutoff=cu, arrays=len(rr), median_homologous_share=round(float(np.median([r['homologous_share'] for r in rr])), 3),
-                       median_homologous_share_null=round(float(np.median([r['homologous_share_null'] for r in rr])), 3),
+                       median_homologous_share_null=round(float(np.nanmedian([r['homologous_share_null'] for r in rr])), 3) if any(np.isfinite(r['homologous_share_null']) for r in rr) else np.nan,
                        **{f'median_precise_pm{t}': round(float(np.nanmedian([r[f'precise_pm{t}'] for r in rr])), 3) for t in TO},
                        median_phase_concordance=round(float(np.median([r['phase_concordance'] for r in rr])), 3)))
     def write(path, rows_):

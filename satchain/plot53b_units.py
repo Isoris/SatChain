@@ -21,8 +21,12 @@ top = [r for r in csv.DictReader(open(f'{D}/53b_topologies.tsv'), delimiter='\t'
 tr = collections.defaultdict(collections.Counter)
 for r in csv.DictReader(open(f'{D}/53b_transitions.tsv'), delimiter='\t'):
     if r['array_id'] == AID: tr[r['unit']][(r['from'], r['to'])] += int(r['count'])
-comp = collections.Counter()
-for (x, y), v in tr['array'].items(): comp[x] += v; comp[y] += v
+# 2026-11-10 (R3): --min-state-count counts STATES (the 'array' row's composition column); the old count added in- and out-transitions,
+# i.e. about twice the state count, so states seen 3-4 times passed a cut of 5
+arow = next((r for r in top if r['unit'] == 'array'), None)
+comp = collections.Counter({x.rsplit(':', 1)[0]: int(x.rsplit(':', 1)[1]) for x in (arow or {}).get('composition', '').split(';') if x})
+if not comp:   # table without the composition column (pre-2026-11-01 53b): old rule
+    for (x, y), v in tr['array'].items(): comp[x] += v; comp[y] += v
 order = lambda s: (0 if s.startswith('V') else 1 if s in ('U', 'OF') else 2, s)
 states = sorted([s for s, n in comp.items() if n >= MINC], key=order)
 units = [r for r in top if int(r['n_trans'] or 0) >= 10]

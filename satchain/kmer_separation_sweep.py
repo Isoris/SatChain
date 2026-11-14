@@ -9,6 +9,9 @@ Also reports the best single-k-mer classifier accuracy (balanced) per k.
 0.9 / 0.1 cut vs the null maximum and the METHODS rule '>= 5 near-fixed k-mers and above the null') and the k range where the rule
 holds, and writes it to <out prefix>.k_report.tsv; the merge decision depends on k (benchmark Gar_SAT01307: 3-11 k-mers for k 5-14,
 0-1 for k >= 18), so the k used must be stated.
+2026-11-10 (R1 review): a comparison with an empty group (a boundary outside the array, a class with no complete copy >= 80 %
+identity) stopped the run with ZeroDivisionError in best_acc; it is now skipped with a message and listed in the k-report as
+'skipped_empty_group'.
 usage: kmer_separation_sweep.py <03_monomer_copies.tsv> <array_id> <boundary_bp|-> <out prefix> [--perms 50] [--k-report 10]"""
 import csv, collections, random, sys, argparse
 csv.field_size_limit(1 << 30)
@@ -32,6 +35,9 @@ pairs = [(f'{a} vs {b}', [i for i, r in enumerate(rows) if r[0] == a], [i for i,
 if BND != '-':
     b = int(BND)
     pairs.append(('left vs right of boundary', [i for i, r in enumerate(rows) if r[2] <= b], [i for i, r in enumerate(rows) if r[1] >= b]))
+skipped = [name for name, A, B in pairs if not A or not B]          # R1 2026-11-10: an empty group has no frequency (division by 0)
+for name in skipped: print(f'skipped (empty group): {name}', file=sys.stderr)
+pairs = [p for p in pairs if p[1] and p[2]]
 
 
 def counts(sets, idx):
@@ -80,6 +86,7 @@ print('wrote', OUT + '.tsv')
 with open(OUT + '.k_report.tsv', 'w', newline='') as fh:
     w = csv.writer(fh, delimiter='\t', lineterminator='\n')
     w.writerow(['comparison', 'k_report', 'diag_total_at_k', 'null_max_at_k', 'rule_holds_at_k', 'k_where_rule_holds', 'perms'])
+    for name in skipped: w.writerow([name, ARGS.k_report, 'NA', 'NA', 'NA', 'skipped_empty_group', PERMS])
     for name, _, _ in pairs:
         rows09 = {r[3]: r for r in out if r[0] == name and r[4] == 0.9}
         holds = [k for k, r in sorted(rows09.items()) if r[8] >= ARGS.min_diag and r[8] > r[9]]

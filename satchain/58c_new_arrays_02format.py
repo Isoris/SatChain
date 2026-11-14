@@ -13,19 +13,25 @@ tables passes --trf-field asis.
 Output columns = new_candidates_02format_<G>.tsv (array_id <G>_NEWnnnnn numbered along chrom / start, chrom, start_0based, end,
 array_length_bp, period_mode_bp = 58 unit lag, candidate_tier = 58b tier, unit_class, TE_fraction, TRF_support, source) plus kept_by
 and trf_cover. Overlapping kept intervals are counted and reported (03 decomposes each interval independently, CB06).
+2026-11-10 (R1 review): the overlap count compares each kept interval with the running maximum end of its chromosome (was: with the
+previous interval only; same count on v4.7, 71 Gar / 24 Mac). 58b beds written before 2026-11-10 carry TRFcov ROUNDED to 2
+decimals, so a cover of 0.495-0.4999 reads as 0.50 and passes --trf-cover 0.5 (v4.7: Gar_NEW00578, Mac_NEW00713, both weak 7-39 bp,
+58b TRF flag 0); 58b now floors the field to 4 decimals. A bed with < 4 decimals is reported with the number of candidates whose
+printed cover lies within rounding of the cut and whose 58b TRF flag disagrees (rerun 58b to remove them).
 usage: 58c_new_arrays_02format.py <tag> <58b bed> <out tsv> [--route chain|chain_or_trf] [--trf-field cover|asis]
        [--trf-cover 0.5] [--tier 0.999]"""
 import sys, argparse, collections, csv
 
 
 def parse_bed(path):
-    """58b bed -> rows (chrom, s, e, tier, lag, cls, te, trf_flag, trf_cover or None)"""
+    """58b bed -> rows (chrom, s, e, tier, lag, cls, te, trf_flag, trf_cover or None, decimals of the TRFcov field or None)"""
     rows = []
     for l in open(path):
         f = l.rstrip('\n').split('\t'); c, s, e = f[0], int(f[1]), int(f[2]); p = f[3].split('|')
         tier, lag, cls, te, trf = p[0], int(p[1][4:]), p[2], float(p[3][2:]), int(p[4][3:])
         cov = float(p[5][6:]) if len(p) > 5 and p[5].startswith('TRFcov') else None
-        rows.append((c, s, e, tier, lag, cls, te, trf, cov))
+        dp = len(p[5][6:].partition('.')[2]) if cov is not None else None
+        rows.append((c, s, e, tier, lag, cls, te, trf, cov, dp))
     return rows
 
 
@@ -49,11 +55,19 @@ def main():
                          f'use --trf-field asis to apply the 58b flag as written')
     src = f'scan57_p{float(a.tier) * 100:g}'
     kept = []
-    for c, s, e, tier, lag, cls, te, trf, cov in sorted(rows):
+    amb = [r for r in rows if r[8] is not None and r[9] < 4 and abs(r[8] - a.trf_cover) <= 0.5 * 10 ** -r[9] + 1e-12
+           and (r[8] >= a.trf_cover) != bool(r[7])]
+    if a.trf_field == 'cover' and amb:
+        print(f'58c WARNING: {len(amb)} candidates have a TRFcov rounded to < 4 decimals within rounding of --trf-cover {a.trf_cover} and a '
+              f'58b TRF flag that disagrees (old 58b bed; rerun 58b): ' + '; '.join(f'{r[0]}:{r[1]}-{r[2]} {r[3]} cov{r[8]} TRF{r[7]}' for r in amb))
+    for c, s, e, tier, lag, cls, te, trf, cov, _dp in sorted(rows):
         sup = (cov >= a.trf_cover) if a.trf_field == 'cover' else bool(trf)
         kb = keep_rule(tier, cls, sup, a.route)
         if kb: kept.append((c, s, e, tier, lag, cls, te, int(sup), cov, kb))
-    n_ovl = sum(1 for p, q in zip(kept, kept[1:]) if p[0] == q[0] and q[1] < p[2])
+    n_ovl = 0; cur = None; mx = -1                                   # R1 2026-11-10: against the running max end, not the previous row
+    for k in kept:
+        if k[0] != cur: cur, mx = k[0], -1
+        n_ovl += k[1] < mx; mx = max(mx, k[2])
     stats = collections.Counter(); bp = collections.Counter()
     with open(a.out, 'w', newline='') as fh:
         w = csv.writer(fh, delimiter='\t', lineterminator='\n')

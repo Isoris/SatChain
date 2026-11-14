@@ -12,6 +12,8 @@ gene_related:<class> when ratio >= 0.2 (either criterion short; the family STAYS
 tRNA-derived minisatellites such as MacSat1272 fall here); satellite otherwise. gene_flag = 'gene_array:<class>' or
 'gene_related:<class>' (audit C25: the flag is set for the gene arrays themselves too). The sweep table gives the Mb per call at
 cut 0.5/0.7/0.8 x unit_cut 0.3/0.5/0.7.
+Since 2026-11-10 (author choice A) this label is NOT the label of record: 59 writes it to element_class_59b and takes element_class from
+59g + docs/decisions/hand_decisions.tsv in its second pass. rdna45s() lists the barrnap 45S features (choice E).
 usage (stand-alone): 59b_gene_arrays.py <G> <catalogue tsv> <overlay dir (annotation_overlays/G)> <out tsv>"""
 import sys, os, csv, gzip, collections, bisect, re
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -39,7 +41,9 @@ def load_tracks(G, OVL):
         if f[2] == 'snRNA' or m: add(f[0], int(f[3]) - 1, int(f[4]), f'snRNA_{m.group(1)}' if m else 'snRNA_other')
         elif re.search(r'5S_rRNA|RF00001', acc): add(f[0], int(f[3]) - 1, int(f[4]), '5S_rRNA')
         elif re.search(r'\btRNA\b|RF00005', acc): add(f[0], int(f[3]) - 1, int(f[4]), 'tRNA')
-        elif re.search(r'LSU_rRNA|SSU_rRNA|5_8S_rRNA|RF0000[12]\d|RF02541|RF01960|RF00002', acc): add(f[0], int(f[3]) - 1, int(f[4]), 'rRNA_other')
+        # R5 2026-11-10: the old pattern RF0000[12]\d matched RF00010-RF00029 (RNase P, SRP RNA, U5, U6, group-I intron ...), not rRNA;
+        # no such accession is in the fClaHyb Rfam tables (latent, no output change). Explicit rRNA families now.
+        elif re.search(r'LSU_rRNA|SSU_rRNA|5_8S_rRNA|RF00002|RF00177|RF01959|RF01960|RF02540|RF02541|RF02543', acc): add(f[0], int(f[3]) - 1, int(f[4]), 'rRNA_other')
         elif re.search(r'mir-?430', nm, re.I): add(f[0], int(f[3]) - 1, int(f[4]), 'miR-430')
         elif re.search(r'^mir-|^MIR', nm, re.I): add(f[0], int(f[3]) - 1, int(f[4]), 'miRNA_other')
     idx = {}; glen = {}
@@ -58,13 +62,48 @@ def load_tracks(G, OVL):
 
 
 def ov(d, c, s, e):
-    """(overlap bp, n features overlapping) of [s, e) with the merged features of chromosome c"""
-    v = d.get(c, []); i = bisect.bisect_left(v, (s - 100000, 0)); t = 0; n = 0
+    """(overlap bp, n features overlapping) of [s, e) with the merged features of chromosome c. The scan starts at start >= s - (longest
+    merged feature of the chromosome); the old fixed 100-kb look-back missed a longer merged feature (R5 review 2026-11-10)."""
+    v = d.get(c, [])
+    if not v: return 0, 0
+    w = _MAXLEN.setdefault((id(d), c), max(x[1] - x[0] for x in v)); i = bisect.bisect_left(v, (s - w, -1)); t = 0; n = 0
     for x in v[i:]:
         if x[0] >= e: break
         o = max(0, min(e, x[1]) - max(s, x[0]))
         if o: t += o; n += 1
     return t, n
+
+
+_MAXLEN = {}
+
+
+def rdna45s(G, OVL, locus_gap=100_000):
+    """45S rDNA (author choice E, 2026-11-09): the barrnap 18S / 5.8S / 28S features of the rRNA overlay, grouped into loci (features
+    <= locus_gap apart on one chromosome), and ONE record per genome. No new method: coordinates and counts only (evidence L1).
+    copies_in_assembly per locus = max(n 18S, n 28S) (full-length and partial barrnap calls alike); the assembly holds collapsed 45S
+    copies, so this is NOT a copy-number estimate. Returns (feature rows, record dict)."""
+    feats = []
+    for l in gzip.open(overlay_path(OVL, G, f'fClaHyb_{G}.rRNA.sorted.gff3.gz'), 'rt'):
+        if l.startswith('#') or not l.strip(): continue
+        f = l.rstrip('\n').split('\t'); at = dict(x.split('=', 1) for x in f[8].split(';') if '=' in x); nm = at.get('Name', '')
+        if nm not in ('18S_rRNA', '28S_rRNA', '5_8S_rRNA'): continue
+        feats.append(dict(chrom=f[0], start0=int(f[3]) - 1, end=int(f[4]), strand=f[6], subunit=nm.replace('_rRNA', '').replace('5_8S', '5.8S'),
+                          partial='yes' if 'partial' in at.get('product', '') else 'no', barrnap_note=at.get('note', '')))
+    feats.sort(key=lambda x: (x['chrom'], x['start0'])); loci = []
+    for x in feats:
+        if loci and loci[-1][0]['chrom'] == x['chrom'] and x['start0'] - max(y['end'] for y in loci[-1]) <= locus_gap: loci[-1].append(x)
+        else: loci.append([x])
+    desc = []; ncop = 0
+    for i, L in enumerate(loci, 1):
+        c = collections.Counter(y['subunit'] for y in L); k = max(c['18S'], c['28S']); ncop += k
+        for y in L: y['locus'] = f'{G}_45S_L{i}'; y['locus_copies_in_assembly'] = k
+        desc.append(f"{L[0]['chrom']}:{L[0]['start0']}-{max(y['end'] for y in L)} ({k} cop{'y' if k == 1 else 'ies'}; 18S {c['18S']}, 5.8S {c['5.8S']}, 28S {c['28S']})")
+    n_full = sum(1 for y in feats if y['partial'] == 'no')
+    rec = dict(record_id=f'rDNA45S_{G}', haplotype=G, element_class='rDNA_45S', n_barrnap_features=len(feats), n_full_length=n_full,
+               n_loci=len(loci), copies_in_assembly=ncop, copy_number='not estimable from the assembly (45S copies collapsed)',
+               loci='; '.join(desc) or 'none', evidence='L1 (barrnap coordinates)',
+               record_text=f'45S rDNA, collapsed in the assembly, {ncop} copies in {len(loci)} loci, copy number not estimable from the assembly')
+    return feats, rec
 
 
 def classify(rows, G, OVL, cut=0.7, unit_cut=0.5):

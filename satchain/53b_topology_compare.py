@@ -277,6 +277,22 @@ def stats(path, rng, perms):
                 composition=';'.join(f'{k}:{v}' for k, v in comp.most_common())), trans, comp
 
 
+def alternate_split(path):
+    """'alternate' split-half null (2026-11-10, R3): the path's transitions in path order (none across a break), the 1st, 3rd, 5th ...
+    to half a and the 2nd, 4th ... to half b; composition of a half = its out-transition states. Before 2026-11-10 the code split
+    each transition TYPE's count in two (k-th type, j-th copy by parity of k + j), which gives two near-identical halves with no
+    sampling noise, so alternate_D measured rounding only."""
+    ta, tb = collections.Counter(), collections.Counter(); k = 0; prev = None
+    for _, st in path:
+        if st is not None and prev is not None:
+            (ta if k % 2 == 0 else tb)[(prev, st)] += 1; k += 1
+        prev = st
+    ca, cb = collections.Counter(), collections.Counter()
+    for (x, y), v in ta.items(): ca[x] += v
+    for (x, y), v in tb.items(): cb[x] += v
+    return ta, ca, tb, cb
+
+
 def coarse(s):
     """library alphabet: variants by rank with tags folded in; annotation states grouped"""
     b = s.split('.')[0]
@@ -445,12 +461,7 @@ def main():
                 # first vs second half of the path (STEP_METHOD sect. 3 rule 2; also sees spatial heterogeneity the segmentation left in),
                 # 'alternate' = odd vs even transitions (sampling noise only). Both are written; --null-split picks the one the cuts use.
                 hv = [coarsen(*stats(part, rng, 0)[1:]) for part in (p[:len(p) // 2], p[len(p) // 2:])]
-                ta, tb = collections.Counter(), collections.Counter()
-                for k_, ((x, y), v) in enumerate(sorted(tr.items())):
-                    for j in range(v): (ta if (k_ + j) % 2 == 0 else tb)[(x, y)] += 1
-                ca, cb = collections.Counter(), collections.Counter()
-                for (x, y), v in ta.items(): ca[x] += v
-                for (x, y), v in tb.items(): cb[x] += v
+                ta, ca, tb, cb = alternate_split(p)   # 2026-11-10 (R3): odd / even transitions in PATH order (was a split of each count)
                 hv += [coarsen(ta, ca), coarsen(tb, cb)]
                 dd = []
                 for u, v_ in ((hv[0], hv[1]), (hv[2], hv[3])):

@@ -172,7 +172,7 @@ def main():
     J, NUL, PRO = [], [], []
     for ci, ch in enumerate(chains):
         aid, rs, chrom, cid = ch['array_id'], ch['runs'], ch['chrom'], ch['chain_id']
-        u = int(float(rs[0].get('unit_bp') or 0))
+        u = int(float(rs[0].get('unit_bp') or 0))   # R6 2026-11-10: w_units is written only when the windows are unit-based (u >= 20)
         WS = [int(round(m * u)) for m in WU] if u >= 20 else WBP; W = max(WS); S = max(a.search, W + 200)
         # null positions: deep inside runs
         inner = [(int(r['start0']) + W + S, int(r['end']) - W - S) for r in rs if int(r['end']) - int(r['start0']) > 2 * (W + S) + 50]
@@ -187,7 +187,9 @@ def main():
                         seq = fa.get(chrom, p - w, p + w); v = jsd_scan(seq, k, w, [w])[0]
                         if not np.isnan(v): vals.append(v)
                     null[(k, w)] = (np.percentile(vals, 99), np.percentile(vals, 50)) if len(vals) >= 20 else (np.nan, np.nan)
-                    NUL.append(dict(chain=cid, array_id=aid, unit_bp=u, k=k, w=w, n=len(vals), p50=round(np.median(vals), 4) if vals else '', p99=round(null[(k, w)][0], 4) if vals else ''))
+                    # R6 2026-11-10: p99 is written only when it is defined (>= 20 null values); before, 1-19 values wrote 'nan'
+                    NUL.append(dict(chain=cid, array_id=aid, unit_bp=u, k=k, w=w, n=len(vals), p50=round(np.median(vals), 4) if vals else '',
+                                    p99=round(null[(k, w)][0], 4) if not np.isnan(null[(k, w)][0]) else ''))
         for jx in jx_by[cid]:
             r1, r2, i, spacer = jx['left'], jx['right'], jx['gap_index'], jx['spacer_bp']
             for jt, edge, run, own in (('OUT', jx['left_end'], r1['run_id'], (int(r1['start0']), int(r1['end']))),
@@ -195,12 +197,14 @@ def main():
                 for k in KS:
                     for w in WS:
                         base = dict(chain=cid, array_id=aid, family=jx['family'], family_left=jx['family_left'], family_right=jx['family_right'], chrom=chrom,
-                                    run_id=run, gap_index=i, type=jt, k=k, w=w, w_units=round(w / u, 2) if u else '', primary=int(w == WS[0]),
+                                    run_id=run, gap_index=i, type=jt, k=k, w=w, w_units=round(w / u, 2) if u >= 20 else '', primary=int(w == WS[0]),
                                     settings=len(KS) * len(WS), catalogue_edge=edge, spacer_bp=spacer, short_spacer=int(spacer < 2 * w))
                         lo_x, hi_x = scan_range(jt, edge, S, w, spacer, *own)
                         if hi_x - lo_x < 10:
                             J.append(dict(base, jsd_edge='', offset='', null_p99='', call='too_few_positions')); continue
-                        lo, hi = lo_x - w, hi_x + w
+                        # R6 2026-11-10: clamp the fetch start at 0 so that xs (= gpos - lo) indexes the fetched sequence; Fasta.get clamps
+                        # silently, and with lo < 0 every scanned position near a chromosome start was shifted by -lo bp
+                        lo, hi = max(0, lo_x - w), hi_x + w
                         seq = fa.get(chrom, lo, hi); gpos = np.arange(lo_x, hi_x + 1); xs = gpos - lo
                         d = jsd_scan(seq, k, w, xs); d[gap_mask(gaps, chrom, gpos, w)] = np.nan
                         if np.all(np.isnan(d)):

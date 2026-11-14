@@ -29,8 +29,9 @@ label-free, so wrong monomer calls cannot confirm themselves. Groups (2026-11-01
 'composition' group (GC and the k-mer entropies are functions of the 4-mer profile, so their agreement is one piece of evidence),
 period, label, topo. Other change points are kept as 'candidate'; 53_summary.tsv lists the block combination of every accepted
 boundary and the share of boundaries that rest on comp+kmer only (accepted by the pre-2026-11-01 rule, candidate now).
-RNG (2026-11-01, CA20): the class-merge subsample is drawn from a generator seeded per run (crc32(run_id) ^ --seed), so a run's
-result does not depend on the run set or its order.
+RNG (2026-11-01, CA20): the class-merge subsample is drawn from a generator seeded per PARENT ARRAY (crc32(array_id) ^ --seed; the
+merge is decided per parent array, on all of its confident copies, also those outside the run), so a run's result does not depend on
+the run set or its order (docstring corrected 2026-11-10, R3: it said 'per run').
 Segments (between accepted boundaries) get a profile from their confident copies:
   unresolved (< 10 confident copies or confident fraction < 0.3) | interleaved_families (>= 2 families each >= 20 %)
   | alternating (alternation >= 0.5) | variant_mixed (class self-loop < 0.6) | homogeneous_monomeric
@@ -113,7 +114,9 @@ def window_seq_features(a, period, k=10):
         f['recur_frac'] = len(d) / len(pos)
         if len(d):
             h = np.bincount(np.minimum(d, 20000))
-            h[:2] = 0; lp = int(h.argmax()) if h.sum() else 0
+            h[:2] = 0
+            if len(h) > 20000: h[20000] = 0   # 2026-11-10 (R3): the overflow bin (all distances >= 20 kb) is not a period
+            lp = int(h.argmax()) if h.sum() else 0
             tol = lambda L: (d >= L * 0.94) & (d <= L * 1.06)
             f['local_period'] = lp; f['period_strength'] = float(tol(lp).mean()) if lp else 0.0
             f['strength_at_02'] = float(tol(period).mean()) if period >= 2 else np.nan
@@ -175,6 +178,12 @@ def seg_profile(cs):
     return p, top[0], round(top[1] / len(conf), 3) if conf else 'NA', len(cs), len(conf), sl, alt
 
 
+def select_units(units, want):
+    """--arrays filter: keep a unit whose id (run_id in run mode) or parent array id is listed; None = keep all (2026-11-10, R3)"""
+    if want is None: return units
+    return [u for u in units if u['array_id'] in want or u.get('parent') in want]
+
+
 def r(x, n=4): return 'NA' if x is None or (isinstance(x, float) and x != x) else (round(x, n) if isinstance(x, float) else x)
 
 
@@ -198,12 +207,11 @@ def main():
     if not a.runs and not a.extents_ok: ap.error('--runs <runs of record> is the unit; windowing step-02 extents needs --extents-ok (2026-11-01, CA43)')
     P = lambda f: os.path.join(a.out, f); dest = a.dest or P('53_segmentation'); os.makedirs(dest, exist_ok=True)
     arrays = list(csv.DictReader(open(P('02_satellite_arrays.tsv')), delimiter='\t'))
-    if a.arrays:
-        want = set(open(a.arrays).read().split()) if os.path.exists(a.arrays) else set(a.arrays.split(','))
-        arrays = [x for x in arrays if x['array_id'] in want]
+    want = (set(open(a.arrays).read().split()) if os.path.exists(a.arrays) else set(a.arrays.split(','))) if a.arrays else None
     if a.runs:                                   # run mode: each catalogue run is a unit; its copies are the parent array's copies inside it
         arrays = [dict(array_id=r['run_id'], parent=r['array_id'], chrom=r['chrom'], start_0based=r['start0'], end=r['end'], period_mode_bp=r['unit_bp'])
                   for r in csv.DictReader(open(a.runs), delimiter='	')]
+    arrays = select_units(arrays, want)          # 2026-11-10 (R3): --arrays was silently ignored in run mode (filter ran before the runs replaced it)
     ids = {x.get('parent', x['array_id']) for x in arrays}
     copies = collections.defaultdict(list)
     with open(P('03_monomer_copies.tsv'), newline='') as fh:
@@ -346,7 +354,7 @@ def main():
             cw.writerow([aid, chrom, pos, t, combo, len(c['b']), len(grp), ','.join(sorted(c['b'] & FREE)) or 'none', 'accepted' if ok else 'candidate'])
             if ok: acc.append(pos); bcomb[combo] += 1
             elif c['b'] == {'comp', 'kmer'}: ck_only += 1   # accepted by the pre-2026-11-01 rule on two correlated blocks only (HB03)
-        bounds = [s0] + [p for p in acc if s0 < p < e0] + [e0]
+        bounds = [s0] + sorted({p for p in acc if s0 < p < e0}) + [e0]   # 2026-11-10 (R3): sorted, no duplicate (copy windows need not be monotone)
         segs = []
         for si in range(len(bounds) - 1):
             ss, se = bounds[si], bounds[si + 1]

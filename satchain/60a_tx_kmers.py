@@ -117,7 +117,7 @@ annot = {c: merge(iv) for c, iv in annot.items()}; astart = {c: [s for s, _ in i
 def annotated(c, s, e):
     iv = annot.get(c, [])
     if not iv: return False
-    i = bisect.bisect_right(astart[c], e) - 1
+    i = bisect.bisect_left(astart[c], e) - 1          # R6 2026-11-10: last interval starting BEFORE e (half-open); bisect_right also took one starting at e
     return i >= 0 and iv[i][1] > s
 # TE library + 5S k-mers to remove from satellite sets
 excl = set(x for x, g in ctrl.items() if g == 'control_5S')
@@ -130,7 +130,9 @@ for p in (func_path(FUNC, G, '_repeats_EDTA', f'fClaHyb_{G}.TElib.fa', required=
             seq = []
         else: seq.append(l.strip())
     if seq: excl.update(kcodes(b''.join(seq)).tolist())
-nrm = sum(1 for x in q if x in excl); q = {x: g for x, g in q.items() if x not in excl}
+# R6 2026-11-10: removed from SATELLITE sets only, as documented; before, the gene-array controls lost their k-mers too (the 5S gene-array
+# group shares nearly every 31-mer with the barrnap 5S genes and was emptied)
+nrm = sum(1 for x, g in q.items() if x in excl and fam_kind[g] == 'satellite'); q = {x: g for x, g in q.items() if not (x in excl and fam_kind[g] == 'satellite')}
 print('removed (TE library / 5S):', nrm)
 # intergenic background: random annotation-free 31-mers, checked later for genome count 1
 chroms = list(fai); lens = [fai[c][0] for c in chroms]; bg = {}; tried = 0

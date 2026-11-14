@@ -41,6 +41,7 @@ bp = collections.Counter(); units = collections.defaultdict(list)
 for r in runs:
     if r['element_class'] == 'satellite': bp[r['family_v46']] += int(r['bp']); units[r['family_v46']].append(int(r['unit_bp']))
 tot = sum(bp.values()); cum = 0; tier = {}
+if not tot: sys.exit(f'{G}: no satellite bp in 59_catalogue_{G}.tsv; nothing to name')   # 2026-11-10 (R4): was a ZeroDivisionError
 for f, b in bp.most_common():
     cum += b; fb = (cum - b) / tot
     tier[f] = 'core' if fb < 0.5 else 'major' if fb < 0.9 else 'minor' if fb < 0.99 else 'rare'
@@ -49,10 +50,20 @@ for i, (f, b) in enumerate(bp.most_common()):
     u = sorted(units[f])[len(units[f]) // 2]; name[f] = f'{ab}Sat{i + 1:03d}-{u}' if i < 999 else f'{ab}Sat{i + 1}-{u}'
 for r in runs:
     r['name_v46'] = name.get(r['family_v46'], f"{r['element_class']}|{r['family_v46']}")
-    r['tier'] = tier.get(r['family_v46'], 'gene_array')
+    # 2026-11-10 (v4.8 rerun; R5 verify open item 1): a non-satellite run takes its class as tier (gene_array / unresolved); the old
+    # default 'gene_array' re-labelled unresolved runs (choice C) as gene arrays when 59d runs after 59 pass 2
+    r['tier'] = tier.get(r['family_v46'], r['element_class'].split(':')[0])
 with open(f'{C}/59_catalogue_{G}.tsv', 'w', newline='') as fh:
     w = csv.DictWriter(fh, fieldnames=list(runs[0].keys()), delimiter='\t', lineterminator='\n'); w.writeheader(); w.writerows(runs)
-cl = {r['family_v46']: r.get('seq_cluster', 'none') for r in runs}
+# 2026-11-10 (R4): family -> seq_cluster was the value of the LAST run of the family (Mac v4.7: NewSatMac00013 / 00017 mix 'none' and C2.1);
+# now the most frequent assigned value ('none' only when no run has one; ties -> first in sorted order). In the default chain 55 runs after
+# 59d, so the column is 'none' unless 59d is rerun after 55.
+_clc = collections.defaultdict(collections.Counter)
+for r in runs: _clc[r['family_v46']][r.get('seq_cluster', 'none') or 'none'] += 1
+cl = {}
+for f, cc in _clc.items():
+    assigned = {k: n for k, n in cc.items() if k != 'none'}
+    cl[f] = min(assigned, key=lambda k: (-assigned[k], k)) if assigned else 'none'
 with open(f'{C}/59d_names_{G}.tsv', 'w', newline='') as fh:
     w = csv.writer(fh, delimiter='\t', lineterminator='\n'); w.writerow(['name_v46', 'family_v46', 'bp', 'share', 'unit_bp_median', 'tier', 'seq_cluster', 'n_runs'])
     nr = collections.Counter(r['family_v46'] for r in runs if r['element_class'] == 'satellite')
@@ -64,4 +75,5 @@ with open(f'{C}/59_family_tiers_{G}.tsv', 'w') as fh:                       # ti
     for r in runs:
         if r['element_class'] != 'satellite': gb[r['family_v46']] += int(r['bp']); ge[r['family_v46']] = r['element_class']
     for f, b in gb.most_common(): fh.write(f'{f}\t{b}\tNA\t{ge[f].split(":")[0]}\tna\t{ge[f]}\n')
-print(G, 'new families', len(comp), '| satellite families named', len(name), '| tiers', dict(collections.Counter(tier.values())), '| top:', [(name[f], f) for f, _ in bp.most_common(6)])
+used = {r['family_v46'] for r in runs if r['family_v46'].startswith('NewSat')}   # 2026-11-10 (R4): len(comp) counts every NewSat group, also those no run uses
+print(G, 'new families', len(comp), f'(in the catalogue: {len(used)})', '| satellite families named', len(name), '| tiers', dict(collections.Counter(tier.values())), '| top:', [(name[f], f) for f, _ in bp.most_common(6)])

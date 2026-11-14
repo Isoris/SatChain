@@ -25,10 +25,17 @@ What it does, per haplotype G and per catalogue family (family_v46):
        sequence_axis      intact_gene (identity >= 0.90, reference coverage >= 0.80) / gene_derived (>= 0.70, >= 0.5) / none
        annotation (59b)   element_class_59b, ratio_59b (threshold-sensitive when |ratio - 0.7| < 0.1)
        unit_organization  gene_plus_spacer (unit <= 2.5 x gene) / gene_in_long_unit / no_gene
-     gene_array = intact gene AND 59b agrees AND not threshold-sensitive; gene_derived_satellite = gene-derived unit, no annotation call;
-     satellite = no gene homology, no annotation call; unresolved = the axes disagree or the ratio is threshold-sensitive.
+     gene_array = intact gene AND 59b agrees (2026-11-10, author choice C: the old 'AND not threshold-sensitive' clause is dropped,
+     cause B; column ratio_59b_threshold_sensitive keeps the flag, unit_content_rule_2026_11_07 the old label);
+     gene_derived_satellite = gene-derived unit, no annotation call; satellite = no gene homology, no annotation call;
+     unresolved = the axes disagree, column unresolved_cause A (annotation gene array, unit gene degraded/partial/absent) or
+     C (intact gene in the unit, no annotation call). sequence_origin = '<class>-derived' for a gene-derived unit (choice B).
+     The 59b label is read from the catalogue column element_class_59b when present (catalogues written by 59 v4.8), else
+     element_class; bp-weighted majority over the family's runs. Rules: classify_rules.py.
      TE content, other-family content and composite flags are reported (te_frac, othersat_frac, composite_sat_pair, segments) but do
      not enter the decision. The sweep (gene identity 0.80 / 0.90 x coverage 0.6 / 0.8) is kept for the record.
+     Gene references: every annotated copy, deduplicated by sequence per class (no positional cap since 2026-11-10; --ref-cap N
+     restores a cap as an even stride over the genome).
   7. EXPLORATORY ONLY (no decision depends on it): pooled PCA of the feature table, k-means / Ward with silhouette, cluster x label
      tables and the PCA scatter. Purpose: show whether the labelled groups are separable in the data; nothing downstream reads it.
 Outputs (<dest>/): 59g_unit_content_<G>.tsv, 59g_refs_<G>.fa, 59g_hits_<G>.tsv (every aligned hit kept), 59g_rule_sweep.tsv,
@@ -40,6 +47,7 @@ import sys, os, csv, gzip, re, math, collections, time, argparse
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from faidx_lite import Fai
+import classify_rules as CR
 import parasail
 
 ap = argparse.ArgumentParser()
@@ -47,6 +55,8 @@ ap.add_argument('cat59'); ap.add_argument('ann'); ap.add_argument('out45'); ap.a
 ap.add_argument('--tags', default='Gar,Mac'); ap.add_argument('--kgene', type=int, default=13); ap.add_argument('--krep', type=int, default=15)
 ap.add_argument('--min-kmers-gene', type=int, default=3); ap.add_argument('--min-kmers-rep', type=int, default=4)
 ap.add_argument('--max-cand', type=int, default=6, help='candidates per class sent to alignment'); ap.add_argument('--seed', type=int, default=7)
+ap.add_argument('--ref-cap', type=int, default=0, help='max distinct reference sequences per gene class (0 = none; even stride over the genome when set)')
+ap.add_argument('--no-pca', action='store_true', help='skip the exploratory PCA / clustering block (nothing downstream reads it)')
 a = ap.parse_args(); os.makedirs(a.dest, exist_ok=True)
 LOG = open(os.path.join(a.dest, '59g_log.txt'), 'a')
 def P(*x):
@@ -105,20 +115,32 @@ def gene_refs(G, fai):
         return 'rfam_other'
     feats += list(read_gff(f'{A}/fClaHyb_{G}_ncRNA_rfam/fClaHyb_{G}.rfam.all_classes.sorted.gff3.gz', rf))
     feats += list(read_gff(f'{A}/fClaHyb_{G}_miRNA/fClaHyb_{G}.miRNA.curated.sorted.gff3.gz', lambda c: 'miR-430' if 'mir-430' in attr(c[8]).get('Name', '').lower() else 'miRNA_other'))
-    # one sequence per distinct (class, chrom, start): dedupe tracks that report the same gene twice
-    seen = set(); refs = []; per = collections.Counter(); cap = {'tRNA': 3000, 'rRNA_other': 300, 'rfam_other': 3000, 'UnaL2': 2000}
+    # one sequence per distinct (class, chrom, start): dedupe tracks that report the same gene twice; then one reference per distinct
+    # SEQUENCE of a class (identical copies add nothing to the alignment and filled the --max-cand slots with the same sequence).
+    # R5 review 2026-11-10: the old per-class cap kept the FIRST n features in (chrom, start) order, so the tRNA references came from
+    # LG01-LG05 (Gar) / LG01-LG03 (Mac) only (3,000 of 15,852 / 15,699 features) and a family whose tRNA isotype sits elsewhere had no
+    # reference. Default now: no cap. --ref-cap N restores a cap, taken as an even stride over the genome-sorted list (not the first N).
+    seen = set(); byseq = {}; per_feat = collections.Counter()
     cache = {}   # each chromosome read once (fai.get per feature re-read the whole chromosome: hours instead of seconds)
+    # features come sorted by chromosome: only the current chromosome is kept (R5 2026-11-10: the cache held every chromosome, ~1 GB)
     for chrom, s, e, strand, cl in sorted(feats):
         if (cl, chrom, s) in seen or e - s < 40 or e - s > 6000: continue
         seen.add((cl, chrom, s))
-        if per[cl] >= cap.get(cl, 5000): continue
         try:
-            if chrom not in cache: cache[chrom] = fai.get(chrom)
+            if chrom not in cache: cache.clear(); cache[chrom] = fai.get(chrom)
             seq = cache[chrom][s:e].upper()
         except Exception: continue
         if strand == '-': seq = rc(seq)
-        per[cl] += 1; refs.append((f'{cl}|{chrom}:{s}-{e}', cl, seq))
-    P(G, 'gene references per class', dict(per))
+        per_feat[cl] += 1
+        if (cl, seq) not in byseq: byseq[(cl, seq)] = f'{cl}|{chrom}:{s}-{e}'
+    bycl = collections.defaultdict(list)
+    for (cl, seq), name in byseq.items(): bycl[cl].append((name, cl, seq))      # insertion order = genome order
+    refs = []; per = {}
+    for cl in sorted(bycl):
+        v = bycl[cl]
+        if a.ref_cap and len(v) > a.ref_cap: v = [v[int(i * len(v) / a.ref_cap)] for i in range(a.ref_cap)]
+        refs += v; per[cl] = len(v)
+    P(G, 'gene features per class', dict(per_feat), '| distinct reference sequences used per class', per, '| ref cap', a.ref_cap or 'none')
     return refs
 
 def read_fa(path):
@@ -139,6 +161,16 @@ def consensus_tables(G):
         for r in csv.DictReader(open(p), delimiter='\t'):
             d[(r['array_id'], r['monomer_class'])] = r['consensus_sequence'].upper()
     return d
+
+def label_59b(rs):
+    """The 59b label of a family (family_v46) from its catalogue runs: column element_class_59b when the catalogue has it (catalogues
+    written after the 2026-11-10 classification change carry the label of record in element_class), else element_class (older ones,
+    where element_class IS the 59b label). bp-weighted majority over the runs (a family_v46 can group several step-59 provisional
+    families; the old code took the first run's label). gene_flag is the 59b flag in both layouts."""
+    ec = collections.Counter(); gf = collections.Counter()
+    for r in rs:
+        ec[r.get('element_class_59b') or r['element_class']] += int(r['bp']); gf[r.get('gene_flag_59b') or r.get('gene_flag', 'none')] += int(r['bp'])
+    return ec.most_common(1)[0][0], gf.most_common(1)[0][0]
 
 def entropy(seq, k):
     c = collections.Counter(seq[i:i + k] for i in range(len(seq) - k + 1)); n = sum(c.values())
@@ -253,11 +285,11 @@ for G in tags:
         ident_mean = float(np.average([float(r['mean_identity_conf']) for r in rs], weights=[int(r['bp']) for r in rs]))
         strand_coh = float(np.average([abs(float(r['reverse_fraction']) - 0.5) * 2 for r in rs], weights=[int(r['bp']) for r in rs]))
         edta = float(np.average([float(r['EDTA_overlap_fraction']) for r in rs], weights=[int(r['bp']) for r in rs]))
-        b = b59.get(f, {})
+        b = b59.get(f, {}); ec59b, gf59b = label_59b(rs)
         row = dict(haplotype=G, family=f, name_v46=big.get('name_v46', ''), unit_len=L, unit_GC=round((u.count('G') + u.count('C')) / L, 3),
                    unit_CpG_oe=round((u.count('CG') * L) / max(1, u.count('C') * u.count('G')), 3), ent1=round(entropy(u, 1), 3), ent2=round(entropy(u, 2), 3), ent3=round(entropy(u, 3), 3),
                    n_runs=len(rs), family_bp=bp, unit_bp_catalogue=wmed('unit_bp'), copy_identity=round(ident_mean, 1), strand_coherence=round(strand_coh, 3), edta_overlap=round(edta, 3),
-                   element_class_59b=rs[0]['element_class'], gene_flag_59b=rs[0]['gene_flag'], ratio_59b=b.get('observed_over_expected', ''), unit_share_59b=b.get('unit_share', ''), top_class_59b=b.get('top_class', ''),
+                   element_class_59b=ec59b, gene_flag_59b=gf59b, ratio_59b=b.get('observed_over_expected', ''), unit_share_59b=b.get('unit_share', ''), top_class_59b=b.get('top_class', ''),
                    tier=rs[0]['tier'], seq_cluster=rs[0]['seq_cluster'], cen_L1_runs=sum(1 for r in rs if r['putative_centromeric_array_L1'] == 'yes'), cen_ror_runs=sum(1 for r in rs if r['cen_candidate_ror'] == 'yes'),
                    gene_best_class=gb['cls'] if gb else '', gene_best_ident=round(gb['ident'], 3) if gb else 0.0, gene_best_refcov=round(gb['rcov'], 3) if gb else 0.0, gene_best_unitfrac=round(gb['ufrac'], 3) if gb else 0.0, gene_best_ref=gb['name'] if gb else '', gene_best_reflen=gb['ref_len'] if gb else 0,
                    **{f'ident_{c}': round(best[c]['ident'], 3) if c in best else 0.0 for c in ('5S', 'tRNA', 'snRNA_U1', 'snRNA_U2', 'snRNA_U4', 'snRNA_U5', 'snRNA_U6', 'miR-430', 'miRNA_other', 'Histone3', 'UnaL2', 'rRNA_other', 'rfam_other')},
@@ -275,27 +307,18 @@ for G in tags:
     # other-family content are reported as columns (te_frac, othersat_frac, composite_sat_pair) and do NOT enter the decision.
     # unresolved = the axes disagree (annotation says gene array but the unit holds no intact gene, or the unit holds an intact gene
     # the annotation ratio does not support) or the 59b ratio is threshold-sensitive (|ratio - 0.7| < 0.1).
-    def seq_axis(r, idc, covc):
-        gi, gc = r['gene_best_ident'], r['gene_best_refcov']
-        if gi >= idc and gc >= covc: return 'intact_gene'
-        if gi >= 0.70 and gc >= 0.5: return 'gene_derived'
-        return 'none'
-    def organization(r):
-        if r['gene_best_class'] == '' or seq_axis(r, 0.70, 0.5) == 'none': return 'no_gene'
-        return 'gene_plus_spacer' if r['unit_len'] <= 2.5 * max(1, r['gene_best_reflen']) else 'gene_in_long_unit'
-    def rule(r, idc, covc):
-        s = seq_axis(r, idc, covc); b59 = r['element_class_59b'].startswith('gene_array')
-        ratio = num(r['ratio_59b'], -1.0); sensitive = ratio >= 0 and abs(ratio - 0.7) < 0.1
-        if s == 'intact_gene' and b59 and not sensitive: return 'gene_array'
-        if s == 'gene_derived' and not b59: return 'gene_derived_satellite'
-        if s == 'none' and not b59: return 'satellite'
-        return 'unresolved'
-    def num(v, d=0.0):
-        try: return float(v)
-        except Exception: return d
+    # 2026-11-10 (author choice C, docs/decisions/CLASSIFICATION_CHOICES_2026-11-09.md): cause B fixed. An intact gene that the 59b
+    # annotation agrees with is a gene array whatever the 59b ratio; the threshold-sensitive flag stays a reported column
+    # (ratio_59b_threshold_sensitive) and the old label stays in unit_content_rule_2026_11_07. Rules live in classify_rules.py.
+    def rule(r, idc, covc): return CR.rule(CR.seq_axis(r['gene_best_ident'], r['gene_best_refcov'], idc, covc), r['element_class_59b'])
     for r in rows:
-        r['sequence_axis'] = seq_axis(r, 0.90, 0.80); r['unit_organization'] = organization(r)
-        r['unit_content_rule'] = rule(r, 0.90, 0.80)
+        r['sequence_axis'] = CR.seq_axis(r['gene_best_ident'], r['gene_best_refcov'])
+        r['unit_organization'] = CR.organization(r['gene_best_class'], r['gene_best_ident'], r['gene_best_refcov'], r['unit_len'], r['gene_best_reflen'])
+        r['unit_content_rule'] = rule(r, CR.GENE_ID, CR.GENE_COV)
+        r['unresolved_cause'] = CR.unresolved_cause(r['sequence_axis'], r['element_class_59b']) if r['unit_content_rule'] == 'unresolved' else ''
+        r['ratio_59b_threshold_sensitive'] = 'yes' if CR.threshold_sensitive(r['ratio_59b']) else 'no'
+        r['unit_content_rule_2026_11_07'] = CR.rule_old(r['sequence_axis'], r['element_class_59b'], r['ratio_59b'])
+        r['sequence_origin'] = CR.sequence_origin(r['sequence_axis'], r['gene_best_class'])
         for idc in (0.80, 0.90):
             for covc in (0.6, 0.8): r[f'rule_id{idc}_cov{covc}'] = rule(r, idc, covc)
     for idc in (0.80, 0.90):
@@ -307,13 +330,16 @@ for G in tags:
     with open(os.path.join(a.dest, f'59g_unit_content_{G}.tsv'), 'w', newline='') as fh:
         w = csv.DictWriter(fh, fieldnames=cols, delimiter='\t', lineterminator='\n'); w.writeheader(); w.writerows(rows)
     P(G, 'done', len(rows), 'families', f'{time.time() - t0:.0f}s', 'rule labels', dict(collections.Counter(r['unit_content_rule'] for r in rows)),
+      '| unresolved causes', dict(collections.Counter(r['unresolved_cause'] for r in rows if r['unresolved_cause'])),
+      '| changed by the cause-B fix', [r['family'] for r in rows if r['unit_content_rule'] != r['unit_content_rule_2026_11_07']],
       '| 59b vs rule disagreements:', sum(1 for r in rows if (r['element_class_59b'].startswith('gene_array')) != (r['unit_content_rule'] == 'gene_array')))
     allrows += rows
 with open(os.path.join(a.dest, '59g_rule_sweep.tsv'), 'w') as fh:
     fh.write('haplotype\tgene_ident_cut\tgene_cov_cut\tlabel\tfamilies\tMb\n')
     for r in sweep_rows: fh.write('\t'.join(map(str, r)) + '\n')
 
-# ------------------------------------------------------------------ unsupervised view, pooled
+# ------------------------------------------------------------------ unsupervised view, pooled (EXPLORATORY; skipped with --no-pca)
+if a.no_pca: P('exploratory PCA block skipped (--no-pca)'); P('# 59g end', time.strftime('%H:%M')); sys.exit(0)
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 from sklearn.cluster import KMeans, AgglomerativeClustering

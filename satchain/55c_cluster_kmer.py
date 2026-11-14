@@ -40,7 +40,7 @@ def feats(k):
     for i, c in enumerate(rows):
         t = sum(c.values()) or 1
         for w, v in c.items(): X[i, idx[w]] = v / t
-    X = np.sqrt(X); X -= X.mean(0)
+    np.sqrt(X, out=X); X -= X.mean(0)   # 2026-11-10 (R3): in place; np.sqrt(X) held a second n x 4^k/2 float32 copy (~1 GB at k = 7)
     from sklearn.decomposition import TruncatedSVD                 # randomized 20-dim SVD: the full SVD of 30k x 8k (k = 7) ran out of memory
     return TruncatedSVD(n_components=20, random_state=55, algorithm='randomized', n_iter=7).fit_transform(X).astype(np.float64)
 
@@ -54,9 +54,16 @@ def kmeans(Z, K, rng, restarts=50):
     return np.array([order[j] for j in lab])
 
 
+def pdist_euclid(Zs):
+    """pairwise Euclidean distances from squared norms (2026-11-10, R3): the broadcast (Zs[:, None] - Zs[None]) ** 2 built an
+    n x n x 20 float64 array (640 MB at n = 2,000) on a machine with 1-3 GB free; same values to ~1e-12"""
+    sq = (Zs ** 2).sum(1); D2 = sq[:, None] + sq[None, :] - 2.0 * (Zs @ Zs.T); np.maximum(D2, 0.0, out=D2); np.fill_diagonal(D2, 0.0)
+    return np.sqrt(D2)
+
+
 def silhouette(Z, lab, rng, n=2000):
     i = rng.choice(len(Z), min(n, len(Z)), replace=False); Zs, ls = Z[i], lab[i]
-    D_ = np.sqrt(((Zs[:, None] - Zs[None]) ** 2).sum(2)); s = []
+    D_ = pdist_euclid(Zs); s = []
     for q in range(len(Zs)):
         same = ls == ls[q]; same[q] = False
         if not same.any() or len(set(ls)) < 2: continue

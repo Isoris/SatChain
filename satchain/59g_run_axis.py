@@ -20,6 +20,9 @@ Per family: runs and bp by run-consensus axis, share of sampled copies per axis 
 Sweep (for the record): identity 0.80 / 0.90 x coverage 0.6 / 0.8 on the run-consensus axis (bp share intact).
 Outputs (<dest>/): run_axis_runs.tsv, run_axis_copies.tsv, run_axis_family.tsv, run_axis_sweep.tsv, log.txt
 usage: 59g_run_axis.py <final dir> <v4.5 out root> <new03 dir pattern with {G}> <dest> [--families F1,F2] [--copies 30] [--seed 59]
+       [--unit-content <59g dir>] [--catalogue <cat59 dir>]   (defaults: the v4.7 final sub-folders; were hard-coded before 2026-11-10)
+Note (R5 2026-11-10): a copy is assigned to a run by coordinates only (any 03 table, any array); copies of an overlapping array of the
+other 03 table can enter a run's sample. Organisation uses the median 5S reference length (59g uses the best hit's reference length).
 Evidence level L1 (sequence)."""
 import os, sys, csv, bisect, random, argparse, statistics, collections
 import parasail
@@ -27,7 +30,9 @@ csv.field_size_limit(1 << 30)
 ap = argparse.ArgumentParser(); ap.add_argument('final'); ap.add_argument('out45'); ap.add_argument('new03'); ap.add_argument('dest')
 ap.add_argument('--families', default=''); ap.add_argument('--copies', type=int, default=30); ap.add_argument('--seed', type=int, default=59)
 ap.add_argument('--k', type=int, default=13); ap.add_argument('--min-kmers', type=int, default=3); ap.add_argument('--max-cand', type=int, default=6)
+ap.add_argument('--unit-content', default='', help='59g folder (default <final>/unit_content_2026-11-07)'); ap.add_argument('--catalogue', default='', help='catalogue folder (default <final>/cat59)')
 a = ap.parse_args(); os.makedirs(a.dest, exist_ok=True)
+UCD = a.unit_content or os.path.join(a.final, 'unit_content_2026-11-07'); CATD = a.catalogue or os.path.join(a.final, 'cat59')
 LOG = open(os.path.join(a.dest, 'log.txt'), 'w', encoding='utf-8')
 def P(*x): s = ' '.join(str(v) for v in x); print(s, flush=True); LOG.write(s + '\n')
 MAT = parasail.matrix_create('ACGT', 2, -3); RC = str.maketrans('ACGTN', 'TGCAN')
@@ -79,17 +84,17 @@ def axis(ident, cov, idc=0.90, covc=0.80):
 fams = set(x for x in a.families.split(',') if x)
 if not fams:
     for G in ('Gar', 'Mac'):
-        for r in tsv(os.path.join(a.final, 'unit_content_2026-11-07', f'59g_unit_content_{G}.tsv')):
+        for r in tsv(os.path.join(UCD, f'59g_unit_content_{G}.tsv')):
             if r['gene_best_class'] == '5S' or '5S' in r['element_class_59b']: fams.add(r['family'])
 P('families', sorted(fams))
 rng = random.Random(a.seed); RUNS, COPIES = [], []
 for G in ('Gar', 'Mac'):
-    refs = Refs([(n, s) for n, s in read_fa(os.path.join(a.final, 'unit_content_2026-11-07', f'59g_refs_{G}.fa')) if n.startswith('5S|')], a.k)
+    refs = Refs([(n, s) for n, s in read_fa(os.path.join(UCD, f'59g_refs_{G}.fa')) if n.startswith('5S|')], a.k)
     P(G, 'unique 5S references', len(refs.seqs), 'median length', refs.gene_len)
     cons = {}
     for p in (os.path.join(a.out45, f'fClaHyb_{G}_satellites', '03_array_consensus.tsv'), os.path.join(a.new03.format(G=G), '03_array_consensus.tsv')):
         for r in tsv(p): cons[(r['array_id'], r['monomer_class'])] = r['consensus_sequence'].upper()
-    runs = [r for r in tsv(os.path.join(a.final, 'cat59', f'59_catalogue_{G}.tsv')) if r['family_v46'] in fams]
+    runs = [r for r in tsv(os.path.join(CATD, f'59_catalogue_{G}.tsv')) if r['family_v46'] in fams]
     P(G, 'runs of the selected families', len(runs))
     by_chrom = collections.defaultdict(list)
     for r in runs: by_chrom[r['chrom']].append((int(r['start0']), int(r['end']), r['run_id']))

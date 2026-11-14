@@ -25,7 +25,8 @@ if A.catalogue:
     cen = next((r.get('putative_centromeric_array_L1', 'no') for r in csv.DictReader(open(A.catalogue), delimiter='\t') if r['run_id'] == AID), 'no')
 INK, INK2, GRID, SURF = '#1f1f1e', '#5f5e58', '#e4e2dc', '#ffffff'
 CAT = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4']; OTHER = '#b4b2a9'
-PROF = {'homogeneous_monomeric': '#2a78d6', 'variant_mixed': '#1baf7a', 'alternating': '#6250d6', 'interleaved_families': '#eb6834', 'unresolved': '#b4b2a9'}
+PROF = {'homogeneous_monomeric': '#2a78d6', 'variant_mixed': '#1baf7a', 'alternating': '#6250d6', 'interleaved_families': '#eb6834', 'unresolved': '#b4b2a9',
+        'too_short': '#d2d2d2'}   # 2026-11-10 (R3): 'too_short' (< 10 copies; 53 seg_profile) was missing -> KeyError on ~1/3 of the runs of record
 NAMES = {}
 import os
 if os.environ.get('SATCHAIN_NAMES'):   # optional family -> display-name table (pipeline_family_id, manuscript_name)
@@ -45,12 +46,13 @@ with open(f'{OUT}/03_monomer_copies.tsv', newline='') as fh:
             except ValueError: idt = 0
             cop.append(((s_ + e_) / 2e6, row[ix['monomer_class']], idt,     # state = class (53 default, HB10); strand not in the label
                         row[ix['complete_or_truncated']] == 'complete', row[ix['family_id']]))
+if not win or not seg: sys.exit(f'{AID}: no windows / segments in {T} (not a unit of this 53 run)')   # 2026-11-10 (R3)
 chrom = win[0]['chrom']; period = float(seg[0]['period_02'])
 x = [(int(r['start0']) + int(r['end'])) / 2e6 for r in win]
 f = lambda c: [float(r[c]) if r[c] != 'NA' else float('nan') for r in win]
 conf = [c for c in cop if c[3] and c[2] >= 80]
 top = [k for k, _ in collections.Counter(c[1] for c in conf).most_common(5)]
-fam = collections.Counter(c[4] for c in conf).most_common(1)[0][0]
+fam = (collections.Counter(c[4] for c in conf).most_common(1) or [('NA', 0)])[0][0]   # 2026-11-10 (R3): no confident copy -> 'NA', not IndexError
 
 plt.rcParams.update({'font.family': 'Aptos', 'font.size': 10, 'axes.edgecolor': GRID, 'axes.labelcolor': INK2, 'xtick.color': INK2, 'ytick.color': INK2})
 panels = [('copies', 'monomer\nclasses'), ('local_period', 'local period (bp)'), ('period_strength', 'periodicity\nstrength'),
@@ -59,10 +61,11 @@ fig, axs = plt.subplots(len(panels) + 1, 1, figsize=(13, 11.5), sharex=True, gri
 fig.patch.set_facecolor(SURF)
 # segment band
 ax = axs[0]
+sgap = 0.003 * (int(seg[-1]['end']) - int(seg[0]['start0'])) / 1e6   # 2026-11-10 (R3): white gap between segment boxes = 0.3 % of the span (was a fixed 800 bp, 43 % of a 1.9-kb run)
 for s in seg:
     a0, a1 = int(s['start0']) / 1e6, int(s['end']) / 1e6
-    ax.add_patch(Rectangle((a0, 0), a1 - a0 - 0.0008, 1, color=PROF[s['profile']], lw=0))
-    if a1 - a0 > 0.05 * (int(seg[-1]['end']) - int(seg[0]['start0'])) / 1e6: ax.text((a0 + a1) / 2, 0.5, f"seg {s['segment']}: {s['profile'].replace('_', ' ')}", ha='center', va='center', fontsize=9, color='white' if s['profile'] != 'unresolved' else INK)
+    ax.add_patch(Rectangle((a0, 0), max(a1 - a0 - sgap, 0), 1, color=PROF[s['profile']], lw=0))
+    if a1 - a0 > 0.05 * (int(seg[-1]['end']) - int(seg[0]['start0'])) / 1e6: ax.text((a0 + a1) / 2, 0.5, f"seg {s['segment']}: {s['profile'].replace('_', ' ')}", ha='center', va='center', fontsize=9, color='white' if s['profile'] not in ('unresolved', 'too_short') else INK)
 ax.set_ylim(0, 1); ax.set_yticks([]); ax.set_ylabel('segments', rotation=0, ha='right', va='center')
 for k, (col, lab) in enumerate(panels):
     ax = axs[k + 1]
@@ -74,7 +77,7 @@ for k, (col, lab) in enumerate(panels):
         ax.scatter([c[0] for c in unc], [len(top) + 1] * len(unc), s=4, marker='|', color=OTHER, lw=0.6)
         ax.set_yticks(range(len(top) + 2)); ax.set_yticklabels(top + ['other class', 'uncertain copy']); ax.invert_yaxis()
     else:
-        y = f(col); ax.plot(x, y, color=INK, lw=1.4)
+        y = f(col); ax.plot(x, y, color=INK, lw=1.4, marker='o' if len(x) == 1 else None, ms=4)   # 2026-11-10 (R3): one window = one point, not an invisible line
         if col == 'local_period': ax.axhline(period, color=CAT[1], lw=1, ls='--'); ax.text(x[0], period, f' array period {period:.0f} bp', color=INK2, va='bottom', fontsize=8.5)
     ax.set_ylabel(lab, rotation=0, ha='right', va='center'); ax.grid(axis='y', color=GRID, lw=0.6)
     for sp in ('top', 'right'): ax.spines[sp].set_visible(False)

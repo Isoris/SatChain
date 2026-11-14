@@ -27,15 +27,19 @@ def main():
     ap.add_argument('--scratch', help='folder with cat53/{G}_{src}/53b/53b_topologies.tsv and cat59/59_catalogue_{G}.tsv')
     ap.add_argument('--topologies', nargs='*', default=[], help='G:src=path to a 53b_topologies.tsv (alternative to --scratch)')
     ap.add_argument('--catalogue', nargs='*', default=[], help='G=path to 59_catalogue_{G}.tsv (alternative to --scratch)')
-    ap.add_argument('--genomes', default='Gar,Mac'); ap.add_argument('--sources', default='existing,new')
+    ap.add_argument('--genomes', help='default: Gar,Mac with --scratch, else the genomes named in --topologies (2026-11-10, R3)')
+    ap.add_argument('--sources', help='default: existing,new with --scratch, else the sources named in --topologies (2026-11-10, R3)')
     ap.add_argument('--min-trans', default='20,50,100,200', help='reported sets: variant-only transitions >= m')
     ap.add_argument('--q', default='0.05,0.01'); ap.add_argument('--excess', default='0,0.05,0.1')
     ap.add_argument('--sims', type=int, default=100, help='simulation count when the table has no order2_sims column (pre-2026-11-01 53b)')
     ap.add_argument('--dest', required=True)
     a = ap.parse_args(); os.makedirs(a.dest, exist_ok=True)
-    G_ = a.genomes.split(','); S_ = a.sources.split(','); M_ = [int(x) for x in a.min_trans.split(',')]
-    Q_ = [float(x) for x in a.q.split(',')]; X_ = [float(x) for x in a.excess.split(',')]
     tops = {tuple(k.split(':')): v for k, v in (x.split('=', 1) for x in a.topologies)}
+    # 2026-11-10 (R3): the workflow call (--topologies Gar:existing=... --catalogue Gar=..., no --scratch) stopped with 'no catalogue for
+    # Mac' because --genomes / --sources defaulted to Gar,Mac / existing,new; without --scratch they now come from --topologies
+    G_ = a.genomes.split(',') if a.genomes else (['Gar', 'Mac'] if a.scratch else list(dict.fromkeys(g for g, _ in tops)))
+    S_ = a.sources.split(',') if a.sources else (['existing', 'new'] if a.scratch else list(dict.fromkeys(s_ for _, s_ in tops))); M_ = [int(x) for x in a.min_trans.split(',')]
+    Q_ = [float(x) for x in a.q.split(',')]; X_ = [float(x) for x in a.excess.split(',')]
     cats = dict(x.split('=', 1) for x in a.catalogue)
     if a.scratch:
         for G in G_:
@@ -48,6 +52,7 @@ def main():
         fcol = 'family_v46' if 'family_v46' in cat else 'family'; ncol = 'name_v46' if 'name_v46' in cat else fcol
         fam = cat.groupby('run_id').agg(family=(fcol, 'first'), name=(ncol, 'first'), unit_bp=('unit_bp', 'median')).reset_index()
         for src in S_:
+            if (G, src) not in tops and not a.scratch and not a.sources: continue   # derived lists: only the pairs named in --topologies
             p = tops.get((G, src))
             if not p or not os.path.exists(p): sys.exit(f'ERROR 53b_topologies.tsv for {G}:{src} missing ({p})')
             d = pd.read_csv(p, sep='\t', low_memory=False)

@@ -3,7 +3,7 @@
 63_expansion_tracks.py  (SatChain v4.7 draft; sequence-only tracks of recent expansion and unit haplotypes along one array)
 
 Units (--mode):
-  copy : every confident copy is a unit (monomeric arrays);
+  copy : every confident copy is a unit (monomeric arrays; complete and identity >= --min-identity 80; R6 2026-11-10: default was 60);
   hor  : consecutive blocks of --hor copies (from 62_hor_calls; --hor > 0 is required, 2026-11-01 D10); a block is formed only from
          copies that are ADJACENT in the genome (distance between neighbouring copies <= --adj-tol bp, default 20; before: by copy index,
          so a block could span a missing or junk copy); the phase (0..hor-1) is the one with the highest mean identity between
@@ -16,7 +16,8 @@ Tracks per unit, in genomic order:
                actually in the window (< --win for the last --win - 1 units: truncated, 2026-11-01 D10; plot63 scales by win_units);
   hap_<K>    : unit haplotype, k-means on centred k-mer (k = --hap-k) frequency profiles, for every K in --hap-K (e.g. broad 2, fine 6);
                the silhouette of every K is written to 63_haps_<name>.tsv (K validation).
-Exact-match expectation (D10): the exact-match rate is compared with a column-shuffle null: units of the modal length form a matrix,
+Exact-match expectation (D10): the exact-match rate of the modal-length units (exact_rate_modal; R6 2026-11-10: before, the rate over
+all units was set against this null) is compared with a column-shuffle null: units of the modal length form a matrix,
 every column (position) is permuted independently across units --null times (site frequencies kept, linkage destroyed); exact_rate_null
 = mean exact-match rate of the shuffled matrices. A rate at the null means identical units are what independent sites already produce
 (short units); only the excess speaks for recent copying.
@@ -74,11 +75,13 @@ def kmeans(X, K, rng, it=50):
 def silhouette(X, lab):
     """mean silhouette over points (euclidean); nan when one cluster"""
     if len(set(lab.tolist())) < 2: return float('nan')
-    D = np.sqrt(((X[:, None, :] - X[None]) ** 2).sum(-1)); s = []
+    # R6 2026-11-10: distances row by row (same values); the n x n x d tensor needed ~2.9 GB at 6,000 units, 32 GB at 20,000
+    s = []; groups = sorted(set(lab.tolist()))
     for i in range(len(X)):
+        Di = np.sqrt(((X - X[i]) ** 2).sum(-1))
         own = (lab == lab[i]).copy(); own[i] = False
-        a_ = D[i, own].mean() if own.any() else 0.0
-        b_ = min(D[i, lab == g].mean() for g in set(lab.tolist()) if g != lab[i])
+        a_ = Di[own].mean() if own.any() else 0.0
+        b_ = min(Di[lab == g].mean() for g in groups if g != lab[i])
         s.append((b_ - a_) / max(a_, b_, 1e-12))
     return float(np.mean(s))
 
@@ -101,15 +104,17 @@ def hor_blocks(cp, n, adj_tol, seed):
 
 
 def exact_null(seqs, reps, rng):
-    """column-shuffle null of the exact-match rate on units of the modal length"""
+    """column-shuffle null of the exact-match rate on units of the modal length; also returns the OBSERVED exact-match rate on the same
+    modal-length units (R6 2026-11-10: the excess used to compare the observed rate over ALL units with the null over modal-length units)"""
     L = collections.Counter(len(s) for s in seqs).most_common(1)[0][0]; M = np.array([list(s) for s in seqs if len(s) == L])
-    if len(M) < 2: return float('nan'), 0
+    if len(M) < 2: return float('nan'), 0, float('nan')
+    rows0 = [''.join(r) for r in M]; c0 = collections.Counter(rows0); obs = float(np.mean([c0[r] > 1 for r in rows0]))
     out = []
     for _ in range(reps):
         S = M.copy()
         for j in range(L): S[:, j] = S[rng.permutation(len(S)), j]
         rows = [''.join(r) for r in S]; cnt = collections.Counter(rows); out.append(np.mean([cnt[r] > 1 for r in rows]))
-    return float(np.mean(out)), len(M)
+    return float(np.mean(out)), len(M), obs
 
 
 def main():
@@ -119,7 +124,7 @@ def main():
     ap.add_argument('--copies', nargs='*', default=[]); ap.add_argument('--hor', type=int, default=0); ap.add_argument('--adj-tol', type=int, default=20); ap.add_argument('--bed', default='')
     ap.add_argument('--win', type=int, default=10); ap.add_argument('--hap-k', type=int, default=5); ap.add_argument('--hap-K', default='2,6')
     ap.add_argument('--bins', type=int, default=300); ap.add_argument('--dot-k', type=int, default=21); ap.add_argument('--sketch', type=int, default=300)
-    ap.add_argument('--min-identity', type=float, default=60); ap.add_argument('--null', type=int, default=20); ap.add_argument('--seed', type=int, default=63)
+    ap.add_argument('--min-identity', type=float, default=80); ap.add_argument('--include-truncated', action='store_true'); ap.add_argument('--null', type=int, default=20); ap.add_argument('--seed', type=int, default=63)
     ap.add_argument('--sweep', action='store_true'); ap.add_argument('--sweep-out', default='')
     a = ap.parse_args(); rng = np.random.default_rng(a.seed); os.makedirs(a.dest, exist_ok=True); fa = Fasta(a.genome)
     if a.mode == 'hor' and a.hor < 2: raise SystemExit('--mode hor needs --hor n >= 2 (the 62 call); got %d' % a.hor)
@@ -132,7 +137,10 @@ def main():
                 for row in rd:
                     if row[ix['chrom']] != a.chrom: continue
                     s, e = int(row[ix['genomic_start_0based']]), int(row[ix['genomic_end']])
-                    if s >= a.start and e <= a.end and float(row[ix['best_alignment_identity']] or 0) >= a.min_identity:
+                    # R6 2026-11-10: confident copies = complete AND identity >= 80 (the catalogue n_conf rule, as 62 since D07); the default
+                    # was 60, i.e. weak (65-80) and junk (60-65) tiles entered as units
+                    comp = row[ix['complete_or_truncated']] == 'complete' if 'complete_or_truncated' in ix else True
+                    if s >= a.start and e <= a.end and float(row[ix['best_alignment_identity']] or 0) >= a.min_identity and (comp or a.include_truncated):
                         cp.append((s, e, row[ix['sequence']].upper()))
         cp.sort()
         if a.mode == 'copy': units = cp
@@ -150,13 +158,13 @@ def main():
     seqs = [u[2] for u in units]; cnt = collections.Counter(seqs)
     exact = np.array([cnt[s] > 1 for s in seqs], int)
     win = np.array([exact[i:i + a.win].sum() for i in range(len(exact))]); win_n = np.array([min(a.win, len(exact) - i) for i in range(len(exact))])
-    null_rate, null_n = exact_null(seqs, a.null, rng)
+    null_rate, null_n, obs_modal = exact_null(seqs, a.null, rng)
     K = [int(x) for x in a.hap_K.split(',')]
     allk = sorted({x for s in seqs for x in kprof(s, a.hap_k)})
     ix = {x: i for i, x in enumerate(allk)}; X = np.zeros((len(seqs), len(allk)))
     for i, s in enumerate(seqs):
         for x, v in kprof(s, a.hap_k).items(): X[i, ix[x]] = v
-    X = X / X.sum(1, keepdims=True); X = X - X.mean(0)
+    X = X / np.maximum(X.sum(1, keepdims=True), 1); X = X - X.mean(0)      # R6 2026-11-10: a unit without a valid k-mer gave NaN rows
     U, S_, Vt = np.linalg.svd(X, full_matrices=False); Xp = U[:, :10] * S_[:10]
     haps = {k: kmeans(Xp, k, rng) for k in K}; sil = {k: silhouette(Xp, haps[k]) for k in K}
     with open(os.path.join(a.dest, f'63_units_{a.name}.tsv'), 'w') as fh:
@@ -167,8 +175,9 @@ def main():
         fh.write('K\tsilhouette\tsizes\n')
         for k in K: fh.write(f'{k}\t{sil[k]:.4f}\t{",".join(str(v) for _, v in sorted(collections.Counter(haps[k].tolist()).items()))}\n')
     with open(os.path.join(a.dest, f'63_summary_{a.name}.tsv'), 'w') as fh:
-        fh.write('name\tmode\tunits\texact_rate\texact_rate_null\texact_excess\tnull_units_modal_length\twin\ttruncated_windows\n')
-        fh.write(f'{a.name}\t{a.mode}\t{len(units)}\t{exact.mean():.4f}\t{null_rate:.4f}\t{exact.mean() - null_rate:.4f}\t{null_n}\t{a.win}\t{int((win_n < a.win).sum())}\n')
+        # R6 2026-11-10: exact_excess = observed minus null on the SAME modal-length units (exact_rate_modal); exact_rate stays over all units
+        fh.write('name\tmode\tunits\texact_rate\texact_rate_modal\texact_rate_null\texact_excess\tnull_units_modal_length\twin\ttruncated_windows\n')
+        fh.write(f'{a.name}\t{a.mode}\t{len(units)}\t{exact.mean():.4f}\t{obs_modal:.4f}\t{null_rate:.4f}\t{obs_modal - null_rate:.4f}\t{null_n}\t{a.win}\t{int((win_n < a.win).sum())}\n')
     # self-identity matrix on MinHash sketches
     seq = fa.get(a.chrom, a.start, a.end); B = max(1000, (a.end - a.start) // a.bins); edges = list(range(a.start, a.end, B))
     sk = []
@@ -188,7 +197,7 @@ def main():
     np.save(os.path.join(a.dest, f'63_dotplot_{a.name}.npy'), M)
     with open(os.path.join(a.dest, f'63_dotplot_bins_{a.name}.tsv'), 'w') as fh:
         fh.write('bin\tstart\tend\n'); [fh.write(f'{i}\t{b0}\t{min(a.end, b0 + B)}\n') for i, b0 in enumerate(edges)]
-    print(f'{a.name}: {len(units)} units, exact-match units {exact.sum()} ({exact.mean():.1%}; column-shuffle null {null_rate:.1%}), '
+    print(f'{a.name}: {len(units)} units, exact-match units {exact.sum()} ({exact.mean():.1%}; modal-length units {obs_modal:.1%} vs column-shuffle null {null_rate:.1%}), '
           f'silhouette {", ".join(f"K{k} {sil[k]:.2f}" for k in K)}, bins {len(edges)} x {B} bp')
     if a.sweep:                                  # K x window sweep (D09)
         SW = []

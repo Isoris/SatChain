@@ -44,6 +44,7 @@ class Fasta:
             n, ln, off, lb, lby = l.split('\t')[:5]; self.idx[n] = (int(ln), int(off), int(lb), int(lby))
     def get(self, c, a, b):
         ln, off, lb, lby = self.idx[c]; a = max(0, a); b = min(ln, b)
+        if b <= a: return ''                       # R6 2026-11-10: read(negative) would read to the end of the file
         s0 = off + (a // lb) * lby + a % lb; s1 = off + (b // lb) * lby + b % lb
         self.fh.seek(s0); return self.fh.read(s1 - s0).replace(b'\n', b'').replace(b'\r', b'').decode().upper()
 
@@ -156,6 +157,7 @@ def main():
     for r in runs:
         rid = r['run_id']; cs = copies_of(rid, a.min_identity, a.include_truncated)
         if len(cs) < a.min_copies: continue
+        if len(cs) < 3: print(rid, 'skipped: fewer than 3 copies (max_lag = 0)'); continue   # R6 2026-11-10: prof[0] raised IndexError
         prof, npairs, p50, p99, mx, obs, p_max, max_lag = analyse(cs, a.pairs, a.perm, a.seed)
         res[rid] = (prof, p99, p_max, max_lag)
         for n, v in enumerate(prof, 1): L1.append(dict(run_id=rid, lag=n, pairs=npairs[n - 1], identity=round(v, 4), null_p50=round(float(p50[n - 1]), 4), null_p99=round(float(p99[n - 1]), 4)))
@@ -193,7 +195,7 @@ def main():
                 per = {}
                 for r in runs:
                     cs = copies_of(r['run_id'], mi, a.include_truncated)
-                    if len(cs) >= a.min_copies: per[r['run_id']] = (cs, analyse(cs, pairs, 1000, a.seed))
+                    if len(cs) >= max(a.min_copies, 3): per[r['run_id']] = (cs, analyse(cs, pairs, 1000, a.seed))
                 for perm in (200, 1000):
                     for me in (0.02, 0.03, 0.05):
                         cand, pm = {}, []

@@ -18,16 +18,24 @@ Levels, per pair (A in one haplotype, B in the other):
                 candidate-centromere share, copies, divergence, strand coherence; drawn as array-length histograms and bp per chromosome
   4 topology    53b of the largest run of each family (existing-source runs only): n_states, entropy rate, memory excess, structure
                 index, order-2 excess; transition matrices drawn side by side (states rank-named V1.., so the two are comparable)
-Verdict per pair: same_family (consensus >= 0.80 AND copies of A are as close to B as to their own consensus within 10 points AND
-null percentile >= 99 AND reciprocal), sister_family (consensus 0.70-0.80 or copy gap > 10 points), not_supported (otherwise).
+Verdict per pair (as coded): same_family = consensus >= 0.80 AND both copy gaps <= 10 points AND both null percentiles >= 99 AND
+reciprocal; sister_family = otherwise, consensus >= 0.70 AND both null percentiles >= 95; not_supported = otherwise. (The docstring
+before 2026-11-10 described sister_family as 'consensus 0.70-0.80 or copy gap > 10 points', which is not what the code does.)
+Haplotypes (2026-11-10, R5): a family id can have runs in BOTH catalogues (GarSat10 in Mac, MacSat170 in Gar); pairs carry their
+haplotype (library rows: the row's haplotype and the other one), copies and metrics are looked up per (haplotype, family), and a
+library pair of one id with itself (homolog_basis same_family_id) is skipped (nothing to compare). --pairs takes A:B (haplotype from
+the id prefix) or Gar/A:Mac/B.
 Outputs <dest>/pairs_check.tsv, <dest>/pair_<A>_<B>.png/.pdf (450 dpi), <dest>/log.txt.
 usage: library_pair_check.py <final dir> <v4.5 out root> <new03 pattern {G}> <dest> [--pairs A:B,A:B,...] [--top 12] [--n-copies 150] [--n-null 20] [--seed 7]
+       [--unit-content <dir>] [--metrics <dir>] [--catalogue <dir>] [--cat53 <dir>]   (defaults: the v4.7 final sub-folders)
 """
 import sys, os, csv, math, collections, argparse, random, time
 import numpy as np, parasail
 ap = argparse.ArgumentParser(); ap.add_argument('final'); ap.add_argument('out45'); ap.add_argument('new03'); ap.add_argument('dest')
 ap.add_argument('--pairs', default=''); ap.add_argument('--top', type=int, default=12); ap.add_argument('--n-copies', type=int, default=150); ap.add_argument('--n-null', type=int, default=20); ap.add_argument('--seed', type=int, default=7)
+ap.add_argument('--unit-content', default=''); ap.add_argument('--metrics', default=''); ap.add_argument('--catalogue', default=''); ap.add_argument('--cat53', default='')
 a = ap.parse_args(); os.makedirs(a.dest, exist_ok=True); random.seed(a.seed); LOG = open(f'{a.dest}/log.txt', 'a', encoding='utf-8')
+UCD = a.unit_content or f'{a.final}/unit_content_2026-11-07'; METD = a.metrics or f'{a.final}/family_metrics_2026-11-07'; CATD = a.catalogue or f'{a.final}/cat59'; C53 = a.cat53 or f'{a.final}/cat53'
 try: sys.stdout.reconfigure(encoding='utf-8')     # Windows console is cp1252; the log uses arrows
 except Exception: pass
 np.seterr(divide='ignore', invalid='ignore')
@@ -56,37 +64,42 @@ def jsd(p, q):
 # ---------------- load
 U = {}; MET = {}; HITS = collections.defaultdict(list); CAT = {}; TOPO = {}; TRANS = collections.defaultdict(lambda: collections.Counter())
 for G in ('Gar', 'Mac'):
-    for r in csv.DictReader(open(f'{a.final}/unit_content_2026-11-07/59g_unit_content_{G}.tsv'), delimiter='\t'): U[(G, r['family'])] = r['unit_seq'].upper();
-    for r in csv.DictReader(open(f'{a.final}/family_metrics_2026-11-07/59h_family_metrics_{G}.tsv'), delimiter='\t'): MET[(G, r['family'])] = r
-    for h in csv.DictReader(open(f'{a.final}/unit_content_2026-11-07/59g_hits_{G}.tsv'), delimiter='\t'):
+    for r in csv.DictReader(open(f'{UCD}/59g_unit_content_{G}.tsv'), delimiter='\t'): U[(G, r['family'])] = r['unit_seq'].upper()
+    for r in csv.DictReader(open(f'{METD}/59h_family_metrics_{G}.tsv'), delimiter='\t'): MET[(G, r['family'])] = r
+    for h in csv.DictReader(open(f'{UCD}/59g_hits_{G}.tsv'), delimiter='\t'):
         if h['ref_group'] == 'SAT' and float(h['unit_frac']) >= 0.5 and float(h['ref_cov']) >= 0.5: HITS[(G, h['family'])].append((h['ref'], float(h['identity'])))
-    CAT[G] = list(csv.DictReader(open(f'{a.final}/cat59/59_catalogue_{G}.tsv'), delimiter='\t'))
-    tp = f'{a.final}/cat53/{G}_existing/53b/53b_topologies.tsv'
+    CAT[G] = list(csv.DictReader(open(f'{CATD}/59_catalogue_{G}.tsv'), delimiter='\t'))
+    tp = f'{C53}/{G}_existing/53b/53b_topologies.tsv'
     if os.path.exists(tp):
         for r in csv.DictReader(open(tp), delimiter='\t'):
             if r['unit'] == 'array': TOPO[r['array_id']] = r
-        for r in csv.DictReader(open(f'{a.final}/cat53/{G}_existing/53b/53b_transitions.tsv'), delimiter='\t'):
+        for r in csv.DictReader(open(f'{C53}/{G}_existing/53b/53b_transitions.tsv'), delimiter='\t'):
             if r['unit'] == 'array': TRANS[r['array_id']][(r['from'], r['to'])] += int(r['count'])
-lib = list(csv.DictReader(open(f'{a.final}/family_metrics_2026-11-07/59h_library.tsv'), delimiter='\t'))
-pairs = []
+lib = list(csv.DictReader(open(f'{METD}/59h_library.tsv'), delimiter='\t'))
+hap = lambda f: 'Gar' if f.startswith(('GarSat', 'NewSatGar')) else 'Mac'      # id-prefix default for --pairs A:B only
+OTH = {'Gar': 'Mac', 'Mac': 'Gar'}
+def parse_side(x):
+    return tuple(x.split('/', 1)) if '/' in x else (hap(x), x)
+pairs = []   # (gA, A, gB, B)
 if a.pairs:
     for p in a.pairs.split(','):
-        x, y = p.split(':'); pairs.append((x, y))
+        x, y = p.split(':'); pairs.append(parse_side(x) + parse_side(y))
 else:
     seen = set()
     for r in sorted([r for r in lib if r['status'] == 'shared'], key=lambda r: -int(r['bp'])):
-        k = tuple(sorted((r['family'], r['homolog'])))
+        gA, gB = r['haplotype'], OTH[r['haplotype']]
+        if r['family'] == r['homolog']: continue                    # same id in both catalogues: nothing to compare
+        k = tuple(sorted(((gA, r['family']), (gB, r['homolog']))))
         if k in seen: continue
-        seen.add(k); pairs.append((r['family'], r['homolog']))
+        seen.add(k); pairs.append((gA, r['family'], gB, r['homolog']))
         if len(pairs) >= a.top: break
     for x, y in (('GarSat04', 'MacSat06'), ('GarSat09', 'MacSat03')):
-        if tuple(sorted((x, y))) not in seen: pairs.append((x, y)); seen.add(tuple(sorted((x, y))))
-hap = lambda f: 'Gar' if f.startswith(('GarSat', 'NewSatGar')) else 'Mac'
+        k = tuple(sorted(((hap(x), x), (hap(y), y))))
+        if k not in seen: pairs.append((hap(x), x, hap(y), y)); seen.add(k)
 P('# pairs', pairs)
 # ---------------- copies of the wanted families (streamed once per haplotype from the 03 tables)
 want = collections.defaultdict(set)
-for x, y in pairs:
-    for f in (x, y): want[hap(f)].add(f)
+for gA, x, gB, y in pairs: want[gA].add(x); want[gB].add(y)
 COPIES = collections.defaultdict(list)
 for G in ('Gar', 'Mac'):
     runs = collections.defaultdict(list); arrays = {}
@@ -104,10 +117,11 @@ for G in ('Gar', 'Mac'):
                 if row[ix['complete_or_truncated']] != 'complete' or float(row[ix['best_alignment_identity']] or 0) < 80: continue
                 s, e = int(row[ix['genomic_start_0based']]), int(row[ix['genomic_end']])
                 for rs, re_, f in runs[aid]:
-                    if s >= rs and e <= re_: COPIES[f].append(row[ix['sequence']].upper()); break
-    P(G, 'copies collected', {f: len(COPIES[f]) for f in want[G]})
+                    if s >= rs and e <= re_: COPIES[(G, f)].append(row[ix['sequence']].upper()); break
+    P(G, 'copies collected', {f: len(COPIES[(G, f)]) for f in want[G]})
 # null consensus pools per haplotype (units of satellite families with a run of record)
-POOL = {G: [(f, s) for (g, f), s in U.items() if g == G and (g, f) in MET and MET[(g, f)]['element_class_59b'] == 'satellite'] for G in ('Gar', 'Mac')}
+ECLS = lambda m: m.get('element_class') or m['element_class_59b']     # label of record (59h v4.8), the 59b label in older tables
+POOL = {G: [(f, s) for (g, f), s in U.items() if g == G and (g, f) in MET and ECLS(MET[(g, f)]) == 'satellite'] for G in ('Gar', 'Mac')}
 def null_pool(G, L, n):
     c = [s for f, s in POOL[G] if 0.75 * L <= len(s) <= 1.25 * L] or [s for f, s in POOL[G]]; return random.sample(c, min(n, len(c)))
 # composition null: random cross-haplotype unit pairs of similar length
@@ -125,15 +139,15 @@ out.write('A\tB\tlibrary_identity_59h\tconsensus_identity\tconsensus_cols\tconse
           'A_to_A_median\tA_to_B_median\tB_to_B_median\tB_to_A_median\tnull_A_to_other_median\tnull_percentile_A_to_B\tnull_percentile_B_to_A\tcopy_gap_A\tcopy_gap_B\t'
           'GC_A\tGC_B\tjsd_4mer\tjsd_null_percentile\tunit_A\tunit_B\tarrays_A\tarrays_B\tloci_A\tloci_B\tlargest_locus_share_A\tlargest_locus_share_B\tcen_share_A\tcen_share_B\tdivergence_A\tdivergence_B\t'
           'topo_run_A\ttopo_run_B\tn_states_A\tn_states_B\tentropy_rate_A\tentropy_rate_B\tmemory_excess_A\tmemory_excess_B\tstructure_index_A\tstructure_index_B\tverdict\n')
-for A, B in pairs:
-    t0 = time.time(); gA, gB = hap(A), hap(B); uA, uB = U.get((gA, A)), U.get((gB, B))
+for gA, A, gB, B in pairs:
+    t0 = time.time(); uA, uB = U.get((gA, A)), U.get((gB, B))
     if not uA or not uB: P('skip (no unit)', A, B); continue
     h = best_orient(uA, uB)
-    libid = next((r['homolog_identity'] for r in lib if r['family'] == A and r['homolog'] == B), '')
-    recip = 'yes' if next((r['homolog'] for r in lib if r['family'] == B), '') == A else 'no'
+    libid = next((r['homolog_identity'] for r in lib if r['haplotype'] == gA and r['family'] == A and r['homolog'] == B), '')
+    recip = 'yes' if next((r['homolog'] for r in lib if r['haplotype'] == gB and r['family'] == B), '') == A else 'no'
     hb = sorted([(ref, idt) for ref, idt in HITS.get((gA, A), []) if ref.startswith('MacSat' if gA == 'Gar' else 'GarSat') and ref != B], key=lambda x: -x[1])
     sb, sbi = (hb[0] if hb else ('', 0.0))
-    cA = random.sample(COPIES[A], min(a.n_copies, len(COPIES[A]))); cB = random.sample(COPIES[B], min(a.n_copies, len(COPIES[B])))
+    cA = random.sample(COPIES[(gA, A)], min(a.n_copies, len(COPIES[(gA, A)]))); cB = random.sample(COPIES[(gB, B)], min(a.n_copies, len(COPIES[(gB, B)])))
     AA = np.array([copy_vs_cons(c, uA) for c in cA]); AB = np.array([copy_vs_cons(c, uB) for c in cA]); BB = np.array([copy_vs_cons(c, uB) for c in cB]); BA = np.array([copy_vs_cons(c, uA) for c in cB])
     nullA = [np.median([copy_vs_cons(c, s) for c in cA[:40]]) for s in null_pool(gB, len(uA), a.n_null)]; nullB = [np.median([copy_vs_cons(c, s) for c in cB[:40]]) for s in null_pool(gA, len(uB), a.n_null)]
     pctA = 100 * np.mean(np.array(nullA) < np.median(AB)) if len(nullA) else float('nan'); pctB = 100 * np.mean(np.array(nullB) < np.median(BA)) if len(nullB) else float('nan')

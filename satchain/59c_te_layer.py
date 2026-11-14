@@ -3,9 +3,10 @@
 59c_te_layer.py  (v4.6; TE content of the catalogue runs without counting EDTA calls on the satellite itself)
 
 Per run, every EDTA feature overlapping it (repeat_region / TSD / LTR-terminal records excluded), grouped by EDTA label:
-  carried share = fraction of the run's confident copies that one feature of the label covers >= 50 % of (min of copy / feature length)
-  intrinsic     carried share > --intrinsic (swept 0.2 / 0.3 / 0.5) -> the label describes the satellite (EDTA calling it TE): kind
-                'uniform' (>= 0.95) or 'partial'; its bp are NOT TE insertions
+  carried share = fraction of the run's confident copies that one feature of the label covers >= 50 % of (the copy length by default;
+                  min of copy / feature length with SATCHAIN_59C_CARRY=min)
+  intrinsic     carried share > cut (0.2 / 0.3 / 0.5, all three written) -> the label describes the satellite (EDTA calling it TE);
+                its bp are NOT TE insertions (2026-11-10, R4: the 'uniform' / 'partial' kind named here before was never computed)
   insertion     all other features of the run: TE inserted in the array (bp, n, superfamilies)
 Plus the step-54 insertions of known-TE families (EDTA missed them inside arrays): members of 54c 'known_TE' families inside the run.
 2026-11-01 (audit C10, C17): copies are joined on array_id_v46 (the '~g' gap-split ids of 59 have no copies of their own); a copy 'carries' a
@@ -52,8 +53,10 @@ for r in csv.DictReader(open(os.path.join(INS, '54b_ins_members.tsv')), delimite
     if r['family'] in known and r['ins_id'].startswith(G + '|'):
         loc = r['ins_id'].split('|')[2]; c, se = loc.split(':'); s, e = map(int, se.split('-')); kte[c].append((s, e, r['family']))
 for v in kte.values(): v.sort()
+kml = {c: max(x[1] - x[0] for x in v) for c, v in kte.items()}
 CUTS = (0.2, 0.3, 0.5)
 RULE = os.environ.get('SATCHAIN_59C_CARRY', 'copy')          # 'copy' (2026-11-01: feature covers >= 50 % of the copy) or 'min' (v4.6: >= 50 % of min(copy, feature)); run both and quote the range
+if RULE not in ('copy', 'min'): sys.exit(f'SATCHAIN_59C_CARRY must be copy or min, not {RULE!r}')   # 2026-11-10 (R4): any other value silently meant 'min'
 out = []; summ = {c: collections.Counter() for c in CUTS}
 for r in rows:
     c, s, e = r['chrom'], int(r['start0']), int(r['end']); cs = [x for x in cop.get(AID(r), []) if x[0] >= s and x[1] <= e]
@@ -86,9 +89,12 @@ for r in rows:
         rec[f'TE_insert_bp_{cut}'] = clipped(ins); rec[f'TE_insert_n_{cut}'] = len(ins)
         summ[cut]['runs'] += 1; summ[cut]['bp'] += e - s; summ[cut]['edta_bp'] += rec['EDTA_overlap_bp']; summ[cut]['ins_bp'] += rec[f'TE_insert_bp_{cut}']
         summ[cut]['runs_with_ins'] += rec[f'TE_insert_n_{cut}'] > 0; summ[cut]['runs_intrinsic'] += bool(intr)
-    v = kte.get(c, []); j = bisect.bisect_left(v, (s, 0, '')); k = [x for x in v[j:] if x[0] < e]
-    rec['missed_TE_insertions_54'] = len(k); rec['missed_TE_bp_54'] = sum(min(e, x[1]) - x[0] for x in k)
+    # 2026-11-10 (R4): members OVERLAPPING the run, clipped at both ends (was: members starting inside, clipped at the end only; Gar v4.7:
+    # one 460-bp member reaching into a run from the left was missed). Members of 54b never overlap each other (checked), so the sum is a union.
+    v = kte.get(c, []); j = bisect.bisect_left(v, (s - kml.get(c, 0), 0, '')); k = [x for x in v[j:] if x[0] < e and x[1] > s]
+    rec['missed_TE_insertions_54'] = len(k); rec['missed_TE_bp_54'] = sum(min(e, x[1]) - max(s, x[0]) for x in k)
     out.append(rec)
+if not out: sys.exit(f'{G}: no catalogue run to measure ({skipped} carried runs skipped)')   # 2026-11-10 (R4): was an IndexError / ZeroDivisionError
 with open(os.path.join(DEST, f'59c_te_{G}.tsv'), 'w', newline='') as fh:
     w = csv.DictWriter(fh, fieldnames=list(out[0].keys()), delimiter='\t', lineterminator='\n'); w.writeheader(); w.writerows(out)
 m54 = sum(x['missed_TE_bp_54'] for x in out); n54 = sum(x['missed_TE_insertions_54'] > 0 for x in out)
