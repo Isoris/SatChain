@@ -34,7 +34,9 @@ if N and os.path.exists(f'{N}/famnew.tsv'):
         for k in ks: newname[k] = f'NewSat{G}{i + 1:05d}'
 for r in runs:
     aid = r.get('array_id_v46') or r['array_id'].split('~g')[0]
-    if r['source'] == 'new' and r.get('carried_from', 'none') == 'none' and fam:
+    # v4.8 (2026-11-15): famnew covers the main SAT arrays too (famnew.tsv in the new03 dir then holds both sets), so an existing run
+    # whose copies carry 'new:<array>' is named like a new run
+    if (r['source'] == 'new' or r['family'].startswith('new:')) and r.get('carried_from', 'none') == 'none' and fam:
         d = r.get('dominant_class', 'C01'); f = fam.get((aid, d), r['family']); r['family_v46'] = newname.get((aid, d), f)
     else: r['family_v46'] = r['family']
 bp = collections.Counter(); units = collections.defaultdict(list)

@@ -45,6 +45,19 @@ not covered by a decomposer interval; it is not a confidence-filtered fraction.
         bound of the library filter (the period is a hard constraint on the unit, not a prior); --seed-multiples also tests
         per/2 and 2*per seeds and keeps the seed with the best mean identity (seed_period_bp, seed_periods_tested in the status).
   CB18  IUPAC letters in the complement table; faidx_lite.py ships with the repo.
+
+2026-11-15 (v4.8, pilot node_profiles_pilot_2026-11-10: sweep03p S14, kadd03q S15, whole-genome run wg03r S16-S22):
+  --pool-low     copies that fail the rebuild identity gate (< LIB_MIN_ID) are clustered AMONG THEMSELVES; groups >= MIN_CLASS become
+                 classes P01.. (v4.7: dropped from the rebuild). Best setting of the 03p sweep (b0.3_p1_given): pooled U 19.2 -> 4.1 %.
+  --kmer-rescue  additive k-mer unit rescue after the library loop (kmer_rescue.py): candidate units from canonical 15-mer recurrence
+                 spacing (mode all = whole array, poor = only bases the library leaves unexplained), loop 2 with the library FROZEN plus
+                 the candidates, accept/reject per candidate (support, novel bp, margin, novel >= 3 x lost, harmonic rejection). The
+                 accepted view becomes the decomposition; every candidate and decision goes to 03k_candidates.tsv / 03k_library.tsv.
+  ledger         every copy the last library rebuild left out, with its reason -> 03_rebuild_ledger.tsv.
+  lag scan       given-period vs best-lag self-identity reported in the status (SEED_MODE 'given' stays the default).
+  speed          faidx_fast.py reads the .fai (faidx_lite re-scanned 0.9 GB per worker: ~30 min over /mnt/f); arrays >= SD_BIG_BP run
+                 StringDecomposer with --sd-big-threads; --mem-cap-mb admits arrays to the worker pool only while the estimated memory
+                 of the running arrays stays under the cap (WSL with 6 GB).
 """
 import argparse, csv, os, sys, subprocess, tempfile, collections, shutil, hashlib, gc
 import numpy as np
@@ -69,6 +82,15 @@ CLUSTER_SAMPLE = 600    # copies sampled for class discovery
 OVL_FRAC      = 0.5     # overlap > this share of the shorter tile: keep the higher-identity tile; smaller: trim the later tile
 BOUND_EPS     = 0.01    # consensus length / period within this of 0.70 or 1.30 -> period_bound_hit
 MIN_SEED_PER  = 7       # smallest seed period tried by --seed-multiples
+# --- v4.8 (2026-11-15): library rebuild + seed + speed; defaults reproduce v4.7 (main() sets them from the command line)
+LIB_BAND      = 2 * LEN_TOL   # rebuild length window half-width (fraction of per); None = no window
+LIB_MIN_ID    = 60.0          # rebuild identity gate
+POOL_LOW      = False         # --pool-low: cluster gate-failing copies among themselves -> classes P01..
+SEED_MODE     = 'given'       # 'given' | 'lagscan'
+LAG_MIN, LAG_MAX, LAG_TOL = 30, 3000, 2.0
+SD_BIG_BP     = 300000        # arrays this long or longer ...
+SD_BIG_T      = 1             # ... run StringDecomposer with this many threads (--sd-big-threads)
+KMER_RESCUE   = None          # --kmer-rescue all | poor
 
 # 2026-11-01 (CB18): IUPAC letters complement too (R<->Y, K<->M, B<->V, D<->H, S/W/N self)
 COMP = str.maketrans('ACGTNRYKMBVDHSWacgtnrykmbvdhsw', 'TGCANYRMKVBHDSWtgcanyrmkvbhdsw')
@@ -132,7 +154,7 @@ def nearest_boundary_shift(previous, current):
 # COMPARISON RECOMMENDATION [DESIGN_ONLY]: Keep StringDecomposer placement as primary; compare its boundaries with independent builtin/TRASH/ArraySplitter results at the same array_id.
 def run_sd(seq_fa, mono_fa, outdir, second_best=False):
     os.makedirs(outdir, exist_ok=True)
-    cmd = ['stringdecomposer', seq_fa, mono_fa, '-o', outdir, '-t', '1']
+    cmd = ['stringdecomposer', seq_fa, mono_fa, '-o', outdir, '-t', str(_W.get('sd_t', 1))]   # v4.8: SD_BIG_T for big arrays
     if second_best: cmd.append('--second-best')
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     return [l.rstrip('\n').split('\t')
@@ -219,13 +241,16 @@ COLUMNS = ['assembly_id','species','haplotype','array_id','monomer_id','chrom',
 # 03_array_status.tsv instead of aborting the whole step.
 _W = {'fai': None, 'chrom': None, 'seq': None, 'tag': None, 'run_id': None, 'seed_multiples': False}
 STATUS_EXTRA = ['library_rebuilt', 'converged', 'iterations', 'period_bound_hit', 'seed_period_bp', 'seed_periods_tested',
-                'dup_dropped', 'overlap_dropped', 'overlap_trimmed']     # 2026-11-01 (CB07 / CB08 / CB01) columns of 03_array_status.tsv
+                'dup_dropped', 'overlap_dropped', 'overlap_trimmed',     # 2026-11-01 (CB07 / CB08 / CB01) columns of 03_array_status.tsv
+                'given_period_selfid', 'lag_best_bp', 'lag_best_selfid', 'lag_unit_bp', 'pool_classes', 'sd_threads',
+                'kmer_candidates', 'kmer_accepted', 'explained_bp_library', 'explained_bp_final']   # v4.8 (2026-11-15)
 
 
-def _worker_init(genome, tag, run_id, seed_multiples=False):
+def _worker_init(genome, tag, run_id, seed_multiples=False, settings=None):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from faidx_lite import Fai
+    from faidx_fast import Fai        # v4.8: reads the .fai; falls back to faidx_lite without one
     _W['fai'] = Fai(genome); _W['tag'] = tag; _W['run_id'] = run_id; _W['seed_multiples'] = seed_multiples
+    for k, v in (settings or {}).items(): globals()[k] = v      # v4.8: pool / band / seed / rescue settings reach spawned workers
 
 
 # COMPARISON RECOMMENDATION [DESIGN_ONLY]: Cache by chromosome; verify faidx index, coordinate convention and checksum on per-array extraction.
@@ -235,12 +260,25 @@ def _chromseq(c):
     return _W['seq']
 
 
+def lag_scan(seq):
+    """v4.8: ungapped self-identity (%) at every lag LAG_MIN..LAG_MAX (N positions ignored); returns (best lag, its identity,
+    unit = shortest lag within LAG_TOL of the best, identity function)"""
+    a = np.frombuffer(seq.encode(), dtype=np.uint8); ok = a != ord('N'); hi = min(LAG_MAX, len(seq) // 3)
+    lags = np.arange(LAG_MIN, max(LAG_MIN + 1, hi + 1)); idn = np.zeros(len(lags))
+    for k, L in enumerate(lags):
+        if L >= len(a): break
+        m = ok[:-L] & ok[L:]; idn[k] = 100.0 * ((a[:-L] == a[L:]) & m).sum() / max(1, m.sum())
+    best = int(lags[idn.argmax()]); unit = int(lags[np.argmax(idn >= idn.max() - LAG_TOL)])
+    f = lambda L: float(idn[L - LAG_MIN]) if LAG_MIN <= L <= lags[-1] else float('nan')
+    return best, float(idn.max()), unit, f
+
+
 def _decompose_at(aid, full, boot, per, fa, tmp, sub):
     """bootstrap loop + final pass at ONE seed period (2026-11-01: split out of decompose_array so that --seed-multiples can
     try per/2 and 2*per). Returns dict: status (None = ok, else a SKIPPED_* code), library, iters (trace rows), dec (final
     cleaned tiles), it (last iteration index), rebuilt, conv, stats (tile clean-up of the final pass), mean_id."""
     res = {'status': None, 'library': [], 'iters': [], 'dec': [], 'it': 0, 'rebuilt': False, 'conv': False, 'stats': {},
-           'mean_id': float('nan'), 'per': per}
+           'mean_id': float('nan'), 'per': per, 'ledger': [], 'pool_classes': 0}
     # SATELLITE v4.2 SOURCE CLARIFICATION: seed is NOT the TRF motif.
     # It comes from the Step-02 lag-scan period, selecting an actual
     # genome window with high identity to its neighbor one period away.
@@ -310,22 +348,36 @@ def _decompose_at(aid, full, boot, per, fa, tmp, sub):
             break
 
         # ---- rebuild the library: cluster copies into monomer CLASSES
-        good = [c for c, i2 in zip(copies, ids)
-                if i2 >= 60 and abs(len(c) - per) <= LEN_TOL * per * 2
-                and c.count('N') <= 0.05 * len(c)]
-        if len(good) < MIN_CLASS:
-            break                      # CB08: the raw seed stays the whole library (library_rebuilt = no)
-        samp = good if len(good) <= CLUSTER_SAMPLE else \
-               [good[i] for i in np.linspace(0, len(good) - 1, CLUSTER_SAMPLE).astype(int)]
-        groups = cluster_copies(samp)
-        newlib = []
-        for gi, g in enumerate(groups, 1):
-            if len(g) < MIN_CLASS: continue
-            mem = [samp[i] for i in g]
-            ref = mem[len(mem) // 2]
-            newlib.append((f'C{gi:02d}', consensus_of(mem, ref)))
+        # v4.8: same filter as v4.7 (identity >= 60, length in [0.70, 1.30] x per, <= 5 % N) with each limit a constant; every copy left
+        # out goes to the ledger with its reason; with POOL_LOW the gate-failing copies are clustered among themselves (classes P01..)
+        gk, low, ledger = [], [], {}
+        for k_, (c, i2) in enumerate(zip(copies, ids)):
+            if c.count('N') > 0.05 * len(c): ledger[k_] = 'N_bases'
+            elif LIB_BAND is not None and abs(len(c) - per) > LIB_BAND * per: ledger[k_] = 'length_out_of_band'
+            elif i2 < LIB_MIN_ID: ledger[k_] = 'low_identity'; low.append(k_)
+            else: gk.append(k_)
+        def _sample(idx):
+            return idx if len(idx) <= CLUSTER_SAMPLE else [idx[i] for i in np.linspace(0, len(idx) - 1, CLUSTER_SAMPLE).astype(int)]
+        newlib = []; npool = 0
+        if len(gk) >= MIN_CLASS:
+            sk = _sample(gk); groups = cluster_copies([copies[k_] for k_ in sk])
+            for gi, g in enumerate(groups, 1):
+                if len(g) < MIN_CLASS:
+                    for i in g: ledger[sk[i]] = 'class_below_MIN_CLASS'
+                    continue
+                mem = [copies[sk[i]] for i in g]
+                newlib.append((f'C{gi:02d}', consensus_of(mem, mem[len(mem) // 2])))
+        if POOL_LOW and len(low) >= MIN_CLASS:
+            sk = _sample(low); groups = cluster_copies([copies[k_] for k_ in sk])
+            for g in groups:
+                if len(g) < MIN_CLASS: continue
+                npool += 1; mem = [copies[sk[i]] for i in g]
+                for i in g: ledger[sk[i]] = 'low_identity_pooled'
+                newlib.append((f'P{npool:02d}', consensus_of(mem, mem[len(mem) // 2])))
+        res['ledger'] = [(starts[k_], starts[k_] + len(copies[k_]), len(copies[k_]), round(ids[k_], 2), labs[k_], why) for k_, why in sorted(ledger.items())]
+        res['pool_classes'] = npool
         if not newlib:
-            break
+            break                      # CB08: the raw seed stays the whole library (library_rebuilt = no)
         # library similarity: how much did the consensus set actually move?
         if len(newlib) == len(library):
             sims = []
@@ -357,7 +409,7 @@ def decompose_array(r):
     """one array -> dict(aid, status, iters, cons, mono, nlib, extra); never raises"""
     aid = r['array_id']; tag = _W['tag']; run_id = _W['run_id']
     out = {'aid': aid, 'status': 'NOT_PROCESSED', 'iters': [], 'cons': [], 'mono': [], 'nlib': 0,
-           'extra': {k: 'NA' for k in STATUS_EXTRA}}
+           'extra': {k: 'NA' for k in STATUS_EXTRA}, 'ledger': [], 'kcand': [], 'klib': []}
     try:
         chrom = r['chrom']; st = int(r['start_0based']); en = int(r['end'])
         per = int(r['period_mode_bp'])
@@ -372,6 +424,12 @@ def decompose_array(r):
             fa = os.path.join(tmp, 'arr.fa')
             with open(fa, 'w') as seq_out:
                 seq_out.write(f'>{aid}\n{full}\n')
+            _W['sd_t'] = SD_BIG_T if len(full) >= SD_BIG_BP else 1      # v4.8
+            gper = per
+            lb, lbi, lu, lf = lag_scan(boot)              # v4.8: always reported; used as the seed only when SEED_MODE = lagscan
+            out['extra'].update(given_period_selfid=round(lf(gper), 2), lag_best_bp=lb, lag_best_selfid=round(lbi, 2), lag_unit_bp=lu,
+                                sd_threads=_W['sd_t'])
+            if SEED_MODE == 'lagscan' and len(boot) >= 3 * lu: per = lu
             # 2026-11-01 (CB07): --seed-multiples tries per/2 and 2*per as well and keeps the seed with the best mean identity
             periods = [per]
             if _W['seed_multiples']:
@@ -389,14 +447,28 @@ def decompose_array(r):
                                 iterations=it + 1, seed_period_bp=per,
                                 dup_dropped=best['stats'].get('dup_dropped', 0), overlap_dropped=best['stats'].get('overlap_dropped', 0),
                                 overlap_trimmed=best['stats'].get('overlap_trimmed', 0))
-            trimmed = best['stats'].get('trimmed', set())
+            out['ledger'] = [(st + a_, st + b_, L_, i_, c_, w_) for a_, b_, L_, i_, c_, w_ in best['ledger']]
+            out['extra']['pool_classes'] = best['pool_classes']
+            stats_final = best['stats']
+            if KMER_RESCUE:                               # v4.8: additive k-mer unit rescue (library frozen; see kmer_rescue.py)
+                import kmer_rescue
+                kr = kmer_rescue.rescue(sys.modules[__name__], aid, full, fa, tmp, library, dec, KMER_RESCUE)
+                library, dec, stats_final = kr['library'], kr['dec'], (kr['stats'] or best['stats'])
+                out['kcand'] = [[aid, chrom, st, en] + row for row in kr['cand_rows']]
+                out['klib'] = [[aid, chrom, st, en] + row for row in kr['lib_rows']]
+                out['extra'].update(kmer_candidates=kr['n_candidates'], kmer_accepted=','.join(kr['accepted']) or 'none',
+                                    explained_bp_library=kr['explained_library'], explained_bp_final=kr['explained_final'],
+                                    dup_dropped=stats_final.get('dup_dropped', 0), overlap_dropped=stats_final.get('overlap_dropped', 0),
+                                    overlap_trimmed=stats_final.get('overlap_trimmed', 0))
+            trimmed = stats_final.get('trimmed', set())
             libd = dict(library)
             classcount = collections.Counter()
             for f in dec: classcount[f[1].rstrip("'")] += 1
             ntot = sum(classcount.values())
             # CB07: dominant-class consensus length against the [0.70, 1.30] x period bound of the library filter
-            if classcount:
-                ratio = len(libd[classcount.most_common(1)[0][0]]) / per
+            lcc = collections.Counter({c: v for c, v in classcount.items() if not c.startswith('K')})   # v4.8: k-mer units are not bound by per
+            if lcc:
+                ratio = len(libd[lcc.most_common(1)[0][0]]) / per
                 out['extra']['period_bound_hit'] = ('low' if ratio <= 1 - 2 * LEN_TOL + BOUND_EPS else
                                                     'high' if ratio >= 1 + 2 * LEN_TOL - BOUND_EPS else 'no')
 
@@ -465,7 +537,7 @@ def decompose_array(r):
             gc.collect()
     except Exception as ex:                       # per-array failure, step continues
         out['status'] = 'FAILED:' + type(ex).__name__ + ':' + str(ex).replace('\t', ' ').replace('\n', ' ')[:120]
-        out['cons'] = []; out['mono'] = []
+        out['cons'] = []; out['mono'] = []; out['ledger'] = []; out['kcand'] = []; out['klib'] = []
     return out
 
 
@@ -487,8 +559,21 @@ def main():
     ap.add_argument('--min-array-bp', type=int, default=5000)
     ap.add_argument('--seed-multiples', action='store_true',
                     help='2026-11-01 (CB07): also seed at per/2 and 2*per, keep the seed with the best mean identity (3x the runtime)')
+    # v4.8 (2026-11-15); defaults reproduce v4.7
+    ap.add_argument('--pool-low', action='store_true', help='cluster copies failing the rebuild identity gate among themselves (classes P01..)')
+    ap.add_argument('--lib-band', type=float, default=2 * LEN_TOL, help='rebuild length window half-width, fraction of the period (0 = none)')
+    ap.add_argument('--seed-mode', choices=['given', 'lagscan'], default='given')
+    ap.add_argument('--kmer-rescue', choices=['off', 'all', 'poor'], default='off', help='additive k-mer unit rescue (kmer_rescue.py)')
+    ap.add_argument('--sd-big-threads', type=int, default=1, help=f'StringDecomposer threads for arrays >= {SD_BIG_BP:,} bp')
+    ap.add_argument('--mem-cap-mb', type=int, default=0,
+                    help='admit an array only while the estimated MB of running arrays + it stays <= this (0 = no cap); estimate '
+                         '= 150 + 0.6 x kb (measured 2026-11-13: 245 kb 204 MB, 510 kb 334 MB peak RSS with the rescue)')
     a = ap.parse_args()
     run_id = os.environ.get('RUN_ID', 'na')
+    settings = dict(POOL_LOW=a.pool_low, LIB_BAND=(a.lib_band or None), SEED_MODE=a.seed_mode,
+                    KMER_RESCUE=(None if a.kmer_rescue == 'off' else a.kmer_rescue), SD_BIG_T=max(1, a.sd_big_threads))
+    globals().update(settings)
+    print(f'    settings: {settings}', flush=True)
 
     with open(a.arrays) as array_handle:
         all_arrays = list(csv.DictReader(array_handle, delimiter='\t'))
@@ -507,6 +592,9 @@ def main():
     monp = os.path.join(a.out, '03_monomer_copies.tsv')
     conp = os.path.join(a.out, '03_array_consensus.tsv')
     itp  = os.path.join(a.out, '03_decomposition_iterations.tsv')
+    ledp = os.path.join(a.out, '03_rebuild_ledger.tsv')          # v4.8
+    kcp  = os.path.join(a.out, '03k_candidates.tsv')             # v4.8 (--kmer-rescue)
+    klp  = os.path.join(a.out, '03k_library.tsv')
     ckpt = os.path.join(a.out, '.03_done_arrays.txt')
     # FIX v4.5.1 (audit #1): the per-array checkpoint is bound to the content
     # it depends on: the array intervals/periods it was computed for (columns
@@ -517,15 +605,19 @@ def main():
     for r in arrays:
         fp_h.update(f"{r['array_id']}\t{r['chrom']}\t{r['start_0based']}\t{r['end']}\t{r['period_mode_bp']}\n".encode())
     fp_h.update(f'seed_multiples={int(a.seed_multiples)}\n'.encode())
+    fp_h.update(f'v48={sorted(settings.items())}\n'.encode())
+    for helper in ('kmer_rescue.py',):                  # v4.8: the rescue module is part of what the rows depend on
+        hp = os.path.join(os.path.dirname(os.path.abspath(__file__)), helper)
+        if os.path.exists(hp): fp_h.update(open(hp, 'rb').read())
     fp_tag = '#fingerprint=' + fp_h.hexdigest()
     done = set(); ckstat = {}
     if os.path.exists(ckpt):
         lines = [l.rstrip('\n') for l in open(ckpt)]
         head = lines[0] if lines else ''
-        if head != fp_tag or not all(os.path.exists(p) for p in (monp, conp, itp)):
+        if head != fp_tag or not all(os.path.exists(p) for p in (monp, conp, itp, ledp, kcp, klp)):
             why = 'inputs/script changed' if head != fp_tag else 'an output table is missing'
             print(f'    step-03 checkpoint invalid ({why}); previous outputs parked as *.stale, restarting')
-            for p in (monp, conp, itp, ckpt, os.path.join(a.out, '03_array_status.tsv')):
+            for p in (monp, conp, itp, ledp, kcp, klp, ckpt, os.path.join(a.out, '03_array_status.tsv')):
                 if os.path.exists(p): _park(p)
         else:
             # 2026-11-10 (R2): checkpoint lines are 'array_id<TAB>status<TAB>STATUS_EXTRA...' (bare ids in older checkpoints). The
@@ -539,7 +631,7 @@ def main():
     if done:
         # FIX v4.5.1 (audit #7): drop rows of arrays that were only partially
         # written before a crash (present in the tables, absent from the ckpt)
-        for p in (monp, conp, itp):
+        for p in (monp, conp, itp, ledp, kcp, klp):
             tmp = p + '.trim'
             with open(p, newline='') as src, open(tmp, 'w', newline='') as dst:
                 hdr = src.readline(); dst.write(hdr)
@@ -571,7 +663,14 @@ def main():
     mw = csv.writer(mfh, delimiter='\t', lineterminator='\n')
     cw = csv.writer(cfh, delimiter='\t', lineterminator='\n')
     iw = csv.writer(ifh, delimiter='\t', lineterminator='\n')
+    lfh = open(ledp, mode, newline=''); kcf = open(kcp, mode, newline=''); klf = open(klp, mode, newline='')   # v4.8
+    lw = csv.writer(lfh, delimiter='\t', lineterminator='\n'); kcw = csv.writer(kcf, delimiter='\t', lineterminator='\n')
+    klw = csv.writer(klf, delimiter='\t', lineterminator='\n')
     if not done:
+        import kmer_rescue as _kr
+        lw.writerow(['array_id', 'genomic_start_0based', 'genomic_end', 'length_bp', 'identity', 'assigned_class', 'reason'])
+        kcw.writerow(['array_id', 'chrom', 'start_0based', 'end'] + _kr.CAND_COLS)
+        klw.writerow(['array_id', 'chrom', 'start_0based', 'end'] + _kr.LIB_COLS)
         mw.writerow(COLUMNS)
         cw.writerow(['array_id','chrom','start_0based','end','monomer_class',
                      'consensus_version','consensus_length_bp','consensus_GC_percent',
@@ -590,18 +689,35 @@ def main():
     # a worker is killed (OOM) instead of hanging like multiprocessing.Pool.imap
     from concurrent.futures import ProcessPoolExecutor
     if a.threads <= 1:                       # in-process: no pool, no pickling
-        _worker_init(a.genome, a.tag, run_id, a.seed_multiples)
+        _worker_init(a.genome, a.tag, run_id, a.seed_multiples, settings)
         pool_cm = contextlib.nullcontext(None)
         def run_all(): return map(decompose_array, todo)
     else:
-        pool_cm = ProcessPoolExecutor(a.threads, initializer=_worker_init, initargs=(a.genome, a.tag, run_id, a.seed_multiples))
-        def run_all(): return pool_cm.map(decompose_array, todo, chunksize=1)
+        pool_cm = ProcessPoolExecutor(a.threads, initializer=_worker_init, initargs=(a.genome, a.tag, run_id, a.seed_multiples, settings))
+        if a.mem_cap_mb <= 0:
+            def run_all(): return pool_cm.map(decompose_array, todo, chunksize=1)
+        else:
+            # v4.8: memory-capped admission, longest arrays first (results arrive in completion order; rows stay grouped per array)
+            from concurrent.futures import wait, FIRST_COMPLETED
+            est = lambda r: 150 + 0.6 * (int(r['end']) - int(r['start_0based'])) / 1000.0
+            todo.sort(key=lambda r: -(int(r['end']) - int(r['start_0based'])))
+            def run_all():
+                queue = list(todo); running = {}
+                while queue or running:
+                    used = sum(running.values())
+                    while queue and len(running) < a.threads and (not running or used + est(queue[0]) <= a.mem_cap_mb):
+                        r = queue.pop(0); running[pool_cm.submit(decompose_array, r)] = est(r); used = sum(running.values())
+                    fin, _ = wait(list(running), return_when=FIRST_COMPLETED)
+                    for f in fin:
+                        running.pop(f); yield f.result()
     ndup = ntrim = 0
     try:
         with pool_cm:
             for ai, res in enumerate(run_all(), 1):
                 aid = res['aid']
                 iw.writerows(res['iters']); cw.writerows(res['cons']); mw.writerows(res['mono'])
+                lw.writerows([[aid] + list(x) for x in res.get('ledger', [])]); kcw.writerows(res.get('kcand', [])); klw.writerows(res.get('klib', []))
+                lfh.flush(); kcf.flush(); klf.flush()
                 nrows += len(res['mono'])
                 if res['status'] in ('DECOMPOSED', 'NO_MONOMER_CALLS'): narr += 1
                 if res['status'].startswith('FAILED'):
@@ -618,7 +734,7 @@ def main():
                     print(f'    {ai}/{len(todo)} arrays, {nrows:,} copies, '
                           f'{res["nlib"]} classes on last array', flush=True)
     finally:
-        mfh.close(); cfh.close(); ifh.close(); ck.close()
+        mfh.close(); cfh.close(); ifh.close(); ck.close(); lfh.close(); kcf.close(); klf.close()
         # Status is a separate non-destructive product. Full input universe retained.
         with open(os.path.join(a.out, '03_array_status.tsv'), 'w', newline='') as sf:
             sw = csv.writer(sf, delimiter='\t', lineterminator='\n')
