@@ -30,6 +30,10 @@ usage: library_pair_check.py <final dir> <v4.5 out root> <new03 pattern {G}> <de
        [--unit-content <dir>] [--metrics <dir>] [--catalogue <dir>] [--cat53 <dir>]   (defaults: the v4.7 final sub-folders)
 """
 import sys, os, csv, math, collections, argparse, random, time
+def _f(x):
+    """2026-11-20: topology fields can be 'NA' (no run long enough); plot them as nan instead of failing"""
+    try: return float(x)
+    except (TypeError, ValueError): return float('nan')
 import numpy as np, parasail
 ap = argparse.ArgumentParser(); ap.add_argument('final'); ap.add_argument('out45'); ap.add_argument('new03'); ap.add_argument('dest')
 ap.add_argument('--pairs', default=''); ap.add_argument('--top', type=int, default=12); ap.add_argument('--n-copies', type=int, default=150); ap.add_argument('--n-null', type=int, default=20); ap.add_argument('--seed', type=int, default=7)
@@ -190,7 +194,7 @@ for gA, A, gB, B in pairs:
             for (u, v), n_ in TRANS[tr].items(): M[st.index(u), st.index(v)] = n_
             Mn = M / np.maximum(M.sum(1, keepdims=True), 1); im = ax.imshow(Mn, cmap='Reds' if k == 0 else 'Blues', vmin=0, vmax=1); ax.set_xticks(range(len(st))); ax.set_yticks(range(len(st))); ax.set_xticklabels(st, fontsize=6, rotation=90); ax.set_yticklabels(st, fontsize=6)
             ax.set_xlabel('next state'); ax.set_ylabel('state'); plt.colorbar(im, ax=ax, fraction=0.046, pad=0.03, label='P(next | state)')
-            ax.set_title(f"4  topology, largest run of {f} ({tr})\n" + W(f"{T.get('n_states', '?')} states; entropy rate {float(T.get('entropy_rate_bits', 0)):.2f} bits; memory excess {float(T.get('memory_excess_bits', 0)):.3f}; structure index {float(T.get('structure_index', 0)):.2f}; order-2 excess {T.get('order2_excess_bits', '?')}", 60), fontsize=8, loc='left')
+            ax.set_title(f"4  topology, largest run of {f} ({tr})\n" + W(f"{T.get('n_states', '?')} states; entropy rate {_f(T.get('entropy_rate_bits', 0)):.2f} bits; memory excess {_f(T.get('memory_excess_bits', 0)):.3f}; structure index {_f(T.get('structure_index', 0)):.2f}; order-2 excess {T.get('order2_excess_bits', '?')}", 60), fontsize=8, loc='left')
         else: ax.text(0.5, 0.5, f'no 53b topology for {f}\n(the final chain ran 53/53b on satellite-class runs only;\ngene-array families and new-source runs have none)', ha='center', va='center', fontsize=9); ax.set_axis_off()
     fig.suptitle(f'Library pair check: A = {A} ({gA}) vs B = {B} ({gB}); verdict {verdict}', fontsize=12, x=0.01, ha='left')
     fig.savefig(f'{a.dest}/pair_{A}_{B}.png', dpi=450); fig.savefig(f'{a.dest}/pair_{A}_{B}.pdf'); plt.close(fig)

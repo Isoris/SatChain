@@ -50,6 +50,7 @@ csv.field_size_limit(1 << 30)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from satpaths import func_path
 import classify_rules as CR
+import unit_reduction   # v4.9 (2026-11-19): hidden multiples of step 03; empty without 03_unit_reduction.tsv = v4.8 path
 ap = argparse.ArgumentParser()
 for k in ('G', 'OUT', 'H', 'N03', 'HN', 'FAMNEW', 'CLUS', 'FUNC', 'FA', 'DEST'): ap.add_argument(k)
 ap.add_argument('--overlays', default=''); ap.add_argument('--carry-new', default=''); ap.add_argument('--validated-name', default='56_runs_validated_q0.9.bed')
@@ -59,6 +60,11 @@ ap.add_argument('--hand-decisions', default='', help='docs/decisions/hand_decisi
 ap.add_argument('--family-v46-from', default='', help='pass-1 catalogue after 59d (59_catalogue_<G>.tsv): maps each run to family_v46, the id 59g is keyed on')
 a = ap.parse_args(); G, OUT, H, N03, HN, FAMNEW, CLUS, FUNC, FA, DEST = [getattr(a, k) for k in ('G', 'OUT', 'H', 'N03', 'HN', 'FAMNEW', 'CLUS', 'FUNC', 'FA', 'DEST')]
 os.makedirs(DEST, exist_ok=True); P = os.path.join(OUT, f'fClaHyb_{G}_satellites'); N03 = '' if N03 == '-' else N03; HN = '' if HN == '-' else HN
+# v4.9 (2026-11-19): when step 03 reduced hidden multiples (03_unit_reduction.tsv, --split-multiples), a run whose dominant class is a sub-unit
+# class (C01s1 ...) gets unit_bp = that class's consensus length (not the 02 period = parent unit) and the extra columns unit_reduction.COLS
+# (unit_bp_02, hor_n = sub-units per parent unit, hor_slots, hor_label, parent_class, parent_unit_bp). Without the table: nothing changes.
+RED = unit_reduction.load([P, N03])
+if RED: print(f'hidden multiples: {len(RED)} sub-unit classes in {len(RED.arrays)} reduced arrays (unit_bp = sub-unit length; n-mer in hor_n)', flush=True)
 OVL = a.overlays or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(FUNC))), 'satellite_FISH', 'annotation_overlays', G)
 clus = {}
 if CLUS and CLUS != '-':
@@ -180,12 +186,15 @@ def stats(c, s, e, aid, seg, src, C):
     u = per.get(aid, 0); ucls = 'micro' if u <= 6 else 'mini' if u < 100 else 'satellite'
     mid = sum(x[2] for x in conf) / len(conf); rev = sum(x[4] == '-' for x in conf) / len(conf)
     domcls = collections.Counter(x[6] for x in conf).most_common(1)[0][0]
+    xr = {}
+    if RED:                                                 # v4.9: unit of the sub-unit class tiling the copies; the n-mer kept in xr
+        xr = RED.columns(aid, domcls, u); u = RED.unit(aid, domcls, u); ucls = 'micro' if u <= 6 else 'mini' if u < 100 else 'satellite'
     fam = collections.Counter(x[5] for x in conf).most_common(1)[0][0] if src == 'existing' else famnew.get((aid, domcls), f'new:{aid}')
     rgc = gc_of(c, s, e); cg = cgc.get((aid, domcls))
     return dict(chrom=c, start0=s, end=e, bp=e - s, source=src, array_id=f'{aid}~g{seg}' if NSEG[aid] > 1 else aid, array_id_v46=aid, gap_segment=seg,
                 unit_bp=int(u), unit_class=ucls, n_conf=len(conf), n_weak=sum(1 for x in cs if 65 <= x[2] < 80 or (not x[3] and x[2] >= 80)),
                 n_junk=sum(1 for x in cs if x[2] < 65), mean_identity_conf=round(mid, 2), reverse_fraction=round(rev, 3), run_GC=round(rgc, 2),
-                consensus_GC=cg if cg is not None else 'NA', dominant_class=domcls, family=fam, _gc_diff=abs(rgc - cg) if cg is not None else None, _mid=mid, _rev=rev)
+                consensus_GC=cg if cg is not None else 'NA', dominant_class=domcls, family=fam, _gc_diff=abs(rgc - cg) if cg is not None else None, _mid=mid, _rev=rev, **xr)
 
 
 rows = []; dropped = []
@@ -311,7 +320,7 @@ for r in rows: r['tier'] = tier.get(r['family'], r['element_class'].split(':')[0
 cols = ['run_id', 'subgenome', 'chrom', 'start0', 'end', 'bp', 'source', 'array_id', 'array_id_v46', 'gap_segment', 'unit_bp', 'unit_class', 'n_conf', 'n_weak', 'n_junk',
         'mean_identity_conf', 'reverse_fraction', 'run_GC', 'consensus_GC', 'G1', 'G2', 'G3', 'gates_passed', 'dominant_class', 'family', 'element_class', 'gene_flag', 'seq_cluster',
         'EDTA_overlap_fraction', 'putative_centromeric_array_L1', 'cen_candidate_ror', 'tier', 'overlap_note', 'carried_from', 'evidence',
-        'element_class_59b', 'label_source', 'unit_content_rule', 'hand_decision', 'unresolved_cause', 'sequence_origin', 'unit_subtype', 'unit_te_frac'] + (['family_v46'] if FV46 else [])
+        'element_class_59b', 'label_source', 'unit_content_rule', 'hand_decision', 'unresolved_cause', 'sequence_origin', 'unit_subtype', 'unit_te_frac'] + (['family_v46'] if FV46 else []) + (unit_reduction.COLS if RED else [])
 for r in rows: r.setdefault('carried_from', 'none')
 with open(os.path.join(DEST, f'59_catalogue_{G}.tsv'), 'w', newline='') as fh:
     w = csv.DictWriter(fh, fieldnames=cols, delimiter='\t', lineterminator='\n', extrasaction='ignore'); w.writeheader(); w.writerows(rows)

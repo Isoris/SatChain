@@ -19,11 +19,87 @@ usage: 56_path_hmm.py --out <pipeline out> [<new03 dir> ...] --dest <dir> [--pos
 """
 import sys, argparse, collections, csv, math, os
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import unit_reduction   # v4.9 (2026-11-19); empty without 03_unit_reduction.tsv = v4.8 path
 csv.field_size_limit(1 << 30)
 SYM = {'C': 0, 'W': 1, 'J': 2, 'G': 3}
+# 2026-11-20 (author): --continuity evidence separates run continuity from unit length. Base tolerance = gap-units x the longer of the two
+# tiles next to the gap (local unit, not one array-wide period: in a reduced array the array-wide sub-unit period also cut the parts tiled by
+# unreduced classes). A longer gap (<= --bridge-max) between two CONFIDENT tiles is bridged only with positive evidence: a point change
+# (<= POINT_BP), the same primitive 1-6 bp motif as both flanks (the substrate the tiles failed on), or a sequence that recurs within
+# +- RECUR_WIN bp at >= 90 % (a local recurring element). Ordinary sequence is never bridged because it is short or inside one array.
+POINT_BP, RECUR_WIN, PRIM_MIN = 8, 3000, 0.85
+# 2026-11-21 pilot finding: step 03 tiles arrays back to back, so uncovered stretches (G) do not occur there; runs break on WEAK / JUNK
+# tiles (e.g. Mac_SAT01513: 2,890 W and 3,853 J against 1,392 C tiles), which state B explains. With --continuity evidence a stretch of
+# W/J tiles between two C tiles, spanning <= RELABEL_MAX bp, is relabelled C when supported_gap() finds evidence for its sequence
+# (same primitive motif as both flanks, or a sequence recurring within +- RECUR_WIN); counted in BRIDGE as 'tiles <reason>'.
+RELABEL_MAX = 100
+BRIDGE = collections.Counter()
 
 
-def paths(outs, conf, weak, gapu, gaps=None):
+class Fai:
+    """minimal indexed FASTA reader (.fai next to the FASTA)"""
+    def __init__(self, fa):
+        self.fh = open(fa, 'rb'); self.idx = {}
+        for l in open(fa + '.fai'):
+            f = l.split('\t'); self.idx[f[0]] = (int(f[1]), int(f[2]), int(f[3]), int(f[4]))
+    def get(self, c, s, e):
+        if c not in self.idx: return ''
+        L, off, lb, lw = self.idx[c]; s = max(0, s); e = min(L, e)
+        if e <= s: return ''
+        a = off + (s // lb) * lw + s % lb; b = off + ((e - 1) // lb) * lw + (e - 1) % lb + 1
+        self.fh.seek(a); return self.fh.read(b - a).decode().replace('\n', '').replace('\r', '').upper()
+
+
+def _prim(q):
+    best = (0.0, '')
+    for p in range(1, 7):
+        if len(q) <= p: continue
+        sh = sum(1 for i in range(len(q) - p) if q[i] == q[i + p]) / (len(q) - p)
+        if sh > best[0]: best = (sh, min(q[i:i + p] for i in range(p)))
+    return best
+
+
+def _canon(m):
+    if not m: return m
+    rc = m[::-1].translate(str.maketrans('ACGT', 'TGCA')); r = [m[i:] + m[:i] for i in range(len(m))] + [rc[i:] + rc[:i] for i in range(len(rc))]
+    return min(r)
+
+
+def supported_gap(fa, chrom, a, b):
+    """evidence that the gap [a, b) belongs to the same local repeat architecture -> reason or ''"""
+    n = b - a
+    if n <= POINT_BP: return 'point'
+    q = fa.get(chrom, a, b); fl = fa.get(chrom, a - 30, a); fr = fa.get(chrom, b, b + 30)
+    if not q: return ''
+    sq_, mq = _prim(q); sl, ml = _prim(fl); sr, mr = _prim(fr)
+    if sq_ >= PRIM_MIN and sl >= PRIM_MIN and sr >= PRIM_MIN and len({_canon(mq), _canon(ml), _canon(mr)}) == 1: return 'primitive'
+    import edlib
+    k = max(1, int(0.1 * n))
+    for w in (fa.get(chrom, a - RECUR_WIN, a - 1), fa.get(chrom, b + 1, b + RECUR_WIN)):
+        if w and edlib.align(q, w, mode='HW', k=k)['editDistance'] != -1: return 'recurring'
+    return ''
+
+
+def relabel(chrom, o, pos, fa):
+    """evidence-based relabelling of W/J stretches between confident tiles (see RELABEL_MAX); returns the new observation array"""
+    o = np.array(o); n = len(o); i = 0
+    while i < n:
+        if o[i] != 0: i += 1; continue
+        j = i + 1
+        while j < n and o[j] in (1, 2): j += 1
+        if j < n and o[j] == 0 and j > i + 1:
+            a, b = pos[i][1], pos[j][0]
+            if 0 < b - a <= RELABEL_MAX:
+                why = supported_gap(fa, chrom, a, b)
+                if why:
+                    BRIDGE['tiles ' + why] += j - i - 1; o[i + 1:j] = 0
+                else: BRIDGE['tiles kept'] += j - i - 1
+        i = j
+    return o
+
+
+def paths(outs, conf, weak, gapu, gaps=None, cont='unit', fa=None, bridge_max=60):
     """outs: one or more pipeline folders (02_satellite_arrays.tsv + 03_monomer_copies.tsv each). Returns P[(array, segment)] =
     (chrom, observations, positions, table index) and the merged 02 table. 2026-11-01: several tables (HB05); exact duplicate tiles
     (same start, end: StringDecomposer batch-overlap duplicates, audit CB01) are dropped here as well, so an un-deduplicated 03 table
@@ -41,11 +117,16 @@ def paths(outs, conf, weak, gapu, gaps=None):
     # v4.7: a path (and so a run) never crosses an assembly gap: the copies after a gap start a new segment (key (array, segment));
     # copies overlapping a gap are dropped. v4.6 bug fixed: chrom of arrays missing from 02 was taken from a coordinate.
     P = {}; dropped = 0
+    # v4.9 (2026-11-19): in an array whose classes step 03 reduced to sub-units (03_unit_reduction.tsv), the copies are sub-units, so the
+    # gap rule uses the length of the array's main sub-unit class instead of the 02 period (the parent unit). No table: unchanged.
+    RED = unit_reduction.load(outs)
+    if RED: print(f'hidden multiples: {len(RED.arrays)} reduced arrays use their sub-unit length as period', flush=True)
     for (ti, aid), cs in cop.items():
         cs.sort(key=lambda x: (x[0], x[1], -x[2]))   # 2026-11-10 (R2): an exact duplicate keeps the HIGHER identity (CB01 rule of 03 / 03b; was: lower)
         per = float(arr[aid]['period_mode_bp'] or 0) if aid in arr else 0
+        if RED and RED.array_period(aid): per = float(RED.array_period(aid))
         chrom = arr[aid]['chrom'] if aid in arr else cs[0][4]
-        seg = 1; obs, pos = [], []; last = None; prev = None
+        seg = 1; obs, pos = [], []; last = None; prev = None; last_len = 0; last_conf = False
         for s, e, idt, comp, _c in cs:
             if prev is not None and (s, e) == prev: ndup += 1; continue                      # CB01: duplicate tile
             prev = (s, e)
@@ -53,10 +134,19 @@ def paths(outs, conf, weak, gapu, gaps=None):
             if gaps is not None and last is not None and gaps.between(chrom, last, s, closed=True):   # HB07: a join on the tile boundary stops the chain
                 if obs: P[(aid, seg)] = (chrom, np.array(obs), pos, ti)
                 seg += 1; obs, pos = [], []; last = None
-            if last is not None and s - last > gapu * max(1, per): obs.append(3); pos.append((last, s))
+            if cont == 'evidence' and last is not None:                                       # 2026-11-20: local tolerance + evidence bridging
+                g = s - last; tol = gapu * max(1, last_len, e - s)
+                if g > tol:
+                    why = supported_gap(fa, chrom, last, s) if (fa is not None and g <= bridge_max and last_conf and comp and idt >= conf) else ''
+                    if why: BRIDGE[why] += 1
+                    else: BRIDGE['gap kept'] += 1; obs.append(3); pos.append((last, s))
+            elif last is not None and s - last > gapu * max(1, per): obs.append(3); pos.append((last, s))
             o = 0 if (comp and idt >= conf) else 1 if idt >= weak and (comp or idt >= conf) else 1 if idt >= weak else 2
-            obs.append(o); pos.append((s, e)); last = e if last is None else max(last, e)
+            obs.append(o); pos.append((s, e)); last = e if last is None else max(last, e); last_len = e - s; last_conf = comp and idt >= conf
         if obs: P[(aid, seg)] = (chrom, np.array(obs), pos, ti)
+    if cont == 'evidence' and fa is not None:
+        for k in list(P):
+            ch_, o_, pos_, ti_ = P[k]; P[k] = (ch_, relabel(ch_, o_, pos_, fa), pos_, ti_)
     print(f'{len(outs)} table(s): {len(cop)} arrays, {len(P)} paths; {ndup} duplicate tiles skipped', flush=True)
     if gaps is not None: print(f'gap stop: {sum(1 for k in P if k[1] > 1)} extra segments, {dropped} copies overlapping a gap dropped', flush=True)
     return P, arr
@@ -99,6 +189,16 @@ def baum_welch(seqs, iters=30):
     return T, E, pi, ll, it + 1
 
 
+def load_params(p):
+    """56_hmm_params.tsv -> T, E, pi, loglik, iterations (start probabilities are not stored: uniform; emissions floored at 1e-6)"""
+    d = {}
+    for l in open(p):
+        f = l.rstrip('\n').split('\t'); d[f[0]] = f[1:]
+    T = np.array([[float(d['P(A->A)'][0]), 1 - float(d['P(A->A)'][0])], [1 - float(d['P(B->B)'][0]), float(d['P(B->B)'][0])]])
+    E = np.array([[max(1e-6, float(x.split(':')[1])) for x in d[f'emission_{st}']] for st in 'AB']); E /= E.sum(1, keepdims=True)
+    return T, E, np.array([0.5, 0.5]), float(d['loglik'][0]), 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', required=True, nargs='+', help='pipeline folder(s); the first one supplies the step-36 comparison'); ap.add_argument('--dest', required=True)
@@ -107,15 +207,23 @@ def main():
     ap.add_argument('--train-n', type=int, default=400, help='arrays used to learn the parameters (seeded sample)')
     ap.add_argument('--gaps', default='', help='assembly-gap BED (v4.7: runs stop at gaps)'); ap.add_argument('--genome', default='', help='with --scan-n: FASTA to find N runs')
     ap.add_argument('--scan-n', action='store_true')
+    ap.add_argument('--continuity', choices=['unit', 'evidence'], default='unit', help='2026-11-20: evidence = local tolerance + evidence-based bridging (needs --genome)')
+    ap.add_argument('--bridge-max', type=int, default=60)
+    ap.add_argument('--params', default='', help='2026-11-20: 56_hmm_params.tsv of a run of record; no training')
     a = ap.parse_args(); os.makedirs(a.dest, exist_ok=True)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from gaps import Gaps
     gaps = Gaps(a.gaps or None, a.genome if a.scan_n else None) if (a.gaps or a.scan_n) else None
-    P, arr = paths(a.out, a.conf, a.weak, a.gap_units, gaps)
+    fa = Fai(a.genome) if (a.continuity == 'evidence' and a.genome) else None
+    if a.continuity == 'evidence' and fa is None: sys.exit('--continuity evidence needs --genome')
+    P, arr = paths(a.out, a.conf, a.weak, a.gap_units, gaps, a.continuity, fa, a.bridge_max)
+    if a.continuity == 'evidence': print('continuity evidence: ' + ', '.join(f'{k} {v}' for k, v in sorted(BRIDGE.items())), flush=True)
     # training sample = --train-n arrays drawn from the sorted array ids (2026-11-01, HB06: independent of gap segmentation and of the
     # table set, so a --gaps rerun refits on the same arrays); every segment of a sampled array is used
     aids = sorted({k[0] for k in P}); rs = np.random.default_rng(56); tr = {aids[i] for i in rs.choice(len(aids), min(a.train_n, len(aids)), replace=False)}
     seqs = [v[1] for k, v in sorted(P.items()) if k[0] in tr]
-    T, E, pi, ll, nit = baum_welch(seqs)
+    if a.params:                                   # 2026-11-20: score with a stored model (pilots / regression: same HMM for every version)
+        T, E, pi, ll, nit = load_params(a.params); print('HMM parameters read from', a.params, flush=True)
+    else: T, E, pi, ll, nit = baum_welch(seqs)
     with open(os.path.join(a.dest, '56_hmm_params.tsv'), 'w', newline='') as fh:
         fh.write(f'iterations\t{nit}\nloglik\t{ll:.1f}\nP(A->A)\t{T[0,0]:.5f}\nP(B->B)\t{T[1,1]:.5f}\ntrain_arrays\t{len(tr)}\ttrain_paths\t{len(seqs)}\ttables\t{len(a.out)}\n')
         for i, st in enumerate('AB'):

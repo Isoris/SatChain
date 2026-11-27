@@ -58,6 +58,25 @@ not covered by a decomposer interval; it is not a confidence-filtered fraction.
   speed          faidx_fast.py reads the .fai (faidx_lite re-scanned 0.9 GB per worker: ~30 min over /mnt/f); arrays >= SD_BIG_BP run
                  StringDecomposer with --sd-big-threads; --mem-cap-mb admits arrays to the worker pool only while the estimated memory
                  of the running arrays stays under the cap (WSL with 6 GB).
+
+2026-11-17 (v4.9, pilot v49_pilot_2026-11-17; both switches OFF by default = the v4.8 tables byte for byte; code in v49_fixes.py):
+  --edge-fix          batch-edge copies: the tiles around every StringDecomposer batch edge (array coordinate k x 5,000 .. + 500; cut
+                      at the batch limit, not at a unit boundary; CB01 only removes the duplicated ones) are replaced by the tiles of a
+                      one-batch window (overlap zone +- 1.5 x the longest unit) spliced in between two boundaries both tilings share.
+                      Applied to the final pass, to every pass of the k-mer rescue and to the --split-multiples pass; NOT to the
+                      bootstrap iterations (their truncated tiles already fail the length band of the library rebuild).
+                      03_array_status.tsv gains edge_zones / edge_spliced / edge_changed / edge_unsynced.
+  --split-multiples   all | clear: hidden multiples. After the final library (and the k-mer rescue) every class consensus is tested
+                      for being n x a shorter period (A_n >= 0.80; clear = A_n >= 0.85); its entry is replaced by ONE sub-unit entry
+                      <class>s0 (plain multiple: sub-units interchangeable) or by its slot entries <class>s1.. (higher-order unit:
+                      sub-units distinct in the copies), and one more StringDecomposer pass tiles the array with the reduced library
+                      (kept only when the explained bases do not fall by more than 2 %). New tables 03_unit_reduction.tsv (per
+                      reduced class, with the original unit) and 03_subunit_slots.tsv (per sub-unit copy: parent class, slot,
+                      higher-order unit copy); the status gains units_reduced / reduction / explained_bp_before_ / after_reduction.
+                      period_bound_hit is still judged on the unit-level library.
+  unit start          (pattern 4, long insertions / deletions) step 03 never rotates a copy: tile starts come from the
+                      StringDecomposer alignment. Only the report column phase_offset_bp uses a rotation search; it is read by no
+                      later step. Nothing changed.
 """
 import argparse, csv, os, sys, subprocess, tempfile, collections, shutil, hashlib, gc
 import numpy as np
@@ -91,6 +110,45 @@ LAG_MIN, LAG_MAX, LAG_TOL = 30, 3000, 2.0
 SD_BIG_BP     = 300000        # arrays this long or longer ...
 SD_BIG_T      = 1             # ... run StringDecomposer with this many threads (--sd-big-threads)
 KMER_RESCUE   = None          # --kmer-rescue all | poor
+# --- v4.9 (2026-11-17): both OFF = v4.8 behaviour (v49_fixes.py is then never imported)
+EDGE_FIX      = False         # --edge-fix
+SPLIT_MULT    = None          # --split-multiples all | clear
+# --- 2026-11-21 under-detection fixes (extras/underdetected_2026-11-20/REPORT.md), environment switches, default OFF = unchanged:
+#   SATCHAIN_F3=1  rebuild guard: MIN_CLASS for the rebuild = min(MIN_CLASS, max(4, half the in-band copies)) (small arrays), and when
+#                  no C class reaches it the current C entries (the seed) stay in the library next to any pooled classes (before, a
+#                  library of pooled flank classes alone replaced the seed: Gar_SAT00242 336 bp x 7.8 copies at 98 % tiled at 55 %)
+#   SATCHAIN_F1=1  out-of-band pooling: copies outside [1 - LIB_BAND, 1 + LIB_BAND] x period are clustered among themselves into
+#                  classes B01.. (they were dropped: units of 21 / 26 bp inside a 40-bp array never got a class)
+F3_GUARD      = os.environ.get('SATCHAIN_F3', '0') == '1'
+F1_OUTBAND    = os.environ.get('SATCHAIN_F1', '0') == '1'
+#   SATCHAIN_SEED_UNITS=<tsv>  detector-seeded classes (2026-11-21): units of an independent tandem detector found inside the array
+#                  (table array_id, unit, ...; satchain_v4.9_2026-11-18/run/detector_seeds_2026-11-21/seeds_<G>.tsv) are added to the final
+#                  library as classes D01.. when no class of the library already matches them (length within 30 %, >= 80 % circular
+#                  identity), and when it is not a sub-unit of a longer class (>= 90 % inside a class >= 1.7 x longer; such units are
+#                  handled by the hidden-multiple step). Recovers short real units outside the seed-period band (Mac_SAT01513 21 / 26 bp). Unset = off.
+SEED_UNITS    = os.environ.get('SATCHAIN_SEED_UNITS', '')
+_SEEDS        = None
+
+
+def lag_identity(s, L):
+    """share of positions i with s[i] == s[i+L] (1.0 when the stretch is too short to test, so the seed is suppressed as before)"""
+    if not s or len(s) <= 2 * L: return 1.0
+    a = np.frombuffer(s.encode(), dtype=np.uint8); return float((a[:-L] == a[L:]).mean())
+
+
+def detector_seeds(aid):
+    global _SEEDS
+    if not SEED_UNITS: return []
+    if _SEEDS is None:
+        _SEEDS = collections.defaultdict(list)
+        with open(SEED_UNITS) as fh:
+            h = next(fh).rstrip('\n').split('\t'); ia, iu = h.index('array_id'), h.index('unit')
+            iq = h.index('stretch_seq') if 'stretch_seq' in h else None
+            for l in fh:
+                f = l.rstrip('\n').split('\t'); u = f[iu].upper()
+                if not 10 <= len(u) <= 99: continue          # freeze 2 (G2): seeds only for units of 10-99 bp; longer units stay with the split step
+                _SEEDS[f[ia]].append((u, f[iq].upper() if iq is not None else ''))
+    return _SEEDS.get(aid, [])
 
 # 2026-11-01 (CB18): IUPAC letters complement too (R<->Y, K<->M, B<->V, D<->H, S/W/N self)
 COMP = str.maketrans('ACGTNRYKMBVDHSWacgtnrykmbvdhsw', 'TGCANYRMKVBHDSWtgcanyrmkvbhdsw')
@@ -152,10 +210,11 @@ def nearest_boundary_shift(previous, current):
 
 
 # COMPARISON RECOMMENDATION [DESIGN_ONLY]: Keep StringDecomposer placement as primary; compare its boundaries with independent builtin/TRASH/ArraySplitter results at the same array_id.
-def run_sd(seq_fa, mono_fa, outdir, second_best=False):
+def run_sd(seq_fa, mono_fa, outdir, second_best=False, batch=None):
     os.makedirs(outdir, exist_ok=True)
     cmd = ['stringdecomposer', seq_fa, mono_fa, '-o', outdir, '-t', str(_W.get('sd_t', 1))]   # v4.8: SD_BIG_T for big arrays
     if second_best: cmd.append('--second-best')
+    if batch: cmd += ['-b', str(int(batch))]                                               # v4.9: one-batch windows of --edge-fix
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     return [l.rstrip('\n').split('\t')
             for l in open(os.path.join(outdir, 'final_decomposition.tsv'))]
@@ -350,19 +409,22 @@ def _decompose_at(aid, full, boot, per, fa, tmp, sub):
         # ---- rebuild the library: cluster copies into monomer CLASSES
         # v4.8: same filter as v4.7 (identity >= 60, length in [0.70, 1.30] x per, <= 5 % N) with each limit a constant; every copy left
         # out goes to the ledger with its reason; with POOL_LOW the gate-failing copies are clustered among themselves (classes P01..)
-        gk, low, ledger = [], [], {}
+        gk, low, ledger, oob = [], [], {}, []
         for k_, (c, i2) in enumerate(zip(copies, ids)):
             if c.count('N') > 0.05 * len(c): ledger[k_] = 'N_bases'
-            elif LIB_BAND is not None and abs(len(c) - per) > LIB_BAND * per: ledger[k_] = 'length_out_of_band'
+            elif LIB_BAND is not None and abs(len(c) - per) > LIB_BAND * per:
+                ledger[k_] = 'length_out_of_band'
+                if F1_OUTBAND and i2 >= LIB_MIN_ID and len(c) >= 8: oob.append(k_)
             elif i2 < LIB_MIN_ID: ledger[k_] = 'low_identity'; low.append(k_)
             else: gk.append(k_)
         def _sample(idx):
             return idx if len(idx) <= CLUSTER_SAMPLE else [idx[i] for i in np.linspace(0, len(idx) - 1, CLUSTER_SAMPLE).astype(int)]
         newlib = []; npool = 0
-        if len(gk) >= MIN_CLASS:
+        mcl = min(MIN_CLASS, max(4, len(gk) // 2)) if F3_GUARD else MIN_CLASS
+        if len(gk) >= mcl:
             sk = _sample(gk); groups = cluster_copies([copies[k_] for k_ in sk])
             for gi, g in enumerate(groups, 1):
-                if len(g) < MIN_CLASS:
+                if len(g) < mcl:
                     for i in g: ledger[sk[i]] = 'class_below_MIN_CLASS'
                     continue
                 mem = [copies[sk[i]] for i in g]
@@ -374,6 +436,15 @@ def _decompose_at(aid, full, boot, per, fa, tmp, sub):
                 npool += 1; mem = [copies[sk[i]] for i in g]
                 for i in g: ledger[sk[i]] = 'low_identity_pooled'
                 newlib.append((f'P{npool:02d}', consensus_of(mem, mem[len(mem) // 2])))
+        if F1_OUTBAND and len(oob) >= MIN_CLASS:                       # 2026-11-21 F1: out-of-band copies get their own classes
+            sk = _sample(oob); groups = cluster_copies([copies[k_] for k_ in sk]); nb = 0
+            for g in groups:
+                if len(g) < MIN_CLASS: continue
+                nb += 1; mem = [copies[sk[i]] for i in g]
+                for i in g: ledger[sk[i]] = 'length_out_of_band_pooled'
+                newlib.append((f'B{nb:02d}', consensus_of(mem, mem[len(mem) // 2])))
+        if F3_GUARD and newlib and not any(nm.startswith('C') for nm, _ in newlib):   # 2026-11-21 F3: keep the seed / current C classes
+            newlib = [(nm, sq) for nm, sq in library if nm.startswith('C')] + newlib
         res['ledger'] = [(starts[k_], starts[k_] + len(copies[k_]), len(copies[k_]), round(ids[k_], 2), labs[k_], why) for k_, why in sorted(ledger.items())]
         res['pool_classes'] = npool
         if not newlib:
@@ -393,6 +464,15 @@ def _decompose_at(aid, full, boot, per, fa, tmp, sub):
         library = newlib; rebuilt = True
         prev_starts, prev_lab = starts, labs
 
+    # ---- 2026-11-21: detector-seeded classes (SATCHAIN_SEED_UNITS) join the final library when no class matches them
+    nd = 0
+    for u, st in detector_seeds(aid):
+        if any(abs(len(u) - len(sq)) <= 0.3 * len(sq) and circ_match(u, sq)[0] >= 80.0 for _, sq in library): continue
+        # sub-unit of a longer class only when the longer period fits the seed's own stretch about as well as the seed period
+        # (freeze 2, G2 containment audit: 859 of 2,278 suppressed seeds were legitimate nested shorter repeats)
+        if any(len(sq) >= 1.7 * len(u) and circ_match(u, sq)[0] >= 90.0 and lag_identity(st, len(sq)) >= lag_identity(st, len(u)) - 0.05 for _, sq in library): continue
+        nd += 1; library = library + [(f'D{nd:02d}', u)]
+    res['detector_seeded'] = nd
     # ---- final pass, library fixed
     mf = os.path.join(tmp, f'lib_final{sub}.fa')
     with open(mf, 'w') as fh:
@@ -400,6 +480,9 @@ def _decompose_at(aid, full, boot, per, fa, tmp, sub):
     st = {}
     dec = ordered_valid_calls(
         run_sd(fa, mf, os.path.join(tmp, f'sdf{sub}'), second_best=True), len(full), st)
+    if EDGE_FIX:                                      # v4.9: batch-edge tiles replaced by one-batch window tiles
+        import v49_fixes
+        dec = v49_fixes.edge_fix(sys.modules[__name__], fa, library, tmp, f'f{sub}', dec, st)
     res.update(library=library, dec=dec, it=it, rebuilt=rebuilt, conv=conv, stats=st,
                mean_id=(float(np.mean([float(f[4]) for f in dec])) if dec else float('nan')))
     return res
@@ -409,7 +492,7 @@ def decompose_array(r):
     """one array -> dict(aid, status, iters, cons, mono, nlib, extra); never raises"""
     aid = r['array_id']; tag = _W['tag']; run_id = _W['run_id']
     out = {'aid': aid, 'status': 'NOT_PROCESSED', 'iters': [], 'cons': [], 'mono': [], 'nlib': 0,
-           'extra': {k: 'NA' for k in STATUS_EXTRA}, 'ledger': [], 'kcand': [], 'klib': []}
+           'extra': {k: 'NA' for k in STATUS_EXTRA}, 'ledger': [], 'kcand': [], 'klib': [], 'red': [], 'slots': []}
     try:
         chrom = r['chrom']; st = int(r['start_0based']); en = int(r['end'])
         per = int(r['period_mode_bp'])
@@ -471,6 +554,23 @@ def decompose_array(r):
                 ratio = len(libd[lcc.most_common(1)[0][0]]) / per
                 out['extra']['period_bound_hit'] = ('low' if ratio <= 1 - 2 * LEN_TOL + BOUND_EPS else
                                                     'high' if ratio >= 1 + 2 * LEN_TOL - BOUND_EPS else 'no')
+            slotinfo = {}
+            if EDGE_FIX:
+                out['extra'].update({k: stats_final.get(k, 'NA') for k in ('edge_zones', 'edge_spliced', 'edge_changed', 'edge_unsynced', 'edge_error')})
+            if SPLIT_MULT:                                # v4.9: units that are n x a shorter period -> sub-unit entries, one more pass
+                import v49_fixes
+                rd = v49_fixes.reduce_multiples(sys.modules[__name__], aid, full, fa, tmp, library, dec, SPLIT_MULT)
+                out['red'] = [[aid, chrom, st, en] + row for row in rd['rows']]
+                out['extra'].update(units_reduced=rd['n_reduced'], reduction=rd['decision'],
+                                    explained_bp_before_reduction=rd['explained_before'], explained_bp_after_reduction=rd['explained_after'])
+                if rd['applied']:
+                    library, dec, stats_final, slotinfo = rd['library'], rd['dec'], rd['stats'], rd['slotinfo']
+                    trimmed = stats_final.get('trimmed', set()); libd = dict(library)
+                    classcount = collections.Counter(f[1].rstrip("'") for f in dec); ntot = sum(classcount.values())
+                    out['extra'].update(dup_dropped=stats_final.get('dup_dropped', 0), overlap_dropped=stats_final.get('overlap_dropped', 0),
+                                        overlap_trimmed=stats_final.get('overlap_trimmed', 0))
+                    if EDGE_FIX:
+                        out['extra'].update({k: stats_final.get(k, 'NA') for k in ('edge_zones', 'edge_spliced', 'edge_changed', 'edge_unsynced', 'edge_error')})
 
             for nm, cs in library:
                 palin = 100 * (1 - edlib.align(cs, rc(cs) + rc(cs), mode='HW')['editDistance'] / len(cs))
@@ -530,6 +630,8 @@ def decompose_array(r):
                     hashlib.sha1(oriented.encode()).hexdigest()[:16],
                     'stringdecomposer', '1.1.2', run_id,
                     (';'.join(flags) if flags else 'PASS'), oriented])
+            if slotinfo:                                  # v4.9: slot and higher-order unit copy of every sub-unit copy
+                out['slots'] = v49_fixes.slot_rows(aid, [(m_[4], m_[19], m_[8], m_[9], m_[13]) for m_ in out['mono']], slotinfo)
             out['status'] = 'DECOMPOSED' if dec else 'NO_MONOMER_CALLS'
             out['nlib'] = len(library)
         finally:
@@ -537,7 +639,7 @@ def decompose_array(r):
             gc.collect()
     except Exception as ex:                       # per-array failure, step continues
         out['status'] = 'FAILED:' + type(ex).__name__ + ':' + str(ex).replace('\t', ' ').replace('\n', ' ')[:120]
-        out['cons'] = []; out['mono'] = []; out['ledger'] = []; out['kcand'] = []; out['klib'] = []
+        out['cons'] = []; out['mono'] = []; out['ledger'] = []; out['kcand'] = []; out['klib'] = []; out['red'] = []; out['slots'] = []
     return out
 
 
@@ -568,10 +670,18 @@ def main():
     ap.add_argument('--mem-cap-mb', type=int, default=0,
                     help='admit an array only while the estimated MB of running arrays + it stays <= this (0 = no cap); estimate '
                          '= 150 + 0.6 x kb (measured 2026-11-13: 245 kb 204 MB, 510 kb 334 MB peak RSS with the rescue)')
+    # v4.9 (2026-11-17); both off = v4.8 tables
+    ap.add_argument('--edge-fix', action='store_true', help='replace the tiles cut at StringDecomposer batch edges by one-batch window tiles (v49_fixes.py)')
+    ap.add_argument('--split-multiples', choices=['off', 'clear', 'all'], default='off',
+                    help='units that are n x a shorter period are decomposed with their sub-units (clear: A_n >= 0.85 only; all: A_n >= 0.80)')
     a = ap.parse_args()
     run_id = os.environ.get('RUN_ID', 'na')
     settings = dict(POOL_LOW=a.pool_low, LIB_BAND=(a.lib_band or None), SEED_MODE=a.seed_mode,
                     KMER_RESCUE=(None if a.kmer_rescue == 'off' else a.kmer_rescue), SD_BIG_T=max(1, a.sd_big_threads))
+    if a.edge_fix or a.split_multiples != 'off':      # v4.9: the settings, the status columns and the fingerprint change only when a switch is on
+        import v49_fixes
+        settings.update(EDGE_FIX=a.edge_fix, SPLIT_MULT=(None if a.split_multiples == 'off' else a.split_multiples),
+                        STATUS_EXTRA=STATUS_EXTRA + (v49_fixes.EDGE_COLS if a.edge_fix else []) + (v49_fixes.RED_STATUS if a.split_multiples != 'off' else []))
     globals().update(settings)
     print(f'    settings: {settings}', flush=True)
 
@@ -595,6 +705,9 @@ def main():
     ledp = os.path.join(a.out, '03_rebuild_ledger.tsv')          # v4.8
     kcp  = os.path.join(a.out, '03k_candidates.tsv')             # v4.8 (--kmer-rescue)
     klp  = os.path.join(a.out, '03k_library.tsv')
+    redp = os.path.join(a.out, '03_unit_reduction.tsv')         # v4.9 (--split-multiples)
+    slp  = os.path.join(a.out, '03_subunit_slots.tsv')
+    tabs = (monp, conp, itp, ledp, kcp, klp) + ((redp, slp) if SPLIT_MULT else ())
     ckpt = os.path.join(a.out, '.03_done_arrays.txt')
     # FIX v4.5.1 (audit #1): the per-array checkpoint is bound to the content
     # it depends on: the array intervals/periods it was computed for (columns
@@ -606,7 +719,7 @@ def main():
         fp_h.update(f"{r['array_id']}\t{r['chrom']}\t{r['start_0based']}\t{r['end']}\t{r['period_mode_bp']}\n".encode())
     fp_h.update(f'seed_multiples={int(a.seed_multiples)}\n'.encode())
     fp_h.update(f'v48={sorted(settings.items())}\n'.encode())
-    for helper in ('kmer_rescue.py',):                  # v4.8: the rescue module is part of what the rows depend on
+    for helper in ('kmer_rescue.py',) + (('v49_fixes.py',) if (EDGE_FIX or SPLIT_MULT) else ()):                  # v4.8: the rescue module is part of what the rows depend on
         hp = os.path.join(os.path.dirname(os.path.abspath(__file__)), helper)
         if os.path.exists(hp): fp_h.update(open(hp, 'rb').read())
     fp_tag = '#fingerprint=' + fp_h.hexdigest()
@@ -614,10 +727,10 @@ def main():
     if os.path.exists(ckpt):
         lines = [l.rstrip('\n') for l in open(ckpt)]
         head = lines[0] if lines else ''
-        if head != fp_tag or not all(os.path.exists(p) for p in (monp, conp, itp, ledp, kcp, klp)):
+        if head != fp_tag or not all(os.path.exists(p) for p in tabs):
             why = 'inputs/script changed' if head != fp_tag else 'an output table is missing'
             print(f'    step-03 checkpoint invalid ({why}); previous outputs parked as *.stale, restarting')
-            for p in (monp, conp, itp, ledp, kcp, klp, ckpt, os.path.join(a.out, '03_array_status.tsv')):
+            for p in tabs + (ckpt, os.path.join(a.out, '03_array_status.tsv')):
                 if os.path.exists(p): _park(p)
         else:
             # 2026-11-10 (R2): checkpoint lines are 'array_id<TAB>status<TAB>STATUS_EXTRA...' (bare ids in older checkpoints). The
@@ -631,7 +744,7 @@ def main():
     if done:
         # FIX v4.5.1 (audit #7): drop rows of arrays that were only partially
         # written before a crash (present in the tables, absent from the ckpt)
-        for p in (monp, conp, itp, ledp, kcp, klp):
+        for p in tabs:
             tmp = p + '.trim'
             with open(p, newline='') as src, open(tmp, 'w', newline='') as dst:
                 hdr = src.readline(); dst.write(hdr)
@@ -666,6 +779,12 @@ def main():
     lfh = open(ledp, mode, newline=''); kcf = open(kcp, mode, newline=''); klf = open(klp, mode, newline='')   # v4.8
     lw = csv.writer(lfh, delimiter='\t', lineterminator='\n'); kcw = csv.writer(kcf, delimiter='\t', lineterminator='\n')
     klw = csv.writer(klf, delimiter='\t', lineterminator='\n')
+    rfh = sfh = rw = slw = None
+    if SPLIT_MULT:                                            # v4.9
+        import v49_fixes
+        rfh = open(redp, mode, newline=''); sfh = open(slp, mode, newline='')
+        rw = csv.writer(rfh, delimiter='\t', lineterminator='\n'); slw = csv.writer(sfh, delimiter='\t', lineterminator='\n')
+        if not done: rw.writerow(v49_fixes.RED_COLS); slw.writerow(v49_fixes.SLOT_COLS)
     if not done:
         import kmer_rescue as _kr
         lw.writerow(['array_id', 'genomic_start_0based', 'genomic_end', 'length_bp', 'identity', 'assigned_class', 'reason'])
@@ -718,6 +837,7 @@ def main():
                 iw.writerows(res['iters']); cw.writerows(res['cons']); mw.writerows(res['mono'])
                 lw.writerows([[aid] + list(x) for x in res.get('ledger', [])]); kcw.writerows(res.get('kcand', [])); klw.writerows(res.get('klib', []))
                 lfh.flush(); kcf.flush(); klf.flush()
+                if rw: rw.writerows(res.get('red', [])); slw.writerows(res.get('slots', [])); rfh.flush(); sfh.flush()
                 nrows += len(res['mono'])
                 if res['status'] in ('DECOMPOSED', 'NO_MONOMER_CALLS'): narr += 1
                 if res['status'].startswith('FAILED'):
@@ -735,6 +855,7 @@ def main():
                           f'{res["nlib"]} classes on last array', flush=True)
     finally:
         mfh.close(); cfh.close(); ifh.close(); ck.close(); lfh.close(); kcf.close(); klf.close()
+        if rfh: rfh.close(); sfh.close()
         # Status is a separate non-destructive product. Full input universe retained.
         with open(os.path.join(a.out, '03_array_status.tsv'), 'w', newline='') as sf:
             sw = csv.writer(sf, delimiter='\t', lineterminator='\n')

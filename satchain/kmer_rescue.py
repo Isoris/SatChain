@@ -25,6 +25,10 @@ import edlib
 
 KMER, SPMIN, SPMAX = 15, 30, 3000
 NPEAK, PEAK_MIN = 3, 10          # candidate lengths per array; minimum pair count of a peak
+# 2026-11-21 F1 (SATCHAIN_F1=1, default OFF): spacings from 10 bp (units of 10-29 bp were invisible), 6 peaks per array, and an absolute
+# novel-bp floor (>= 5 copies of the candidate and >= 300 bp) instead of NOVEL_FRAC x array length (3,200 bp in a 160-kb array)
+F1 = os.environ.get('SATCHAIN_F1', '0') == '1'
+if F1: SPMIN, NPEAK = 10, 6
 GOOD_ID = 80.0
 MAX_ITER2 = 3
 NOVEL_FRAC, MARGIN_MIN, NET_MIN = 0.02, 2.0, 3
@@ -104,6 +108,9 @@ def sd_dec(M, fa, n, lib, tmp, tag):
         for nm, s in lib: fh.write(f'>{nm}\n{s}\n')
     st = {}
     dec = M.ordered_valid_calls(M.run_sd(fa, mf, os.path.join(tmp, f'ksd_{tag}'), second_best=True), n, st)
+    if getattr(M, 'EDGE_FIX', False):                       # v4.9 (2026-11-17): batch-edge tiles replaced (v49_fixes.edge_fix); off = v4.8
+        import v49_fixes
+        dec = v49_fixes.edge_fix(M, fa, lib, tmp, f'k{tag}', dec, st)
     return dec, st
 
 
@@ -161,7 +168,7 @@ def rescue(M, aid, full, fa, tmp, library, dec1, mode='all'):
             ev['support'] = len(sup); ev['novel_bp'] = int((kx & ~x1).sum()); ev['lost_under_K'] = int((x1 & ~x2 & ku).sum())
             mg = [t[4] - t[5] for t in sup if t[5] >= 0]
             ev['margin'] = round(float(np.median(mg)), 2) if mg else 'NA'
-            need = max(3 * len(K[kid]), NOVEL_FRAC * n)
+            need = max(5 * len(K[kid]), 300) if F1 else max(3 * len(K[kid]), NOVEL_FRAC * n)
             if ev['support'] < M.MIN_CLASS: ev['reasons'].append('support_below_MIN_CLASS')
             if ev['novel_bp'] < need: ev['reasons'].append(f'novel_bp_below_{int(need)}')
             if mg and ev['margin'] < MARGIN_MIN: ev['reasons'].append('margin_below_2')
