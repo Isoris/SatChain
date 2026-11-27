@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use SatChain, please cite it as below."
+title: "SatChain: satellite DNA discovery, classification and array architecture from genome assemblies"
+type: software
+authors:
+  - family-names: "Andres"
+    given-names: "Quentin Ludovic Stephane"
+    affiliation: "Kasetsart University"
+    orcid: "https://orcid.org/0009-0003-3434-1778"
+repository-code: "https://github.com/Isoris/SatChain"
+license: MIT
+keywords:
+  - satellite DNA
+  - tandem repeats
+  - higher-order repeats
+  - Clarias
