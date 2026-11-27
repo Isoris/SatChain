@@ -1,5 +1,7 @@
 # SatChain v5.0
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24596470.svg)](https://doi.org/10.5281/zenodo.24596470)
+
 Built 2026-11-25 from the handoff `satchain_v5.0_handoff_2026-11-25`. **Not run on production data: the author reviews first.**
 Satellite DNA discovery and architecture, genome to tables, as one code tree and one execution DAG. Unpublished research data.
 
