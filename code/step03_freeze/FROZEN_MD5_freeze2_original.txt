@@ -1,0 +1,6 @@
+3241ea839b91ff2e335caeafec39340c *03_monomer_copies.py
+65871bb7a3cc4e06df77951da11cbe08 *v49_fixes.py
+6c00f4bd953b3d1cf22662e374ae2ea2 *kmer_rescue.py
+c6afe8fed8fc6e4887d65dee69805bf4 *unit_reduction.py
+c108137db85f6723bc8c0299bac7399f *56_path_hmm.py
+acd8e1ed7e48611e3a69eb7ef123dbfe *03c_architecture.py

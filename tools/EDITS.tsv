@@ -1,0 +1,268 @@
+date	file	change
+2026-11-25	53_array_segmentation.py	BUG FIX (review G3 no. 2, high): run mode looked up a run's copies with the catalogue array_id; gap-split runs ('<array>~g<n>') matched no step-03 row and got 0 copies. The parent is now array_id_v46 (or the id before '~').
+2026-11-25	53b_topology_compare.py	BUG FIX (review G3 no. 2, high): same parent-array fix as 53 (gap-split runs had topology rows built without copies).
+2026-11-25	59g_unit_content.py	BUG FIX (review G3 no. 9): 59b_gene_arrays is keyed on the provisional family, the lookup used family_v46 only; fall back to the provisional family of the largest run (v4.9: 219 Gar / 83 Mac families had empty ratio_59b, unit_share, top_class).
+2026-11-25	59_final_catalogue.py	WIRING (review G1 no. 2): centromere intervals are read from the genome's `centromeres` BED of config/genomes.toml when set (identical coordinates to 31_centromere_summary.tsv: Gar 28/28, Mac 27/27), so the catalogue no longer depends on the v4.5 step 31; the old file is still read when no BED is configured.
+2026-11-25	family_gap_cut.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	family_gap_cut.py	figure: one row per genome
+2026-11-25	family_gap_cut.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	59g_run_axis.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	59h_family_metrics.py	GENOMES: the homolog search looked only at the one hard-coded partner prefix; now every other genome of the call (str.startswith accepts the tuple)
+2026-11-25	59h_family_metrics.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	59d_family_names.py	GENOMES: display-name prefix from config name_abbr (Cga / Cma unchanged)
+2026-11-25	library_pair_check.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	library_pair_check.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	library_pair_check.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	library_pair_check.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	library_pair_check.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	library_pair_check.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	library_pair_check.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	library_pair_check.py	PAIR STAGE: the script is a two-genome comparison; it now takes the pair from the call and stops when it is not given exactly two genomes
+2026-11-25	export_library_v1.py	GENOMES: taxon and assembly labels from config/genomes.toml (species, assembly_label)
+2026-11-25	export_library_v1.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	export_library_v1.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	export_library_v1.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	export_library_v1.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	export_library_v1.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	export_library_v1.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	export_library_v1.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	59g_unit_content.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	runs_of_record.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	igv_tracks_v47.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	plot_benchmarks.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	regenerate_numbers_v48.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	array_architecture.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	array_profiles.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	architecture_gallery.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	levels_gallery.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	architecture_gallery.py	GENOMES: figure labels from config species
+2026-11-25	levels_gallery.py	GENOMES: figure labels from config species
+2026-11-25	plot_benchmarks.py	GENOMES: species labels from config
+2026-11-25	feature_association_graph.py	GENOMES: figure title from config species
+2026-11-25	monomer_community_graph.py	GENOMES: figure title from config species
+2026-11-25	stable_names.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	53b_o2_summary.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	family_crosswalk_v47_v48.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	compare_v47_v48.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	compare_v47_v48.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	compare_v47_v48.py	PATH: annotation root from settings.toml [paths] func_root
+2026-11-25	55c_cluster_kmer.py	GENOMES: one count column per genome of the pooled sample (was fixed Gar, Mac)
+2026-11-25	55c_cluster_kmer.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	55c_cluster_kmer.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	55d_family_cluster.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	55d_family_cluster.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	regenerate_numbers_v48.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call (sc5.genomes()); same result for Gar + Mac
+2026-11-25	palette_v47.py	COPIED INTO THE TREE unchanged from F:\data\SatChain_classify\figures\ideogram\palette_v47.py: ideogram_share_v48.py imported it from F:/data/SatChain_classify/figures/ideogram
+2026-11-25	satellite_style.py	COPIED INTO THE TREE unchanged from F:\data\SatChain\figures\paper_figures\code\satellite_style.py: family_gallery.py imported it from F:/data/SatChain/figures/paper_figures/code (no fallback)
+2026-11-25	family_gallery.py	PATH: satellite_style imported from the tree (was an absolute path outside the chain)
+2026-11-25	ideogram_share_v48.py	PATH: palette_v47 imported from the tree
+2026-11-25	ideogram_share_v48.py	PATH: no project root literal
+2026-11-25	ideogram_share_v48.py	PATH: genome index from config
+2026-11-25	ideogram_share_v48.py	GENOMES: loop over the genomes of the call
+2026-11-25	ideogram_share_v48.py	PATH: genome index from config
+2026-11-25	ideogram_share_v48.py	PATH: telomere block table from config key telomere_blocks (input of record: v4.5 step 11)
+2026-11-25	ideogram_share_v48.py	PATH: 45S rDNA hit table from config key rdna45s_hits (input of record, outside SatChain)
+2026-11-25	ideogram_share_v48.py	GENOMES: title from config species
+2026-11-25	ideogram_share_v48.py	GENOMES: chromosome label = the LG part of the name, for any genome
+2026-11-25	palette_v47.py	COPIED INTO THE TREE unchanged from F:\data\SatChain_classify\figures\ideogram\palette_v47.py: ideogram_share_v48.py imported it from F:/data/SatChain_classify/figures/ideogram
+2026-11-25	satellite_style.py	COPIED INTO THE TREE unchanged from F:\data\SatChain\figures\paper_figures\code\satellite_style.py: family_gallery.py imported it from F:/data/SatChain/figures/paper_figures/code (no fallback)
+2026-11-25	palette_v47.py	COPIED INTO THE TREE unchanged from F:\data\SatChain_classify\figures\ideogram\palette_v47.py: ideogram_share_v48.py imported it from F:/data/SatChain_classify/figures/ideogram
+2026-11-25	satellite_style.py	COPIED INTO THE TREE unchanged from F:\data\SatChain\figures\paper_figures\code\satellite_style.py: family_gallery.py imported it from F:/data/SatChain/figures/paper_figures/code (no fallback)
+2026-11-25	array_architecture.py	GAPS: the gap BED comes from config/genomes.toml (the v4.9b copy read the deleted Gar gaps.detgaps.bed; the v4.9 copy had the file name gaps.fromFASTA.bed written in for both genomes, which is not the Mac file of record)
+2026-11-25	array_architecture.py	PATH: TE annotation through satpaths
+2026-11-25	array_architecture.py	PATH: genome FASTA through satpaths
+2026-11-25	array_architecture.py	import satpaths
+2026-11-25	array_profiles.py	PATH: genome FASTA through satpaths
+2026-11-25	array_variability.py	PATH: genome FASTA through satpaths
+2026-11-25	array_axes.py	PATH: genome index through satpaths
+2026-11-25	59h_family_metrics.py	PATH: genome index through satpaths
+2026-11-25	runs_of_record.py	PATH: genome index through satpaths
+2026-11-25	runs_of_record.py	PATH: centromere confidence BED from config key centromeres_confidence when set
+2026-11-25	igv_tracks_v47.py	PATH: genome FASTA through satpaths
+2026-11-25	59g_unit_content.py	PATH: genome folder and FASTA through satpaths
+2026-11-25	59g_unit_content.py	PATH: genome folder through satpaths
+2026-11-25	export_library_v1.py	PATH: genome FASTA from config
+2026-11-25	export_library_v1.py	PATH: genome FASTA name from config
+2026-11-25	compare_v47_v48.py	PATH: genome index from config
+2026-11-25	array_versions.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	build_levels_table.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	cen_arm_variant_test.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	chromosome_satellite_types.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	combo_test.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	context_layer.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	copied_block.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	cut_shift_test.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	cutoff_test.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	denovo_apply.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	denovo_apply_v3.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	denovo_families.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	denovo_final.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	denovo_graph.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	denovo_v3.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	end_groups.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	end_view.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	family_array_view.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	family_versions.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	famtest.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	fig_execution_order.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	fig_period_check.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	fig_period_dotplot.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	inspect_array_checks.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	inspect_ledger.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	inspect_monomer_checks.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	inspect_patterns_gallery.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	junction_phase.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	letter_homogeneity.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	letter_trees.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	levels_figure_map.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	loss_common.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	mutation_rates.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	neighbour_similarity.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	origin_paint.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p1_common.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p3_common.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p4_common.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p5_analyse.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p5_cutshift.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p5_extract.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p5_gallery.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p5_summary_fig.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p8_evidence.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p8_gallery.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p8_homology.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p8_report.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p8_scan.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p8_switches.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p9_collect.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p9_gallery.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p9_order.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p9_partition.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p9_rates.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	p9_summary.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	positional_pilot.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	scale_ladder.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	subfamily_check.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	substitution_spectrum.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	subunit_view.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	synteny_test.py	ROOT: the data root is SATCHAIN_ROOT (the run root) when set; before: always the parent of the code folder
+2026-11-25	e_compound_scan.py	NEW FILE derived from compound_scan_v4.py (md5 of the source in SOURCES.tsv); edits listed below
+2026-11-25	e_compound_scan.py	PATH: satutils from the tree; config access
+2026-11-25	e_compound_scan.py	one genome per call; "functions" = load the scanner functions only (c4_common.scanner)
+2026-11-25	e_compound_scan.py	PATH: output under the run root
+2026-11-25	e_compound_scan.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	e_compound_scan.py	note on the random generator
+2026-11-25	e_compound_scan.py	PATH: genome FASTA from config
+2026-11-25	e_compound_scan.py	THE FORK: scan regions come from fork/<G>/small_repeat_seeds.tsv (step-03 copies), not from catalogue family names; motifs above e_motif_max_bp are listed in <G>_seeds_not_scanned.tsv
+2026-11-25	c4_common.py	PATH: satutils from the tree (the lane imported v4.8 code while reading v4.9 tables)
+2026-11-25	c4_common.py	PATH: compound tables under <run>/epath/compounds
+2026-11-25	c4_common.py	PATH: scanner = code/e_compound_scan.py
+2026-11-25	c4_common.py	PATH: genome FASTA from config
+2026-11-25	c4_common.py	scanner(): loads the functions only (no test folder is created as a side effect; review G5 no. 5)
+2026-11-25	c4_common.py	BUG FIX (review G5 no. 5): src() fell back silently to the Mac_SAT01513 test tables, so calibration could run on the test span; it now stops
+2026-11-25	c4_common.py	DATA OUT OF CODE: priority loci and the tuning span moved to config/e_priority_loci.tsv (same four loci and span)
+2026-11-25	c4_common.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	c4_guided.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	c4_guided.py	the test-span special case is gone with the fall-back
+2026-11-25	c4_sweep.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	c4_sweep.py	one colour per genome
+2026-11-25	c4_sweep.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	c4_sweep.py	legend from config species
+2026-11-25	c4_calibrate.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	c4_calibrate.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	c4_calib_summary.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	c4_calib_summary.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	c4_catalogue.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	c4_catalogue.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	eg_common.py	PATH: lane folders under <run>/epath (compounds, hosts)
+2026-11-25	eg_common.py	PATH
+2026-11-25	eg_common.py	PATH
+2026-11-25	eg_common.py	PATH: genome index from config
+2026-11-25	eg_common.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	eg_common.py	labels from config
+2026-11-25	eg_common.py	stamp
+2026-11-25	epm_common.py	PATH: lane folders under <run>/epath (hosts, modules)
+2026-11-25	epm_common.py	PATH
+2026-11-25	epm_common.py	PATH
+2026-11-25	epm_common.py	PATH
+2026-11-25	epm_common.py	PATH: genome FASTA from config
+2026-11-25	epm_common.py	PATH
+2026-11-25	epm_common.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-25	epm_common.py	labels from config
+2026-11-25	epm_common.py	stamp
+2026-11-25	underdetected_detector.py	PATH: satutils from the tree; config access
+2026-11-25	underdetected_detector.py	PATH: genome FASTA from config
+2026-11-25	underdetected_detector.py	output may be written gzipped (the E module stage reads detector_scan_<G>.tsv.gz)
+2026-11-25	denovo_apply_v3.py	OWN TABLE: <definitions>/<G>/class_assignments.tsv written (both sets, per class)
+2026-11-25	denovo_apply_v3.py	OPTION SATCHAIN_APPLY_NEWSET=1 (off): family and letter also written into the new-set copy table; default behaviour unchanged
+2026-11-25	denovo_apply_v3.py	the pinned library (*.v45) is never overwritten; no error when the genome has no earlier library
+2026-11-26	palette_v46.py	COPIED INTO THE TREE unchanged from F:/data/SatChain_classify/figures/ideogram/palette_v46.py: palette_v47.py imports it
+2026-11-26	array_architecture.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	array_architecture.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	array_architecture.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	array_architecture.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	array_architecture.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	array_architecture.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	array_architecture.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	array_axes.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	array_axes.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	array_variability.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	array_profiles.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	monomer_community_graph.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	multi_family_units.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	stable_names.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	stable_names.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	stable_names.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	compare_v49_v48.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-26	compare_v49_v48.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-26	compare_v49_v48.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-26	compare_v49_v48.py	PATH: argument default from config/settings.toml instead of an F: path
+2026-11-26	palette_v47.py	GENOMES: hard-coded Gar / Mac replaced by the genomes of the call
+2026-11-26	palette_v47.py	PATH: run folder from the driver, not the v4.7 tree
+2026-11-26	plot_benchmarks.py	GENOMES: one colour per genome of the config (Gar and Mac keep theirs)
+2026-11-26	c4_sweep.py	GENOMES: label from config species
+2026-11-26	epm_common.py	BUG FIX (review G5 no. 3): STEP03 points to <run>/epath/step03_both/<G> (main and new array set concatenated by stage e_step03_both); before, arrays of the new set got no host monomer period
+2026-11-26	stage_tools.py	new command concat (tables of the main and the new array set in one folder)
+2026-11-26	stage_tools.py	concat: arguments
+2026-11-26	stage_tools.py	concat: implementation (stops when headers differ)
+2026-11-26	fork_route.py	BUG FIX (claims test C04): the line break is removed before the fields are read (a column read as the last column kept it)
+2026-11-26	fork_split.py	BUG FIX (claims test C04): same line-break fix as fork_route.py
+2026-11-26	satutils/plot.py	PATH (claims test C21): satellite_style imported from the tree, not from F:/data/SatChain/figures
+2026-11-26	eg_build.py	BUG FIX (independent read no. 4): the MSA refinement table is optional; the script opened it without an existence test and would stop in a fresh run
+2026-11-26	epm_build.py	BUG FIX (independent read no. 5): the HMM library index is optional (stage e_hmm is off); the script opened it without an existence test
+2026-11-26	ideogram_share_v48.py	BUG FIX (independent read no. 6): a genome without telomere_blocks / rdna45s_hits is skipped with a message (was a KeyError for any third genome)
+2026-11-26	array_architecture.py	BUG FIX (independent read no. 12): the ncRNA overlay is found through the genome's overlays key; a missing layer is said, not skipped silently
+2026-11-26	xsp_library.py	independent read no. 3: --rebuild-if-changed (used by the stage, whose library belongs to the run): when the definitions of a genome changed, the library is rebuilt and the old one kept beside it; without the flag the update still refuses, as designed for a library that outlives a run
+2026-11-26	xsp_library.py	argument --rebuild-if-changed
+2026-11-26	fork_route.py	route_classes.tsv: collect
+2026-11-26	fork_route.py	independent read no. 7: route_classes.tsv (lane of every class: the one table fork_split reads)
+2026-11-26	fork_route.py	route_classes.tsv: write
+2026-11-26	fork_route.py	no change
+2026-11-26	fork_split.py	independent read no. 7: the lane of a class is READ from fork/<G>/route_classes.tsv (written by fork_route.py); before, fork_split recomputed it from the consensus and opened the routing table only for the unrouted rows
+2026-11-26	fork_split.py	the size rule of the routing table must be the active one
+2026-11-26	family_gap_cut.py	DETERMINISM (equivalence test): classes of equal length were ordered by the string hash of the process, so the gap cut of a family moved by up to 0.07 points between runs on identical input; ties are now broken by class name
+2026-11-26	59h_family_metrics.py	BUG FIX (patch review no. 1, would fail): an earlier v5.0 edit put a comment in the middle of the line, so HOM_ALL[G] was never created and the stage stopped with KeyError; the statement is restored
+2026-11-26	59d_family_names.py	BUG FIX (patch review no. 1): same mid-line comment; the statement N = ... is restored (it was harmless as called, N is never "-" in the stage)
+2026-11-26	59_final_catalogue.py	import sizerule
+2026-11-26	59_final_catalogue.py	SIZE RULE (patch review no. 15): unit_class from sizerule.py (legacy_v49: micro <= 6, mini 7-99, satellite >= 100: the same values)
+2026-11-26	59_final_catalogue.py	SIZE RULE: same
+2026-11-26	59_final_catalogue.py	SIZE RULE: same
+2026-11-26	denovo_v3.py	SIZE RULE (patch review no. 15): the micro motif limit comes from sizerule.py (6 under legacy_v49: unchanged)
+2026-11-26	denovo_v3.py	SIZE RULE: the low-complexity unit limit comes from sizerule.py (79 under legacy_v49: unchanged)
+2026-11-26	denovo_v3.py	import sizerule
+2026-11-26	satutils/plot.py	BUG FIX (patch review no. 15): os was used without import (the error was swallowed and fall-back colours used)
+2026-11-26	fork_route.py	BUG FIX (patch review no. 13): the 20 %-mismatch reduction ran for every period up to a third of the unit and sent 25 Gar / 22 Mac monomers of 100 bp or more to the small-repeat lane (e.g. a 350-bp unit read as 76 bp); it is now limited to motifs up to sizerule.PRIM_TOL_MAX_PERIOD (12 bp), the imperfect (AC)n case it was written for
+2026-11-26	fork_route.py	the tolerance is a named constant of sizerule.py
+2026-11-26	fork_route.py	BUG FIX (patch review no. 12): the period of a class is computed once; before, a class with a consensus row but an empty sequence was small in route_classes.tsv and satDNA in route_segments.tsv (no such class in Gar or Mac)
+2026-11-26	fork_route.py	BUG FIX (patch review no. 13): a class without a consensus row is given one period (its first copy) and a row in route_classes.tsv, so its copies cannot land in both lanes
+2026-11-26	fork_split.py	patch review no. 13: no second lane rule: a class missing from the routing table stops the stage
+2026-11-26	fork_split.py	a consensus row whose class has no routing row cannot occur any more (every class of the consensus table is routed); rows are filtered by the lane of the copies
+2026-11-26	xsp_library.py	BUG FIX (patch review no. 8): the length multiple had no upper bound and a tolerance of 10 % of the LONGER unit, so any length ratio >= 5 counted as an n-fold and switched the reciprocal-coverage condition off (a 100-bp piece of an unrelated 1,200-bp unit became a family edge); now n = 2..8 within 15 % of one short unit
+2026-11-26	xsp_library.py	BUG FIX (patch review no. 9): one link to a non-founder member of a two-member family was enough to join, so A-B, B-C chained into one family; a family now joins through the founder, or through more than half of the members and at least two
+2026-11-26	xsp_library.py	BUG FIX (patch review no. 10): the 40-candidate cap ran over families, subfamilies and letters together and could hide the family unit; it is now 40 per level
+2026-11-26	xsp_library.py	BUG FIX (patch review no. 11): the tables are written before state.json; after a crash in between the next update added the genome twice; rows of a genome that is not in the state are now removed before it is added
+2026-11-26	xsp_library.py	no change
+2026-11-26	xsp_library.py	patch review no. 9: the docstring says that the result depends on the order in which genomes are added
+2026-11-26	gates_v50.py	CLAIM CORRECTED (patch review no. 5): the header said nothing was loosened; under fork_mode = split nine baseline checks per genome become INFO
+2026-11-26	gates_v50.py	BUG FIX (patch review no. 6): a run without seeds passed g03 for a genome that has seeds configured; the gate now compares the seed md5 recorded by the launcher with the configured table
+2026-11-26	gates_v50.py	BUG FIX (patch review no. 7): the new 0-copy check read a table that has no n_copies column and could not fail; it reads 53_array_summary.tsv and fails when the column is absent
+2026-11-26	gates_v50.py	patch review no. 7: a missing pilot folder is a failed check, not a silent skip

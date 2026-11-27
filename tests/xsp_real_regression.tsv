@@ -1,0 +1,8 @@
+genome_a	id_a	genome_b	id_b	edge_type	identity	edge_type_collinear	length_a	length_b	grouping_Gar_then_Mac	grouping_Mac_then_Gar	source
+Gar	GarSat03	Mac	MacSat03	broad_lineage	73.04	homologous_family	226	231	not grouped (GarSat03 alone; MacSat03 with GarSat115)	not grouped (GarSat03 alone; MacSat03 founder with GarSat115)	v4.9b definitions exported 2026-11-27; xsp_stress/real
+Gar	GarSat04	Mac	MacSat06	homologous_family	76.13	homologous_family	214	216	not grouped (MacSat06 with GarSat49, 81.5)	not grouped (MacSat06 founder with GarSat20001)	v4.9b definitions exported 2026-11-27; xsp_stress/real
+Gar	GarSat04	Mac	MacSat20001	homologous_family	77.88	homologous_family	214	230	not grouped (MacSat20001 with GarSat49, 90.8)	grouped (GarSat04 ambiguous: 77.9 vs MacSat06 76.1)	v4.9b definitions exported 2026-11-27; xsp_stress/real
+Mac	MacSat03	Gar	GarSat115	homologous_family	76.57	broad_lineage	231	175	grouped (MacSat03 assigned to GarSat115)	grouped (GarSat115 assigned to MacSat03)	v4.9b definitions exported 2026-11-27; xsp_stress/real
+Gar	GarSat03	Gar	GarSat04	none	53.27	none	226	214	never compared by the step (same genome)	never compared by the step (same genome)	pair() only
+Gar	GarSat03	Gar	GarSat115	broad_lineage	73.14	homologous_family	226	175	never compared by the step (same genome)	never compared by the step (same genome)	pair() only
+Gar	GarSat03	Mac	MacSat162	broad_lineage	72.56	homologous_family	226	215	see real_v2	see real_v2	v4.9b definitions exported 2026-11-27; xsp_stress/real

@@ -1,0 +1,80 @@
+== 81 files compared, 8 different
+DIFFERENT defs2 Gar/class_pieces.tsv   (491 vs 491 lines)
+DIFFERENT defs2 Gar/family_gap_cut.tsv   (94 vs 94 lines)
+DIFFERENT defs2 Mac/class_pieces.tsv   (425 vs 425 lines)
+DIFFERENT defs2 Mac/family_gap_cut.tsv   (92 vs 92 lines)
+DIFFERENT defs3-5 Mac/families.tsv   (493 vs 493 lines)
+DIFFERENT new03_Gar/famcirc.tsv   (500 vs 500 lines)
+DIFFERENT out/fClaHyb_Gar_satellites/famcirc.tsv   (1422 vs 1422 lines)
+DIFFERENT out/fClaHyb_Mac_satellites/famcirc.tsv   (1131 vs 1131 lines)
+same      defs0 support.tsv Gar
+same      defs0 support.tsv Mac
+same      defs1 Gar/classes_families.tsv
+same      defs1 Gar/crosswalk_v45.tsv
+same      defs1 Gar/families.tsv
+same      defs1 Gar/family_representatives.fa
+same      defs1 Gar/letters.tsv
+same      defs1 Gar/letters_book.fa
+same      defs1 Gar/support.tsv
+same      defs1 Gar/thresholds.tsv
+same      defs1 Mac/classes_families.tsv
+same      defs1 Mac/crosswalk_v45.tsv
+same      defs1 Mac/families.tsv
+same      defs1 Mac/family_representatives.fa
+same      defs1 Mac/letters.tsv
+same      defs1 Mac/letters_book.fa
+same      defs1 Mac/support.tsv
+same      defs1 Mac/thresholds.tsv
+same      defs3-5 Gar/classes_families.tsv
+same      defs3-5 Gar/diagnostic_positions.tsv
+same      defs3-5 Gar/families.tsv
+same      defs3-5 Gar/families_homogeneity.tsv
+same      defs3-5 Gar/family_representatives.fa
+same      defs3-5 Gar/length_forms.tsv
+same      defs3-5 Gar/letters.tsv
+same      defs3-5 Gar/letters_book.fa
+same      defs3-5 Gar/letters_homogeneity.tsv
+same      defs3-5 Gar/name_crosswalk.tsv
+same      defs3-5 Gar/name_crosswalk_v48.tsv
+same      defs3-5 Gar/sampled_copies.tsv
+same      defs3-5 Gar/shifted_readings.tsv
+same      defs3-5 Gar/subfamilies.tsv
+same      defs3-5 Gar/subfamilies_homogeneity.tsv
+same      defs3-5 Gar/subfamily_pairs.tsv
+same      defs3-5 Gar/support.tsv
+same      defs3-5 Gar/thresholds.tsv
+same      defs3-5 Mac/classes_families.tsv
+same      defs3-5 Mac/diagnostic_positions.tsv
+same      defs3-5 Mac/families_homogeneity.tsv
+same      defs3-5 Mac/family_representatives.fa
+same      defs3-5 Mac/length_forms.tsv
+same      defs3-5 Mac/letters.tsv
+same      defs3-5 Mac/letters_book.fa
+same      defs3-5 Mac/letters_homogeneity.tsv
+same      defs3-5 Mac/name_crosswalk.tsv
+same      defs3-5 Mac/name_crosswalk_v48.tsv
+same      defs3-5 Mac/sampled_copies.tsv
+same      defs3-5 Mac/shifted_readings.tsv
+same      defs3-5 Mac/subfamilies.tsv
+same      defs3-5 Mac/subfamilies_homogeneity.tsv
+same      defs3-5 Mac/subfamily_pairs.tsv
+same      defs3-5 Mac/support.tsv
+same      defs3-5 Mac/thresholds.tsv
+same      hand decisions mapped
+same      new03_Gar/03_monomer_copies.tsv
+same      new03_Gar/class_consensus.fa
+same      new03_Gar/famnew.tsv
+same      new03_Gar/famnew_set.tsv
+same      new03_Mac/03_monomer_copies.tsv
+same      new03_Mac/class_consensus.fa
+same      new03_Mac/famcirc.tsv
+same      new03_Mac/famnew.tsv
+same      new03_Mac/famnew_set.tsv
+same      out/.../04_satellite_family_consensuses.fa (after defs5)
+same      out/fClaHyb_Gar_satellites/03_monomer_copies.tsv
+same      out/fClaHyb_Gar_satellites/class_consensus.fa
+same      out/fClaHyb_Gar_satellites/famnew_set.tsv
+same      out/fClaHyb_Mac_satellites/03_monomer_copies.tsv
+same      out/fClaHyb_Mac_satellites/class_consensus.fa
+same      out/fClaHyb_Mac_satellites/famnew_set.tsv
+same      satlib/satlib.fa

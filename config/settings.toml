@@ -1,0 +1,86 @@
+# config/settings.toml -- SatChain v5.0 (2026-11-25): run root, shared inputs, switches. Read by code/satchain_v5.py and code/sc5.py.
+
+[python]
+cmd = "python -B -P -X utf8"        # -B: no __pycache__ (F: has 1 MB clusters); -P: script folder not forced on the path. No -E: the driver
+                                    # removes PYTHONPATH / PYTHONHOME / PYTHONSTARTUP itself and sets PYTHONHASHSEED=0 (with -E the hash seed could not be fixed)
+memcap_mb = 1000                    # every python stage runs under code/memguard.py with this cap (stage key memcap overrides)
+
+[paths]
+# THE RUN ROOT: where a run writes. Large outputs go to D: (about 4 GB per two-genome run). Nothing is written into this code tree.
+run_root = "D:/satchain_v5.0_run_2026-11"
+release = "v5.0"
+
+# layout of the run tree (folders the stages share)
+defs_graph = "{run}/denovo_graph_v50"
+defs_v3 = "{run}/denovo_v3_v50"
+gapcut = "{run}/gapcut_v50"
+defs_final = "{run}/denovo_final_v50"
+arch = "{run}/architecture_v50"
+hand_decisions_mapped = "{run}/run_inputs/hand_decisions_mapped.tsv"
+
+# shared inputs that no stage of the chain produces (declared here so that the dry-run can check them)
+func_root = "F:/data/fClaHyb_func_annotation_v1.0"                       # annotation root in the standard layout (genomes may override with func_dir)
+overlays_root = "F:/data/satellite_FISH/annotation_overlays"
+hand_decisions = "F:/data/SatChain_classify/docs/decisions/hand_decisions.tsv"   # the author's hand decisions (gene arrays); mapped to final names by defs3b
+step54 = "F:/data/satellite_FISH/docs/design/step54_insertions"          # insertion tables read by 59c and 59e (54b_ins_members.tsv, 54c_ins_families_classified.tsv)
+array_levels = "F:/data/SatChain_classify/benchmarks/array_definition_2026-10-27"   # runs_of_record.py --levels
+rte_hits = "F:/data/satellite_FISH/LTR_MacSat03_2026-10-22/split/rte_genome_hits_both.tsv"
+insert_hits = "F:/data/satellite_FISH/LTR_MacSat03_2026-10-22/insert/{G}.insert_hits.tsv"
+v46_index = "F:/data/satellite_FISH/LTR_MacSat03_2026-10-22/figure/diagnostics/centromeres/index.tsv"
+v46_types = "F:/data/SatChain/benchmarks/array_definition_2026-10-27/array_types_rlvl2_{G}.tsv"
+te_joint_library = "D:/TE_joint_library_2026-11-23"                      # existing joint TE library (four EDTA libraries); linked, never rebuilt here
+levels_table = "{root}/docs/levels/SatChain_levels.tsv"                  # the author's key table of levels (moved into the tree from the v4.8 tree)
+# previous releases, read only: version comparisons and the naming continuity
+names_prev = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15/denovo_final_2026-11-17"   # definitions whose family names are kept where the sequence is the same
+v45_out_root = "F:/data/satellite_FISH/pipeline_v4_5_fixed/out"            # v4.5 tables still read by the IGV stage (telomere blocks)
+prev_tree = "F:/data/satellite_FISH/satchain_v4.9_2026-11-18"
+old_tree = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15"
+
+[switches]
+# ---- the size rule of the fork (code/sizerule.py): "legacy_v49" = the limits the code had; "design" = the author's limits. DECISION D1.
+size_rule = "legacy_v49"
+# ---- the fork is NON-EXCLUSIVE and has no mode: the chain always runs on every unit size (docs/SPEC_fork_evidence_layers_v5.0.md).
+#      Two ways of building a library run in parallel on the same full input: the monomer way (satDNA library) and the E way (E library).
+#      Unit length decides nothing. OPTIONAL filtered copies of the final tables for a reader who wants a subset (code/report_views.py):
+#      "all" = everything (default); add "unit_ge_100bp" and / or "monomer_satellite" (evidence label, any length) when wanted.
+report_views = "all"
+# ---- final composition report (code/satdna_report.py): order in which a base covered by several kinds is counted ONCE in the exclusive
+#      table (the union table counts each kind on its own). Add E_element to the list to count E elements in the exclusive sum.
+report_priority = "gene_array,monomer_satellite,compound_module,motif_tract,unresolved"
+# ---- definitions, settings of the final build (author decision 2026-11-18)
+lengthfirst = 2
+anchor = 0
+subdepth = 1
+workers = 3
+# ---- families whose hand-decision rows the author must review before the catalogue (gate gdefs)
+hand_review_families = "MacSat06 MacSat168"
+# ---- catalogue
+genearray_eligible = 0              # SATCHAIN_GENEARRAY_ELIGIBLE for runs_of_record.py (gene arrays are not centromere candidates)
+library_version = "1.1.0"           # export_library_v1.py refuses an existing release folder: a new run needs a new version
+# ---- E path (compound scan): largest primitive motif scanned, in bp. 6 = what v4.9 scanned (families named Micro); DECISION D2.
+e_motif_max_bp = 6
+e_min_seed_bp = 0
+e_calib_workers = 2                 # worker processes of c4_calibrate.py (units seeded from their own key since 2026-11-27, so the result does not depend on it)
+
+[xsp]
+# cross-species library (code/xsp_library.py): (identity %, reciprocal coverage) per edge type; k-mer prefilter
+k = 8
+min_shared = 0.15
+near = [95, 0.90]
+variant = [85, 0.80]
+family = [75, 0.70]
+lineage = [60, 0.50]
+motif_max = 12
+min_link_share = 0.5
+ambig_margin = 2.0
+max_candidates = 40
+# ADDED 2026-11-27 (author's decision after the xsp stress test): the COLLINEAR reading, an added edge reading next to edge_type.
+# PROVISIONAL: these thresholds were chosen on the planted cases of 2026-11-27 (D:/satchain_v5.0_tests_2026-11-25/xsp_stress); the library
+# writes their out-of-sample check in xsp_method_validation.tsv. They do not change edge_type or the global ids of the standard reading.
+id_edge_reading = "standard"               # which reading assigns global_id: "standard" (edge_type, default) or "collinear" (edge_type_collinear)
+collinear_k = 9                            # anchor k-mer for the collinear chain and Kendall tau
+collinear_family_identity = 72.0           # homologous_family tier of the collinear reading, on identity_gap_compressed (indel events counted once)
+collinear_min_cover = 0.2                  # share of each unit covered by the collinear anchor chain
+collinear_min_tau = 0.9                    # Kendall tau of unique anchors (ignored when fewer than 4 unique anchors)
+collinear_max_gap_events_per_225bp = 12    # gap events allowed per 225 bp of the shorter unit (12 for units up to 225 bp)
+collinear_rotation_window = 2              # rotations tried around the start and the end of the circular alignment for identity_full_count

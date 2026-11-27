@@ -1,0 +1,6 @@
+name	genome	motif	chrom	start0	end	role
+GT15	Mac	AC	C_mac_LG22	368996	373543	priority (tuning: ground truth)
+GT72	Mac	AC	C_mac_LG22	423921	426674	priority (tuning: ground truth)
+Gar_AG258	Gar	AG	C_gar_LG12	3231327	3236714	priority
+Mac_LG24_AC11090_11091	Mac	AC	C_mac_LG24	304250	329167	priority
+Mac_SAT01513	Mac	AC	C_mac_LG22	363000	530000	tuning span
