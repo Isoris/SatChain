@@ -36,10 +36,102 @@ SEED = 20261126
 def eid(G, motif, ref): return f'{G}_E_{motif}_{hashlib.sha1(ref.encode()).hexdigest()[:8]}'
 
 
+# ---------------------------------------------------------------------------------------------------- EW5: junction candidates (2026-11-29)
+# Decision EW5 (2026-11-28): recurring junction sequences are KEPT, IDENTIFIED and GROUPED as candidates, and are NOT entries of the E library.
+# Two tables beside the library, never read by it: E_junction_candidates.tsv (one row per occurrence, accepted or rejected by the module
+# guard, with the stable junction_candidate_id of the scan and the crosswalk to its group and to the ordinal junction_group of the run) and
+# E_junction_groups.tsv (homology groups over the whole genome, per genome and motif). Grouping = the rule of the scan's own recurrence test
+# without its 5-kb window: the shorter sequence inside the longer one at >= J_ID % identity, either orientation, length ratio >= J_LR;
+# greedy by abundance (a sequence joins the first group representative it matches), k-mer prefilter. Group id = sha1 of the representative.
+J_ID = 90.0; J_LR = 0.8; J_K = 8; J_LOCUS_BP = 5000      # the values of e_compound_scan.py (JID, JLR; WIN = one locus); J_K = k-mer of the prefilter
+_RCJ = str.maketrans('ACGTN', 'TGCAN')
+JC_COLS = ['junction_candidate_id', 'record_type', 'junction_homology_group', 'junction_group_of_scan', 'genome', 'motif', 'chrom', 'start0', 'end', 'length_bp', 'block', 'guard_result', 'bridge_status',
+           'copies_in_group_of_scan', 'inverted_match', 'tract_bp_left_module', 'tract_to_break_ratio_left', 'tract_bp_right_module', 'tract_to_break_ratio_right', 'left_tract_strand', 'right_tract_strand',
+           'orientation_to_group_representative', 'evidence_status', 'status_reason', 'sequence']
+JG_COLS = ['junction_homology_group', 'record_type', 'genome', 'motif', 'representative_sequence', 'representative_bp', 'distinct_sequences', 'occurrences', 'occurrences_accepted_by_guard', 'occurrences_rejected_by_guard',
+           'loci', 'chromosomes', 'blocks', 'members_inverted_to_representative', 'best_E_element', 'best_E_element_library_id', 'best_E_element_identity_pct', 'monomer_or_TE_comparison', 'evidence_status', 'status_reason',
+           'in_E_library']
+
+
+def jc_id(G, motif, seq): return f'{G}_J_{motif}_{hashlib.sha1(min(seq, seq.translate(_RCJ)[::-1]).encode()).hexdigest()[:10]}'      # = e_compound_scan.junction_candidate_id
+
+
+def junction_groups(seqs):
+    """seqs = {sequence: occurrences}. Greedy grouping (most abundant first; ties: longer, then alphabetical): returns {sequence: (representative, orientation '+' | '-')}"""
+    import edlib
+    order = sorted(seqs, key=lambda q: (-seqs[q], -len(q), q)); reps = []; kidx = collections.defaultdict(set); out = {}
+    for q in order:
+        rq = q.translate(_RCJ)[::-1]; cand = collections.Counter()
+        for x in (q, rq):
+            for a in range(0, max(1, len(x) - J_K + 1)): cand.update(kidx.get(x[a:a + J_K], ()))
+        hit = None
+        for ri, _ in cand.most_common(50):
+            r = reps[ri]; sh, lo = (q, r) if len(q) <= len(r) else (r, q)
+            if len(sh) < J_LR * len(lo): continue
+            kmax = int(len(sh) * (100 - J_ID) / 100)
+            for o, y in (('+', sh), ('-', sh.translate(_RCJ)[::-1])):
+                if edlib.align(y, lo, mode='HW', k=kmax)['editDistance'] >= 0: hit = (r, o); break
+            if hit: break
+        if hit: out[q] = hit
+        else:
+            reps.append(q); out[q] = (q, '+')
+            for a in range(0, max(1, len(q) - J_K + 1)): kidx[q[a:a + J_K]].add(len(reps) - 1)
+    return out
+
+
+def junction_tables(C, GEN, ids_of):
+    """EW5: (candidate rows, group rows, NEG- text). ids_of = {(genome, scan element name): library id} for the comparison with the E elements"""
+    import edlib, random
+    CAND, GRP = [], []; neg = []
+    for G in GEN:
+        occ = []
+        for tab, res in (('module_boundaries', 'accepted_by_left_guard'), ('long_breaks_rejected', 'rejected_by_left_guard')):
+            for r in LC.rd(os.path.join(C, f'{G}_{tab}.tsv')):
+                q = (r.get('sequence') or '').upper()
+                if not q: continue
+                occ.append(dict(r, _seq=q, _res=r.get('guard_result') or res, junction_candidate_id=r.get('junction_candidate_id') or jc_id(G, r['motif'], q)))
+        els = collections.defaultdict(list)
+        for r in LC.rd(os.path.join(C, f'{G}_elements.tsv')): els[r['motif']].append((r['element'], r['reference_sequence']))
+        bym = collections.defaultdict(list)
+        for o in occ: bym[o['motif']].append(o)
+        for motif, v in sorted(bym.items()):
+            cnt = collections.Counter(o['_seq'] for o in v); grp = junction_groups(cnt)
+            R = random.Random(int(hashlib.sha1(f'NEG-junction|{G}|{motif}'.encode()).hexdigest()[:12], 16)); sh = collections.Counter(''.join(R.sample(o['_seq'], len(o['_seq']))) for o in v); gs = junction_groups(sh)
+            neg.append((G, motif, len(v), sum(1 for n in collections.Counter(grp[o['_seq']][0] for o in v).values() if n >= 2), sum(1 for n in collections.Counter(gs[q][0] for q in sh.elements()).values() if n >= 2)))
+            members = collections.defaultdict(list)
+            for o in v: members[grp[o['_seq']][0]].append(o)
+            for rp, mem in sorted(members.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+                gid = f'{G}_JG_{motif}_{hashlib.sha1(min(rp, rp.translate(_RCJ)[::-1]).encode()).hexdigest()[:10]}'
+                loci = set(); last = {}
+                for o in sorted(mem, key=lambda o: (o['chrom'], int(o['start0']))):
+                    if o['chrom'] not in last or int(o['start0']) - last[o['chrom']][1] > J_LOCUS_BP: last[o['chrom']] = [len(loci), int(o['end'])]; loci.add((o['chrom'], int(o['start0'])))
+                    else: last[o['chrom']][1] = int(o['end'])
+                best = ('', 0.0)
+                for e, ref in els.get(motif, ()):
+                    if not ref or len(ref) > len(rp): continue
+                    d = min(edlib.align(y, rp, mode='HW')['editDistance'] for y in (ref, ref.translate(_RCJ)[::-1])); idn = 100 * (1 - d / len(ref))
+                    if idn > best[1]: best = (e, idn)
+                nacc = sum(1 for o in mem if o['_res'].startswith('accepted')); why = ('candidate junction sequence, recorded and grouped; NOT an E-library entry: promotion needs the E-element recurrence criteria and its NEG- controls (decision EW5); '
+                       + ('recurs at one locus only: copies in one locus do not show independent recurrence' if len(loci) < 2 else f'{len(loci)} loci')
+                       + ('' if nacc else '; every occurrence is rejected by the module guard (the structure of a monomer body that holds one tract per copy)'))
+                GRP.append(dict(junction_homology_group=gid, record_type='JUNCTION_HOMOLOGY_GROUP', genome=G, motif=motif, representative_sequence=rp, representative_bp=len(rp), distinct_sequences=len({o['_seq'] for o in mem}), occurrences=len(mem),
+                                occurrences_accepted_by_guard=nacc, occurrences_rejected_by_guard=len(mem) - nacc, loci=len(loci), chromosomes=len({o['chrom'] for o in mem}), blocks=len({o.get('block') for o in mem if o.get('block') not in (None, '')}),
+                                members_inverted_to_representative=sum(1 for o in mem if grp[o['_seq']][1] == '-'), best_E_element=best[0] if best[1] >= 80 else '', best_E_element_library_id=ids_of.get((G, best[0]), '') if best[1] >= 80 else '',
+                                best_E_element_identity_pct=round(best[1], 1) if best[0] else '', monomer_or_TE_comparison='NOT_TESTED (no monomer consensus or TE table is an input of this stage)', evidence_status='UNRESOLVED', status_reason=why, in_E_library='no'))
+                for o in mem:
+                    CAND.append(dict(junction_candidate_id=o['junction_candidate_id'], record_type='JUNCTION_CANDIDATE', junction_homology_group=gid, junction_group_of_scan=o.get('junction_group', ''), genome=G, motif=motif, chrom=o['chrom'],
+                                     start0=int(o['start0']), end=int(o['end']), length_bp=len(o['_seq']), block=o.get('block', ''), guard_result=o['_res'], bridge_status=o.get('bridge_status', ''), copies_in_group_of_scan=o.get('copies_in_group', ''),
+                                     inverted_match=o.get('inverted_match', ''), tract_bp_left_module=o.get('tract_bp_left_module') or o.get('tract_bp_of_closed_module', ''), tract_to_break_ratio_left=o.get('tract_to_break_ratio_left') or o.get('tract_to_break_ratio', ''),
+                                     tract_bp_right_module=o.get('tract_bp_right_module', ''), tract_to_break_ratio_right=o.get('tract_to_break_ratio_right', ''), left_tract_strand=o.get('left_tract_strand', ''), right_tract_strand=o.get('right_tract_strand', ''),
+                                     orientation_to_group_representative=grp[o['_seq']][1], evidence_status='UNRESOLVED', status_reason='junction candidate (observed recurrence kept whatever the guard says); see its group', sequence=o['_seq']))
+    CAND.sort(key=lambda r: (r['genome'], r['chrom'], r['start0'], r['end'], r['motif']))
+    return CAND, GRP, neg
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--genomes', nargs='*'); ap.add_argument('--compounds', default=''); ap.add_argument('--fork-root', default=''); ap.add_argument('--out', default='')
-    ap.add_argument('--version', default=''); CK.add_args(ap)
+    ap.add_argument('--version', default=''); ap.add_argument('--sets-root', default='', help='folder with <G>/existing and <G>/new step-03 tables (default <run>/s03_pristine): the copies tables for E_copy_parent_copies.tsv'); CK.add_args(ap)
     a = ap.parse_args(); R = sc5.run_root(); C = a.compounds or f'{R}/epath/compounds'; FR = a.fork_root or f'{R}/fork'; OUT = a.out or f'{R}/epath/library'
     GEN = a.genomes or sc5.genomes(); ver = a.version or str(sc5.switch('library_version', '') or 'unversioned'); os.makedirs(OUT, exist_ok=True)
     os.environ.setdefault('SATCHAIN_GENOMES', ','.join(GEN))
@@ -49,6 +141,11 @@ def main():
     catp = os.path.join(C, 'catalogue', 'catalogue_all.tsv'); cat = LC.rd(catp); have_cat = os.path.exists(catp)
     SRC.add('all', 'calibrated compound catalogue', catp, rows_in_file=len(cat), note='' if have_cat else 'stage e_catalogue not run: status_calibrated = not_calibrated for every element and module')
     ccls = {(r['genome'], r['motif'], r['block']): r['class'] for r in cat}
+    # round F1c (2026-11-29): the PROMOTED view of the catalogue class, carried beside it (status_calibrated* stay the class of the rule in force, unchanged).
+    # promoted_class of the catalogue = CONFIRMED only with four axes SUPPORTED by VALIDATED controls (c4_catalogue.py; gate gpromote recomputes it and checks
+    # the two columns written here). A catalogue without the column, or a block outside it, is NOT_PROMOTED.
+    cprm = {(r['genome'], r['motif'], r['block']): (r.get('promoted_class') or 'NOT_PROMOTED') for r in cat}
+    prom_of = lambda keys: 'not_calibrated' if not have_cat else 'CONFIRMED' if any(cprm.get(k) == 'CONFIRMED' for k in keys) else 'NOT_PROMOTED'
     _h = os.path.dirname(os.path.abspath(__file__))
     CPL = CK.Checkpoint(OUT, 'e_library_modules', dict(step='e_library module tests', seed=SEED, genomes=GEN, all_genomes=sc5.all_genomes(), catalogue=CK.md5_of(catp) if have_cat else 'absent',
                                                        inputs={f'{G}_{n}': (CK.md5_of(os.path.join(C, f'{G}_{n}.tsv')) if os.path.exists(os.path.join(C, f'{G}_{n}.tsv')) else 'absent') for G in GEN for n in ('elements', 'element_copies', 'compounds')},
@@ -105,7 +202,7 @@ def main():
                 k = [ccls.get((G, r['motif'], b)) for b in cb]; k = [x for x in k if x]
                 sc_ = max(k, key=lambda x: RANK.get(x, 0)) if k else 'compound_block_not_in_catalogue'
             LIB.append(dict(library_id=lid, entry_type='E_element', genome=G, motif=r['motif'], period_bp=len(r['motif']), sequence=ref, length_bp=len(ref), scan_name=e, copies=r['copies'],
-                            blocks=len(perb), blocks_with_2plus_copies=r['blocks_with_2plus_copies'], chromosomes=r['chromosomes'], status_scan=r['status'], status_calibrated=sc_,
+                            blocks=len(perb), blocks_with_2plus_copies=r['blocks_with_2plus_copies'], chromosomes=r['chromosomes'], status_scan=r['status'], status_calibrated=sc_, status_calibrated_promoted=prom_of([(G, r['motif'], b) for b in cb]),
                             calibrated_blocks=';'.join(f'{k}:{v}' for k, v in sorted(collections.Counter(ccls.get((G, r['motif'], b), 'not in catalogue') for b in cb).items())) if have_cat else '',
                             median_divergence_pct=r['median_divergence_pct_element_columns'], share_identical=r['share_identical'], chance_rule=r['chance_threshold_copies'],
                             source_table=f'{G}_elements.tsv'))
@@ -135,7 +232,7 @@ def main():
             v.sort(key=lambda r: int(r['start0'])); x = np.array([int(r['start0']) for r in v]); bk = blk.get((motif, b), {}); ch = v[0]['chrom']
             row = dict(genome=G, set='', array_id='', monomer_class='', chrom=ch, start0=int(x[0]), end=max(int(r['end']) for r in v), module_id=f'{ids[e]}|b{b}', motif=motif, period_bp=len(motif),
                        block=b, block_start0=bk.get('start0', ''), block_end=bk.get('end', ''), block_class=bk.get('class', ''), E_library_id=ids[e], E_scan_name=e, E_reference_bp=len(refseq[e]),
-                       copies=len(v), status_calibrated_block=ccls.get((G, motif, b), 'not_in_catalogue') if have_cat else 'not_calibrated')
+                       copies=len(v), status_calibrated_block=ccls.get((G, motif, b), 'not_in_catalogue') if have_cat else 'not_calibrated', status_calibrated_block_promoted=prom_of([(G, motif, b)]))
             if len(v) < EM.MIN_OCCURRENCES: row.update(test_result='untestable', reason=f'{len(v)} cop{"y" if len(v) == 1 else "ies"} of the element in the block (the test needs >= {EM.MIN_OCCURRENCES})')
             else:
                 dd = np.diff(x); M0 = float(np.median(dd)); lo = int(x[0] - max(M0, 1)); hi = int(x[-1] + max(M0, 1)) + 1
@@ -168,7 +265,8 @@ def main():
                             E_library_id=lid, E_reference=ref, module_period_bp=med, module_period_basis='blocks with module support' if S else 'tested blocks, none supported' if T else '',
                             module_period_min_max=f'{per[0]}-{per[-1]}' if per else '', tract_units_median=round((med - len(ref)) / len(motif), 1) if med != '' else '', blocks=len(v), blocks_tested=len(T),
                             blocks_module_support=len(S), q_BH_best=min((r['q_BH_genome'] for r in T), default=''), test_result=res, instance=where,
-                            status_calibrated=('not_calibrated' if not have_cat else max((r['status_calibrated_block'] for r in v), key=lambda k: RANK.get(k, 0))), source_table='E_modules_tested.tsv'))
+                            status_calibrated=('not_calibrated' if not have_cat else max((r['status_calibrated_block'] for r in v), key=lambda k: RANK.get(k, 0))),
+                            status_calibrated_promoted=prom_of([(G, motif, r['block']) for r in v]), source_table='E_modules_tested.tsv'))
             if seq: FA.append((lid.replace('_E_', '_CM_', 1), f'compound_module motif={motif} E={lid} module_period_bp={med} instance={where} test={res.replace(" ", "_")}', seq))
     # the two libraries are parallel in form: the first columns (layers_common.LIB_KEY) are the same in satDNA_library.tsv (satlib_labels.py)
     for r in LIB:
@@ -181,7 +279,8 @@ def main():
     LIBC = LC.LIB_KEY + ['motif', 'period_bp', 'scan_name', 'blocks', 'blocks_with_2plus_copies', 'chromosomes', 'status_scan', 'status_calibrated',
             'calibrated_blocks', 'median_divergence_pct', 'share_identical', 'chance_rule', 'E_library_id', 'E_reference', 'module_period_bp', 'module_period_basis', 'module_period_min_max', 'tract_units_median',
             'blocks_tested', 'blocks_module_support', 'q_BH_best', 'test_result', 'instance', 'scan_state', 'n_tracts', 'tract_bp', 'n_seeds', 'seed_span_bp', 'seed_sources', 'n_seeds_not_scanned',
-            'not_scanned_reasons', 'scan_regions', 'block_bp', 'compound_blocks']
+            'not_scanned_reasons', 'scan_regions', 'block_bp', 'compound_blocks',
+            'status_calibrated_promoted']      # round F1c: added at the end (E_element, compound_module rows)
     order = {'primitive_motif': 0, 'E_element': 1, 'compound_module': 2}
     # a call for some genomes keeps the entries of the other genomes already in the joint tables (review finding 20)
     oldL = LC.other_genome_rows(os.path.join(OUT, 'E_library.tsv'), GEN); oldM = LC.other_genome_rows(os.path.join(OUT, 'E_modules_tested.tsv'), GEN); keepid = {r['library_id'] for r in oldL}; oldF = []
@@ -196,18 +295,49 @@ def main():
     LIB.sort(key=lambda r: (ALLG.index(r['genome']), order[r['entry_type']], len(r['motif']), r['motif'], r['library_id']))
     head = [f'SatChain E library v{ver} (e_library.py): primitive motifs, E elements, compound modules. Descriptive entries: no mechanism, no HOR, a module period is not a monomer.',
             'status_calibrated: CONFIRMED / CANDIDATE / UNRESOLVED of the calibrated compound catalogue (raw P cuts, not adjusted q); not_calibrated = that stage has not run.',
+            'status_calibrated_promoted: the promoted view of the same blocks (promoted_class of the catalogue: CONFIRMED only with four axes SUPPORTED by VALIDATED controls, else NOT_PROMOTED); a report states this column, status_calibrated is the observed class.',
             'compound_module test: epm_modules.test_unit per block x element (>= 3 copies), BH q per genome, module_support = q <= 0.05 and >= 95 % shift-robust.',
             'copies = seeds (primitive_motif), copies (E_element), blocks holding the element (compound_module). evidence_label: motif_tract by definition for a primitive motif; compound_module only with module',
             'support in >= 1 block, else unresolved (the test result is in status); not_applicable for an E element. No entry is selected or dropped by unit length: size bins are columns.']
     LC.wr(os.path.join(OUT, 'E_library.tsv'), LIBC, LIB, head)
     MC = LC.KEY + ['module_id', 'motif', 'period_bp', 'block', 'block_start0', 'block_end', 'block_class', 'E_library_id', 'E_scan_name', 'E_reference_bp', 'copies', 'module_period_bp', 'tract_bp_median', 'spacing_cv',
-                   'S_obs', 'S_NEG_uniform_mean', 'S_NEG_phase_mean', 'P_NEG_uniform', 'P_NEG_phase', 'P_module', 'q_BH_genome', 'shift_robust_share', 'test_result', 'reason', 'status_calibrated_block']
+                   'S_obs', 'S_NEG_uniform_mean', 'S_NEG_phase_mean', 'P_NEG_uniform', 'P_NEG_phase', 'P_module', 'q_BH_genome', 'shift_robust_share', 'test_result', 'reason', 'status_calibrated_block', 'status_calibrated_block_promoted']
     MOD.sort(key=lambda r: (ALLG.index(r['genome']) if r['genome'] in ALLG else 99, r['chrom'], r['start0'], r['end'], r['module_id']))
     LC.wr(os.path.join(OUT, 'E_modules_tested.tsv'), MC, MOD, [f'E_modules_tested.tsv (e_library.py, library v{ver}): one row per block x E element with >= 2 copies; start0 / end = first copy start to last copy end; fixed seed {SEED}'])
     with open(os.path.join(OUT, 'E_library.fa'), 'w', encoding='utf-8', newline='\n') as fh:
         for n, d, s in FA: fh.write(f'>{n} {d}\n' + '\n'.join(s[i:i + 60] for i in range(0, len(s), 60)) + '\n')
+    # ---- EW5 (2026-11-29): junction candidates and their homology groups, beside the library (never entries of it). A call for some genomes keeps the rows of the others.
+    JC, JG, jneg = junction_tables(C, GEN, {(r['genome'], r.get('scan_name', '')): r['library_id'] for r in LIB if r['entry_type'] == 'E_element'})
+    JC += LC.other_genome_rows(os.path.join(OUT, 'E_junction_candidates.tsv'), GEN); JG += LC.other_genome_rows(os.path.join(OUT, 'E_junction_groups.tsv'), GEN)
+    jhead = [f'junction candidates of the compound scan (decision EW5): kept, identified (junction_candidate_id = sha1 of the sequence, strand-free) and grouped; NOT E-library entries (library v{ver}).',
+             f'grouping: shorter inside longer at >= {J_ID:g} % identity, either orientation, length ratio >= {J_LR}; greedy by abundance; group id = sha1 of the representative. loci = occurrences more than {J_LOCUS_BP} bp apart.',
+             'NEG- (the same junction sequences with their bases shuffled, same grouping): groups with >= 2 occurrences, observed / shuffled, per genome and motif: ' + ('; '.join(f'{g} {m}: {a} / {b} ({n} occurrences)' for g, m, n, a, b in jneg) or 'no junction in this call')]
+    LC.wr(os.path.join(OUT, 'E_junction_candidates.tsv'), JC_COLS, JC, jhead); LC.wr(os.path.join(OUT, 'E_junction_groups.tsv'), JG_COLS, JG, jhead)
+    # ---- 2026-11-29, requests of two other lanes that only this stage can meet (both tables are views; nothing above reads them)
+    # (1) lane F2 + F9, joint repeat crosswalk: the E entities as typed units. entity_class = E for every row (E elements, their modules, the primitive motifs they sit in);
+    #     an E unit is never given a TE or satellite-family id here. parent: compound_module -> its E element; E_element -> the primitive motif entry of its tract.
+    UN = [dict(entity_class='E', genome=r['genome'], original_id=r['library_id'], rank=r['entry_type'], parent=(r.get('E_library_id') or '') if r['entry_type'] == 'compound_module' else f"{r['genome']}_M_{r['motif']}" if r['entry_type'] == 'E_element' else '',
+               sequence=r.get('sequence', ''), length_bp=r.get('length_bp', ''), motif=r.get('motif', ''), scan_name=r.get('scan_name', ''), status=r.get('status', ''), library_version=ver) for r in LIB]
+    LC.wr(os.path.join(OUT, 'E_units.tsv'), ['entity_class', 'genome', 'original_id', 'rank', 'parent', 'sequence', 'length_bp', 'motif', 'scan_name', 'status', 'library_version'], UN,
+          [f'E_units.tsv (e_library.py, library v{ver}): the E library as typed units for the joint repeat crosswalk. original_id = library_id of E_library.tsv (sha1-based for E elements and modules). entity_class is E on every row.'])
+    # (2) lane F5, copy-level parents (CR5): the step-03 monomer copies each E element copy overlaps (copy id of step 03). The copies tables are optional here: absent = a header-only table, said in the sources.
+    PCP = os.path.join(OUT, 'E_copy_parent_copies.tsv'); parts = []; keep = [l for l in open(PCP, encoding='utf-8') if not l.startswith('#') and l.split('\t', 1)[0] not in GEN and not l.startswith('genome\t')] if os.path.exists(PCP) else []
+    for G in GEN:
+        pc = os.path.join(C, f'{G}_element_copies.tsv')
+        if not os.path.exists(pc): continue
+        feats = [(r['chrom'], int(r['start0']), int(r['end']), f"{r['element']}|{r['chrom']}:{r['start0']}-{r['end']}") for r in LC.rd(pc)]; part = os.path.join(OUT, '_checkpoint', f'parent_copies_{G}.part')
+        pl = LC.parent_copy_links(G, 'E_element_copy', feats, [(n_, os.path.join(a.sets_root or f'{R}/s03_pristine', G, n_)) for n_ in ('existing', 'new')], part)
+        parts.append(part); SRC.add(G, 'copy-level parents of the E copies (03_monomer_copies of every set)', PCP, rows_in_file=pl['links'], want_md5=False,
+                                    note=f"{pl['features_with_parent']} of {pl['features']} E copies have a parent copy; sets read: {', '.join(pl['sets_read']) or 'none'}" + (f"; sets WITHOUT a copies table: {', '.join(pl['sets_absent'])}" if pl['sets_absent'] else ''))
+    with open(PCP, 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write('# E_copy_parent_copies.tsv: one row per E element copy x step-03 monomer copy that overlap (>= 1 bp). feature_id = <element scan name>|<chrom>:<start0>-<end> of <G>_element_copies.tsv; monomer_id = the copy id of step 03. An E copy outside every monomer copy has no row.\n')
+        fh.write('\t'.join(LC.PARENT_COLS) + '\n'); fh.writelines(keep); npc = len(keep)
+        for part in parts:
+            for l in open(part, encoding='utf-8'):
+                if not l.startswith('#') and not l.startswith('genome\t'): fh.write(l); npc += 1
+            os.remove(part)
     SRC.write(os.path.join(OUT, 'E_library_sources.tsv'))
-    man = [dict(file='E_library.tsv', rows=len(LIB), source_stage='e_library'), dict(file='E_library.fa', rows=len(FA), source_stage='e_library'),
+    man = [dict(file='E_units.tsv', rows=len(UN), source_stage='e_library'), dict(file='E_copy_parent_copies.tsv', rows=npc, source_stage='e_library'), dict(file='E_junction_candidates.tsv', rows=len(JC), source_stage='e_library'), dict(file='E_junction_groups.tsv', rows=len(JG), source_stage='e_library'), dict(file='E_library.tsv', rows=len(LIB), source_stage='e_library'), dict(file='E_library.fa', rows=len(FA), source_stage='e_library'),
            dict(file='E_modules_tested.tsv', rows=len(MOD), source_stage='e_library'), dict(file='E_library_sources.tsv', rows=len(SRC.rows), source_stage='e_library')]
     for m in man: m.update(md5=LC.md5(os.path.join(OUT, m['file'])), library='E', version=ver)
     LC.wr(os.path.join(OUT, 'MANIFEST.tsv'), LC.MANIFEST_COLS, man); CPL.finish()

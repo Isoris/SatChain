@@ -20,14 +20,17 @@ CALL RULE (fixed before looking at any run-1 vs run-2 value):
   UNRESOLVED otherwise (d between the two, POS-/NEG- overlap around d, or < 2 POS- / < 3 NEG- values)
   combined = a call when >= 3 signatures give it and none gives the other call; MIXED when both calls occur; else UNRESOLVED
 Runs < MIN_RUN_BP: NOT_TESTED (halves/thirds too short). No mechanism is inferred.
-usage: python -E runpair_concordance.py <lane dir> [--locus Mac_SAT00307] [--all]
+usage: python -E runpair_concordance.py <out dir> --all [--arch <architecture folder>] [--defs <definitions folder>] [--genomes ...]   (or --locus <id>)
 """
 import argparse, bisect, collections, csv, gzip, json, math, os, random, sys, time
 import numpy as np
 from scipy.stats import ks_2samp
 
-ROOT = 'F:/data/satellite_FISH/satchain_v4.9_2026-11-18'
-FUNC = 'F:/data/fClaHyb_func_annotation_v1.0'
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sc5, satpaths
+# CHANGED 2026-11-29 (decision AR8): no fixed tree. The architecture folder, the definitions and the copies are those of the RUN
+# (--arch, --defs; copies from sc5.out_dir / sc5.new_dir; FASTA from the genome config). The v4.9 lane paths are gone.
+PATHS = dict(arch='', defs='')
 TH = dict(COPY_MIN_ID=80.0, MIN_RUN_BP=1500, K6=6, KB=24, KB_CAP=64, KB_GAP=48, MAX_HITS=4_000_000, SEQ_CAP=300_000, S4_CAP_ALL=20_000,
           S4_CAP_LOCUS=150_000, NEG_K=8, POOL_PER_FAM=30, SPIKE_Z=3.0, WIN=300, STEP=100, MAXLAG_MULT=20, MAXLAG_CAP=4000, SEED=1)
 TRACKS = ['GC', 'CpG_oe', 'GC_skew', 'entropy3', 'simple_share', 'period_strength', 'kmerPC1', 'kmerPC2']
@@ -148,7 +151,7 @@ def longest_block(A, B, want_hits=False):
 
 # ---------------------------------------------------------------- inputs
 def load_runs():
-    R = [r for r in rd(os.path.join(ROOT, 'architecture_v49', 'level1_runs.tsv'))]
+    R = [r for r in rd(os.path.join(PATHS['arch'], 'level1_runs.tsv'))]
     for r in R:
         r['start0'] = int(r['start0']); r['end'] = int(r['end']); r['bp'] = int(r['bp'])
     return R
@@ -157,7 +160,7 @@ def load_runs():
 def stream_copies(G, runs):
     """copies whose midpoint lies inside a selected run of the same array; per run: list of (start, end, fkey, letter, identity, length)"""
     ori = {}
-    for r in rd(os.path.join(ROOT, 'denovo_final_v49', G, 'classes_families.tsv')):
+    for r in rd(os.path.join(PATHS['defs'], G, 'classes_families.tsv')):
         f = r['family']; let = r.get('letter', '')
         bad = ('', 'NA', 'none', 'unsupported', 'unassigned')
         ori[(r['array_id'], r['monomer_class'])] = (f if (f not in bad and not f.startswith('new:')) else None, let if let not in bad else None)
@@ -166,7 +169,7 @@ def stream_copies(G, runs):
     idx = {}
     for c, v in byc.items(): v.sort(key=lambda r: r['start0']); idx[c] = ([r['start0'] for r in v], v)
     acc = collections.defaultdict(list)
-    for p in (os.path.join(ROOT, 'out', f'fClaHyb_{G}_satellites', '03_monomer_copies.tsv'), os.path.join(ROOT, f'new03_{G}', '03_monomer_copies.tsv')):
+    for p in (os.path.join(sc5.out_dir(G), '03_monomer_copies.tsv'), os.path.join(sc5.new_dir(G), '03_monomer_copies.tsv')):
         with open(p, newline='') as fh:
             h = fh.readline().rstrip('\n').split('\t'); ix = {k: i for i, k in enumerate(h)}
             cols = [ix[k] for k in ('array_id', 'chrom', 'genomic_start_0based', 'genomic_end', 'monomer_class', 'best_alignment_identity', 'observed_length_bp')]
@@ -193,7 +196,7 @@ def stream_copies(G, runs):
 def load_windows(loci_keys):
     """profile windows of the needed loci: (G, locus) -> dict(start array, track matrix)"""
     W = collections.defaultdict(list)
-    with gzip.open(os.path.join(ROOT, 'architecture_v49', 'profile_windows.tsv.gz'), 'rt') as fh:
+    with gzip.open(os.path.join(PATHS['arch'], 'profile_windows.tsv.gz'), 'rt') as fh:
         h = fh.readline().rstrip('\n').split('\t'); ix = {k: i for i, k in enumerate(h)}; tj = [ix[t] for t in TRACKS]
         for l in fh:
             f = l.rstrip('\n').split('\t'); k = (f[0], f[1])
@@ -275,6 +278,16 @@ def pos_values(h, t):
     return out
 
 
+def pair_inventory(x, y, between):
+    """decision AR8: eligibility of one adjacent run pair under the legacy length rule, with its reason, and the assembly gaps between
+    the two runs (a physical assembly gap is never a sequence-continuous link: the pair keeps its call, the gap is stated beside it)"""
+    short = [f"run{i} {r['bp']} bp" for i, r in ((1, x), (2, y)) if r['bp'] < TH['MIN_RUN_BP']]; gaps = [it for it in between if it.get('kind') == 'GAP']
+    return dict(eligible_legacy_rule='no' if short else 'yes',
+                eligibility_reason=(f"{' and '.join(short)} < {TH['MIN_RUN_BP']} bp (halves/thirds too short for the legacy rule; adjacency kept)" if short else f"both runs >= {TH['MIN_RUN_BP']} bp"),
+                assembly_gaps_between=len(gaps), assembly_gap_bp_between=sum(int(g['end']) - int(g['start0']) for g in gaps),
+                link_note='assembly gap between the runs: continuity not shown by sequence' if gaps else '')
+
+
 def call(d, POS, NEG):
     if d != d: return 'UNRESOLVED', '', '', 'no value'
     POS = [x for x in POS if x == x]; NEG = [x for x in NEG if x == x]
@@ -320,14 +333,17 @@ def events(P, track, sign, locus_start, minus, locus_end):
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('lane'); ap.add_argument('--locus', default='Mac_SAT00307'); ap.add_argument('--all', action='store_true')
-    ap.add_argument('--genomes', nargs='+', default=['Mac', 'Gar']); a = ap.parse_args()
+    ap.add_argument('--genomes', nargs='+', default=None); ap.add_argument('--arch', default=''); ap.add_argument('--defs', default=''); a = ap.parse_args()
+    PATHS['arch'] = a.arch or sc5.path('arch'); PATHS['defs'] = a.defs or sc5.path('defs_final'); a.genomes = a.genomes or list(sc5.genomes())
+    for k, v in PATHS.items():
+        if not os.path.isdir(v): sys.exit(f'{k} folder {v} not found (give --{k}, or run from the driver so the settings resolve it)')
     RES = os.path.join(a.lane, 'RESULTS'); os.makedirs(RES, exist_ok=True); rng = random.Random(TH['SEED'])
     R = load_runs(); RUNS = [r for r in R if r['kind'] == 'RUN']
     for i, r in enumerate(RUNS): r['_key'] = i
-    LOCI = {(m['genome'], m['locus_id']): m for m in rd(os.path.join(ROOT, 'architecture_v49', 'loci.tsv'))}
+    LOCI = {(m['genome'], m['locus_id']): m for m in rd(os.path.join(PATHS['arch'], 'loci.tsv'))}
     FAMLEN = {}
-    for G in ('Gar', 'Mac'):
-        for f in rd(os.path.join(ROOT, 'denovo_final_v49', G, 'families.tsv')): FAMLEN[(G, f['family'])] = int(f['rep_length_bp'] or 0)
+    for G in a.genomes:
+        for f in rd(os.path.join(PATHS['defs'], G, 'families.tsv')): FAMLEN[(G, f['family'])] = int(f['rep_length_bp'] or 0)
     grp = collections.defaultdict(list)
     for r in RUNS: grp[(r['genome'], r['locus_id'], r['family'])].append(r)
     pairs = []
@@ -349,7 +365,7 @@ def main():
         if not gpairs: continue
         COP = stream_copies(G, gsel)
         WIN = load_windows({(G, r['locus_id']) for r in gsel}); log(G, 'profile windows of', len(WIN), 'loci')
-        fa = Fasta(os.path.join(FUNC, f'fClaHyb_{G}', f'fClaHyb_{G}_genome', f'fClaHyb_{G}_LG.fa'))
+        fa = Fasta(satpaths.genome_fasta(sc5.path('func_root', ''), G))
         byfam = collections.defaultdict(list)
         for r in gsel: byfam[r['family']].append(r)
         famorder = sorted({p[0][2] for p in gpairs})
@@ -381,8 +397,9 @@ def main():
                            run1_strand=x['strand_on_chromosome'], run2_strand=y['strand_on_chromosome'], gap_bp=y['start0'] - x['end'],
                            items_between=len(between), run1_level1=x['level1_call'], run2_level1=y['level1_call'],
                            run1_n_classes=x['n_monomer_classes'], run2_n_classes=y['n_monomer_classes'])
-                if x['bp'] < TH['MIN_RUN_BP'] or y['bp'] < TH['MIN_RUN_BP']:
-                    row.update(combined_call='NOT_TESTED', note=f'run < {TH["MIN_RUN_BP"]} bp (halves/thirds too short)'); out_rows.append(row); continue
+                row.update(pair_inventory(x, y, between))                                                         # decision AR8
+                if row['eligible_legacy_rule'] == 'no':
+                    row.update(combined_call='NOT_TESTED', note=row['eligibility_reason']); out_rows.append(row); continue
                 F1, (h1, t1) = get(x, True); F2, (h2, t2) = get(y, True)
                 P = pos_values(h1, t1) + pos_values(h2, t2); D = distances(F1, F2)
                 others = [r for r in fruns if r['locus_id'] != k[1]]; rng.shuffle(others); others = others[:TH['NEG_K']]
@@ -431,12 +448,12 @@ def main():
         cc, nw, ni = combine(calls); row['combined_call'] = cc; row['n_within'] = nw; row['n_independent'] = ni
         row['neg_basis_summary'] = ','.join(sorted({row[f'{s}_NEG_basis'] for s in SIGS}))
     cols = ['genome', 'locus_id', 'chrom', 'arch_class', 'family', 'pair_index', 'run1', 'run2', 'run1_bp', 'run2_bp', 'run1_strand', 'run2_strand', 'gap_bp',
-            'items_between', 'run1_level1', 'run2_level1', 'run1_n_classes', 'run2_n_classes', 'run1_composition', 'run2_composition', 'neg_runs', 'neg_basis_summary']
+            'items_between', 'assembly_gaps_between', 'assembly_gap_bp_between', 'link_note', 'eligible_legacy_rule', 'eligibility_reason', 'run1_level1', 'run2_level1', 'run1_n_classes', 'run2_n_classes', 'run1_composition', 'run2_composition', 'neg_runs', 'neg_basis_summary']
     for s in SIGS: cols += [f'{s}_d', f'{s}_POS_max', f'{s}_NEG_low', f'{s}_NEG_basis', f'{s}_NEG_n', f'{s}_call', f'{s}_note']
     cols += ['S1_comp_jsd', 'S1_id_ks', 'S1_len_ks', 'S2_spec', 'S2_words_jsd', 'S2_hor_spec', 'S2c_hor_spec_posthoc_call', 'S4_block_bp', 'S4_block_anchor_share', 'run1_GC', 'run2_GC',
              'run1_lag_peak_bp', 'run2_lag_peak_bp', 'n_within', 'n_independent', 'combined_call', 'note']
     cols_v = cols + [f'{s}_{t}_values' for s in SIGS for t in ('POS', 'NEG')]
-    name = 'RUN_PAIR_CONCORDANCE_ALL_2026-11-23.tsv' if a.all else f'RUN_PAIR_CONCORDANCE_{a.locus}_2026-11-23.tsv'
+    name = 'RUN_PAIR_CONCORDANCE_ALL.tsv' if a.all else f'RUN_PAIR_CONCORDANCE_{a.locus}.tsv'
     with open(os.path.join(RES, name), 'w', newline='') as fh:
         w = csv.writer(fh, delimiter='\t', lineterminator='\n'); w.writerow(cols_v)
         for r in out_rows: w.writerow([r.get(c, '') for c in cols_v])
@@ -521,7 +538,7 @@ def locus_detail(a, RES, D):
         O = D['get'](o)[0]; ro = rate(O); negr += [abs(r1 - ro), abs(r2 - ro)]
     J['S5b'] = dict(d=abs(r1 - r2), rate1=r1, rate2=r2, POS=posr, NEG=negr, call=call(abs(r1 - r2), posr, negr))
     # local period (profile column of array_profiles.py) per run
-    devs = [d for d in rd(os.path.join(ROOT, 'architecture_v49', 'deviation_features.tsv')) if d['genome'] == x['genome'] and d['locus_id'] == a.locus]
+    devs = [d for d in rd(os.path.join(PATHS['arch'], 'deviation_features.tsv')) if d['genome'] == x['genome'] and d['locus_id'] == a.locus]
     J['deviation_features'] = [(int(d['start0']), int(d['end']), d['feature'], d['where'], d['overlapping_item']) for d in devs]
     def devsum(rn):
         v = sorted((int(d['start0']), int(d['end'])) for d in devs if d['where'] == 'in tandem run' and int(d['start0']) >= rn['start0'] and int(d['end']) <= rn['end'])
@@ -532,7 +549,7 @@ def locus_detail(a, RES, D):
     J['dev_summary'] = dict(run1=devsum(x), run2=devsum(y))
     # deviation-feature rate (features 'in tandem run' per 10 kb, and median feature length) with POS- / NEG-
     DV = collections.defaultdict(list)
-    for d in rd(os.path.join(ROOT, 'architecture_v49', 'deviation_features.tsv')):
+    for d in rd(os.path.join(PATHS['arch'], 'deviation_features.tsv')):
         if d['genome'] == x['genome'] and d['where'] == 'in tandem run': DV[d['locus_id']].append((int(d['start0']), int(d['end'])))
     def dstat(loc, a_, b_):
         v = [(u, w) for u, w in DV.get(loc, []) if u >= a_ and w <= b_]; return len(v) / ((b_ - a_) / 1e4), (float(np.median([w - u for u, w in v])) if v else 0.0)
@@ -558,7 +575,7 @@ def locus_detail(a, RES, D):
     J['hor_peaks'] = dict(run1=peaks(F1.spec), run2=peaks(F2.spec), run1_h1=peaks(D['h'][0][0].spec), run1_h2=peaks(D['h'][0][1].spec), run2_h1=peaks(D['h'][1][0].spec), run2_h2=peaks(D['h'][1][1].spec))
     # profile tracks of the whole locus for the boundary panels
     win = D['WIN'][(x['genome'], a.locus)]; J['locus_windows'] = win.tolist(); J['locus'] = dict(start0=lo, end=hi, chrom=x['chrom'])
-    J['other_items'] = [(it['start0'], it['end'], it['kind'], it['name'], it['feature_class']) for it in rd(os.path.join(ROOT, 'architecture_v49', 'level1_runs.tsv')) if it['locus_id'] == a.locus]
+    J['other_items'] = [(it['start0'], it['end'], it['kind'], it['name'], it['feature_class']) for it in rd(os.path.join(PATHS['arch'], 'level1_runs.tsv')) if it['locus_id'] == a.locus]
     json.dump(J, open(os.path.join(RES, f'detail_{a.locus}.json'), 'w'), default=lambda o: o.tolist() if hasattr(o, 'tolist') else str(o))
     log('detail written')
 

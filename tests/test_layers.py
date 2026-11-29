@@ -213,6 +213,12 @@ by = collections.defaultdict(list)
 for r in F: by[r['chrom']].append((int(r['start0']), int(r['end'])))
 check('T08c interval table: bp = union of the features; the compound interval carries run + class segment + tract together',
       sum(int(r['bp']) for r in iv) == sum(LC.union_bp(v) for v in by.values()) and any(r['layers'] == 'monomer_run;class_segment;motif_tract' and 'compound_module' in r['evidence_labels'] for r in iv))
+cs_ = [r for r in F if r['layer'] == 'class_segment']; cm_ = [r for r in cs_ if r['evidence_label'] == 'compound_module']
+check('T08h promoted view carried by the rejoin (round F1c): the observed label of every class segment is unchanged; a compound_module segment without a promoted label in satlib_labels (stage not run here) carries '
+      'evidence_label_promoted = not_promoted (...), every other segment its own label; the interval table has the column evidence_labels_promoted and never shows compound_module there',
+      rc == 0 and cm_ and all(r['evidence_label_promoted'].startswith('not_promoted (compound_module') for r in cm_) and all(r['evidence_label_promoted'] == r['evidence_label'] for r in cs_ if r['evidence_label'] != 'compound_module')
+      and all('promotion_state' in r for r in F) and iv and all('compound_module' not in [x for x in r['evidence_labels_promoted'].split(';')] for r in iv) and any('not_promoted' in r['evidence_labels_promoted'] for r in iv),
+      str(collections.Counter((r['evidence_label'], r['evidence_label_promoted'][:40]) for r in cs_))[:300])
 gj = lambda rj=TMP + '/rejoin': run([CODE + '/gates_layers.py', 'grejoin', '--tree', TMP, '--genome', 'Tst', '--rejoin', rj])
 rc, out = gj(); check('T08d gate grejoin PASSES on the synthetic tree', rc == 0 and 'gate grejoin: PASS' in out, '\n'.join(l for l in out.split('\n') if l.startswith('FAIL'))[:400])
 def rj_copy(name): d = f'{TMP}/NEG-{name}'; shutil.copytree(TMP + '/rejoin', d); return d
@@ -302,7 +308,7 @@ check('T11a module-recurrence statistic: a planted (AC)n-E module with tract jit
 os.environ.update(SATCHAIN_CONFIG=CFG, PYTHONHASHSEED='0')
 EL11 = TMP + '/elib_meas'
 rc, out = run([CODE + '/e_library.py', '--genomes', 'Tst', '--compounds', SO, '--fork-root', TMP + '/fork', '--out', EL11, '--version', 'test'])
-rc2, out2 = run([CODE + '/e_measures.py', '--genomes', 'Tst', '--compounds', SO, '--elib', EL11, '--reps', '2']) if rc == 0 else (1, out)
+rc2, out2 = run([CODE + '/e_measures.py', '--genomes', 'Tst', '--compounds', SO, '--elib', EL11, '--reps', '2', '--grid-reps', '4', '--grid-quick', '--axes-reps', '0']) if rc == 0 else (1, out)
 os.environ.clear(); os.environ.update(env0)
 FM = rd(EL11 + '/E_measures_family.tsv') if rc2 == 0 else []; BM = rd(EL11 + '/E_measures_block.tsv') if rc2 == 0 else []
 big = max(BM, key=lambda r: int(r['copies_in_block'])) if BM else {}
@@ -311,6 +317,12 @@ check('T11b e_measures on the synthetic genome: one family row per element; the 
       and all(r['module_periodicity_status'] == 'NOT_TESTED' for r in BM if not r['module_recurrence_status'].startswith('SUPPORTED')), (out + out2)[-400:] if rc2 else str({k: big.get(k) for k in ('element', 'copies_in_block', 'module_recurrence_status', 'module_periodicity_status')}))
 gm = lambda el: run([CODE + '/gates_layers.py', 'gmeasures', '--tree', TMP, '--genome', 'Tst', '--compounds', SO, '--elib', el, '--rejoin', TMP + '/no_rejoin'])
 rc, out = gm(EL11); check('T11c gate gmeasures PASSES on the synthetic tree', rc == 0 and 'gate gmeasures: PASS' in out, '\n'.join(l for l in out.split('\n') if l.startswith('FAIL'))[:400])
+rcp, outp = run([CODE + '/gates_layers.py', 'gpromote', '--tree', TMP, '--genome', 'Tst', '--compounds', SO, '--elib', EL11, '--fork-root', TMP + '/fork', '--labels', TMP + '/no_labels'])
+PRO11 = rd(EL11 + '/E_promoted.tsv') if os.path.exists(EL11 + '/E_promoted.tsv') else None; LIB11 = rd(EL11 + '/E_library.tsv') if rc2 == 0 else []
+check('T11g promotion (2026-11-29): e_measures writes E_promoted.tsv and promotion_state in E_library.tsv; every promoted row is SUPPORTED with a VALIDATED method; gate gpromote PASSES on the stage output (its own recomputation of the '
+      'controls agrees with the stage)', rcp == 0 and 'gate gpromote: PASS' in outp and PRO11 is not None and all(r['evidence_status'] == 'SUPPORTED' and r['method_validation'] == 'VALIDATED' for r in PRO11)
+      and bool(LIB11) and all(r.get('promotion_state') in ('PROMOTED', 'NOT_PROMOTED', 'OBSERVATION_ONLY') for r in LIB11),
+      '\n'.join(l for l in outp.split('\n') if l.startswith('FAIL'))[:400] + f' | promoted rows {None if PRO11 is None else len(PRO11)}; library states {dict(collections.Counter(r.get("promotion_state") for r in LIB11))}')
 def damaged11(name, table, fn):
     d = f'{TMP}/NEG-{name}'; shutil.copytree(EL11, d); rows = rd(f'{d}/{table}'); cols = list(rows[0]); rows = fn(rows); wr(f'{d}/{table}', cols, rows); return d
 d = damaged11('family_removed', 'E_measures_family.tsv', lambda R_: R_[1:])

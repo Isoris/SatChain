@@ -5,7 +5,9 @@ long unit with indels, scattered class (copies singly among sister classes), inv
 thresholds of both test versions (v1 fixed lag reproduces the v4.9 delta; v2 adjacent copy); and one end-to-end run of the command line
 on a synthetic genome (copies in = copies in segments, deterministic output, untestable never written as 0), and its resume case (a run
 stopped hard after 2 saved array batches and resumed gives the tables of the uninterrupted run; a checkpoint of other settings is set aside).
-Set FORK_EVIDENCE_CONTROLS_CACHE to a controls pickle of this code version (fork_evidence.py --controls-cache) to skip the controls (~20 min)."""
+Round F1c (2026-11-29): the full control grid with its thresholds and counts of record is tests/controls_fork_evidence_full.py (a statistical control
+step, 10-30 min); this file runs the real run_controls on a REDUCED set (every cell, 1 stretch per cell) and stays under 5 minutes from a cold start.
+FORK_EVIDENCE_CONTROLS_CACHE (optional, a FULL controls pickle of this code version): the reduced rows are then also compared with the full run."""
 import csv, hashlib, os, random, subprocess, sys, tempfile
 from multiprocessing import Pool
 HERE = os.path.dirname(os.path.abspath(__file__)); CODE = os.path.join(HERE, '..', 'code'); sys.path.insert(0, CODE)
@@ -40,42 +42,41 @@ def main():
         q_, w_, m_, xs = fe.adj_plan(len(a), L); v, sp = fe.adj_measure(a.tobytes(), xs, q_, w_, locate=True)
         assert abs(v - 1.0) < 1e-9 and abs(float(np.median(sp)) - 200) < 1e-9, (L, v, sp)
 
-    # ---- synthetic controls: thresholds of both versions (v1 = the v4.9 lane value for motifs 1-6 bp, same seed, same draws)
-    # FORK_EVIDENCE_CONTROLS_CACHE = a controls pickle written by fork_evidence.py --controls-cache with THIS code version: the controls are then
-    # read, not recomputed (about 15 minutes with 3 workers), here and in the end-to-end runs below
-    cache0 = os.environ.get('FORK_EVIDENCE_CONTROLS_CACHE', '')
-    if cache0 and os.path.exists(cache0):
-        import pickle
-        with open(cache0, 'rb') as fh: thr, rows, summ = pickle.load(fh)
-        for v in thr: fe.THR[v].update(thr[v])
-        print('controls read from', cache0)
-    else:      # computed here once (2 workers) and handed to the end-to-end runs below as their controls cache
-        with Pool(2) as pool: rows, summ = fe.run_controls(lambda f, xs: pool.map(f, xs, chunksize=1))
-        import pickle
-        cache0 = os.path.join(tempfile.mkdtemp(prefix='fe_ctl_'), 'controls.pkl')
-        with open(cache0, 'wb') as fh: pickle.dump((fe.THR, rows, summ), fh)
-    d6, f6 = fe.THR[1][6]; assert abs(d6 - 0.0041) < 5e-5 and 0.4 < f6 < 0.9, (d6, f6)
-    pos = [r for r in rows if r['control'] == 'POS-synthetic' and r['micro_motif_range'] == '1-6']; assert len(pos) == 600 and sum(r['gr2_lag_rule_pass'] for r in pos) == 600
-    def rec(control, col, lab='monomer_satellite', **kw):
-        x = [r for r in rows if r['control'] == control and r['micro_motif_range'] == '1-6' and all(r[k] == v for k, v in kw.items())]; return sum(1 for r in x if r[col] == lab) / max(1, len(x)), len(x)
-    print('thresholds', fe.THR)
-    for c in ('POS-synthetic', 'POS-synthetic-grid', 'POS-synthetic-polyA-unit', 'POS-synthetic-lattice-offset', 'NEG-shuffled-grid', 'NEG-microsat', 'NEG-microsat-v2'):
-        print(f'  {c}: monomer_satellite v2 {rec(c, "evidence_label")[0]:.3f}, v1 {rec(c, "evidence_label_fixedlag")[0]:.3f}; motif_tract v2 {rec(c, "evidence_label", "motif_tract")[0]:.3f}, v1 {rec(c, "evidence_label_fixedlag", "motif_tract")[0]:.3f} (n = {rec(c, "evidence_label")[1]})')
-    assert rec('POS-synthetic', 'evidence_label')[0] >= 0.98                                   # units 10-99 bp, 1 % indels: v2 keeps the v1 recovery
-    assert rec('POS-synthetic-grid', 'evidence_label')[0] >= 0.95 and rec('POS-synthetic-grid', 'evidence_label')[0] >= rec('POS-synthetic-grid', 'evidence_label_fixedlag')[0]
-    assert rec('POS-synthetic-lattice-offset', 'evidence_label')[0] >= 0.9 > rec('POS-synthetic-lattice-offset', 'evidence_label_fixedlag')[0]
-    assert rec('POS-synthetic-polyA-unit', 'evidence_label')[0] >= 0.9 and rec('POS-synthetic-polyA-unit', 'evidence_label')[0] >= rec('POS-synthetic-polyA-unit', 'evidence_label_fixedlag')[0]
-    assert rec('NEG-shuffled-grid', 'evidence_label')[0] <= 0.06 and rec('NEG-shuffled-grid', 'evidence_label', 'motif_tract')[0] <= 0.02
-    assert rec('NEG-microsat-v2', 'evidence_label')[0] <= 0.03 and rec('NEG-microsat', 'evidence_label')[0] <= 0.03 and rec('NEG-microsat-v2', 'evidence_label', 'motif_tract')[0] >= 0.97
-    # strand-aware reading (round 3): inverted tandems are seen, direct tandems stay direct, shuffles and microsatellites stay where they were
-    ori = lambda c, o: rec(c, 'periodicity_orientation', o)[0]
-    for c in ('POS-inverted-tandem', 'POS-two-domain', 'NEG-palindromic-unit', 'POS-synthetic-grid', 'NEG-shuffled-grid'):
-        print(f'  {c}: monomer_satellite v2 {rec(c, "evidence_label")[0]:.3f}, strand-aware {rec(c, "evidence_label_strand_aware")[0]:.3f}; orientation direct {ori(c, "direct"):.3f} inverted {ori(c, "inverted"):.3f} both {ori(c, "both"):.3f} none {ori(c, "none"):.3f} (n = {rec(c, "evidence_label")[1]})')
-    assert rec('POS-inverted-tandem', 'evidence_label_strand_aware')[0] >= 0.9 and ori('POS-inverted-tandem', 'inverted') >= 0.9
-    assert rec('POS-two-domain', 'evidence_label')[0] >= 0.9 and rec('POS-two-domain', 'evidence_label_strand_aware')[0] >= 0.9 and ori('POS-two-domain', 'inverted') <= 0.05
-    assert ori('NEG-palindromic-unit', 'inverted') <= 0.05 and rec('NEG-palindromic-unit', 'unit_self_revcomp', 'yes')[0] == 1.0
-    assert ori('POS-synthetic-grid', 'direct') >= 0.97 and ori('POS-synthetic-grid', 'inverted') <= 0.01 and rec('POS-synthetic-grid', 'evidence_label_strand_aware')[0] >= 0.95
-    assert rec('NEG-shuffled-grid', 'evidence_label_strand_aware')[0] <= 0.06 and rec('NEG-microsat-v2', 'evidence_label_strand_aware', 'motif_tract')[0] >= 0.97
+    # ---- synthetic controls (round F1c 2026-11-29: the FULL grid with its thresholds and counts of record is tests/controls_fork_evidence_full.py, a
+    # statistical control step of 10-30 min; a test file stays under 5 minutes). Here: the REAL run_controls on a REDUCED set = every one of its 486 cells,
+    # 1 stretch per cell (1 in 20 where a cell holds 40 or more), all stretches drawn in the order of the full run, so an evaluated stretch has the values
+    # and the label it has in the full run. The thresholds of the adjacent-copy and strand-aware versions are those of the full run of record (BASE, asserted
+    # to 1e-12 by the control step); the fixed-lag thresholds are measured here in full and must equal BASE. What this checks: the wiring of every control
+    # type through evaluation, decision, cells and validation. Rates of the reduced set are printed and never asserted as rates of a check.
+    BASE = {1: {6: (0.004128685929668009, 0.681979), 9: (0.0030064755653659184, 0.668472)}, 2: {6: (0.05627771645284791, 0.5923449113163735), 9: (0.09917645947757173, 0.5388983500237863)},
+            3: {6: (0.05797037297938289, 0.5923449113163735), 9: (0.11496005817153274, 0.5388983500237863)}}
+    import pickle, time
+    t_ctl = time.time()
+    with Pool(2) as pool: rows, summ = fe.run_controls(lambda f, xs: pool.map(f, xs, chunksize=1), subset=lambda ck, n: range(max(1, n // 20)), thr_given=BASE)
+    print(f'reduced controls: {len(rows)} rows in {time.time() - t_ctl:.0f} s')
+    assert all(abs(fe.THR[v][mm][i] - BASE[v][mm][i]) < 1e-12 for v in BASE for mm in BASE[v] for i in (0, 1)), ('thresholds differ from the run of record', fe.THR)      # v1 measured here; v2, v3 given
+    CTL = {'NEG-microsat', 'POS-synthetic', 'NEG-microsat-v2', 'POS-synthetic-compound', 'POS-synthetic-3x-multiple', 'POS-synthetic-grid', 'NEG-shuffled-grid', 'POS-synthetic-polyA-unit', 'POS-synthetic-lattice-offset',
+           'POS-inverted-tandem', 'POS-two-domain', 'NEG-palindromic-unit', 'NEG-synthetic-compound-scattered', 'POS-synthetic-compound-lowshare', 'NEG-monomer-with-tract', 'POS-interleaved-variants', 'NEG-unrelated-inserts',
+           'POS-synthetic-3x-multiple-divergent', 'NEG-distinct-3-block', 'POS-multi-transition', 'NEG-gap-direct'}
+    assert {r['control'] for r in rows} == CTL and {r['micro_motif_range'] for r in rows} == {'1-6', '1-9'}, sorted({r['control'] for r in rows} ^ CTL)      # every control type of the full grid is there
+    cells = fe.control_cells(rows, '1-6'); srows = fe.strand_controls(); cells += fe.strand_cells(srows); VAL = fe.validate_checks(cells)
+    print('  reduced set, per-cell reading (NOT the validation of record: 1 stretch per cell):')
+    for chk in fe.CHECKS: print(f'    {chk}: {VAL[chk]["validation"]} | {VAL[chk]["text"]}'[:260])
+    assert set(VAL) == set(fe.CHECKS) and {c['kind'] for c in cells} == {'POS', 'NEG', 'REPORTED'} and all(any(c['check'] == chk and c['kind'] == k and c['n'] > 0 for c in cells) for chk in fe.CHECKS for k in ('POS', 'NEG')), 'a check without POS- or NEG- cells'
+    low = [r for r in rows if r['control'] == 'POS-synthetic-compound-lowshare']; assert low and all(r['evidence_label'] != 'compound_module' for r in low), 'a rescue-lane unit was promoted to compound_module'
+    full = os.environ.get('FORK_EVIDENCE_CONTROLS_CACHE', '')      # OPTIONAL: with the full controls of THIS code version, every row of the reduced set must be a row of the full run, field for field
+    if full and os.path.exists(full):
+        with open(full, 'rb') as fh: thr_f, rows_f, _ = pickle.load(fh)
+        key = lambda r: repr(sorted((k, str(v)) for k, v in r.items())); have = set(key(r) for r in rows_f); miss = [r for r in rows if key(r) not in have]
+        assert not miss and all(abs(thr_f[v][mm][i] - BASE[v][mm][i]) < 1e-12 for v in BASE for mm in BASE[v] for i in (0, 1)), (len(miss), miss[:1])
+        print(f'  reduced set against the full controls {full}: all {len(rows)} rows are rows of the full run, field for field')
+    else: print('  reduced set against the full controls: SKIPPED (FORK_EVIDENCE_CONTROLS_CACHE not set); not a pass')
+    cache0 = os.path.join(tempfile.mkdtemp(prefix='fe_ctl_'), 'controls_reduced.pkl')      # handed to the end-to-end runs below as their controls cache (reduced rows, thresholds of record)
+    with open(cache0, 'wb') as fh: pickle.dump((fe.THR, rows, summ), fh)
+    # the old default NEG- family-name rule is gone, and reproducible on request; the strand call of the controls follows the step-03 formula
+    assert fe.NEG_REGEX_BEFORE_FE3 == r'Sat(Micro|LowC)_'
+    u_ = ''.join(random.Random(77).choice('ACGT') for _ in range(120)); assert fe.step03_strand_call(u_, u_)[0] == '+' and fe.step03_strand_call(fe.rc(u_), u_)[0] == '-' and fe.step03_strand_call(u_, u_)[2] == 100.0
+    assert fe.strand_codes('+', 5.0, 95.0, False) == (1, 0) and fe.strand_codes('-', 12.0, 85.0, False) == (-1, -1) and fe.strand_codes('+', 50.0, 99.0, True) == (0, 0) and fe.strand_codes('+', 12.0, 70.0, False) == (1, 0)
     R4 = (True, '')
     def label(seq, cons, rule='legacy_v49', key='t', v=2, **kw):
         a = fe.enc(seq[:fe.CAP]); ev = fe.evaluate(a, cons, len(cons), (key,), **kw); m = ev['mod'].get(fe.MM[rule])
@@ -176,7 +177,7 @@ def main():
                  ('comp', [fe.mutate('AC' * rng.randint(9, 13) + E, 0.02, 0.0, rng) for _ in range(40)], 'AC' * 11 + E)]
         chrom = []; pos = [0]; copies = []; consrows = []; arrays = []
         def spacer(n): chrom.append(rnd(n)); pos[0] += n
-        def copy(aid, k, c, idt='95.0', strand='+'): copies.append((aid, pos[0], pos[0] + len(c), k, idt, strand)); chrom.append(c); pos[0] += len(c)
+        def copy(aid, k, c, idt='95.0', strand='+', margin='25.0'): copies.append((aid, pos[0], pos[0] + len(c), k, idt, strand, margin)); chrom.append(c); pos[0] += len(c)
         spacer(500)
         for i, (name, cs, cons) in enumerate(parts, 1):
             aid = f'Syn_SAT{i:05d}'; a0 = pos[0]
@@ -190,27 +191,34 @@ def main():
         for j in range(70): copy(aid, 'C02' if j % 7 == 3 else 'C01', fe.mutate(uV if j % 7 == 3 else uM, 0.03, 0.01, rng), '94.0')
         consrows += [(aid, 'C01', uM), (aid, 'C02', uV)]; arrays.append((aid, a0, pos[0])); spacer(500)
         aid = 'Syn_SAT00006'; a0 = pos[0]; uI = rnd(120)      # an inverted tandem: copies alternate orientation; step 03 gives the strand of every copy
-        for j in range(30): copy(aid, 'C01', fe.mutate(uI if j % 2 == 0 else fe.rc(uI), 0.04, 0.0, rng), '95.0', '+' if j % 2 == 0 else '-')
+        for j in range(30): copy(aid, 'C01', fe.mutate(uI if j % 2 == 0 else fe.rc(uI), 0.04, 0.0, rng), '95.0', '+' if j % 2 == 0 else '-', '5.0' if j % 3 == 0 else '25.0')      # FE6: every third copy resolved by step 03 (margin 5) but not under the strict rule
         consrows += [(aid, 'C01', uI)]; arrays.append((aid, a0, pos[0])); spacer(500)
         aid = 'Syn_SAT00007'; a0 = pos[0]; uT = rnd(120); flip7 = None      # two domains: 15 copies, then 15 copies on the other strand
         for j in range(30):
             if j == 15: flip7 = pos[0]
             copy(aid, 'C01', fe.mutate(uT if j < 15 else fe.rc(uT), 0.04, 0.0, rng), '95.0', '+' if j < 15 else '-')
         consrows += [(aid, 'C01', uT)]; arrays.append((aid, a0, pos[0])); spacer(500)
+        aid = 'Syn_SAT00008'; a0 = pos[0]; u8 = rnd(100); seg8 = []      # FE9: one class in two segments: 20 direct copies, 300 bp of other sequence, 14 copies that alternate orientation
+        for j in range(20): copy(aid, 'C01', fe.mutate(u8, 0.04, 0.0, rng))
+        spacer(300); seg8.append(pos[0])
+        for j in range(14): copy(aid, 'C01', fe.mutate(u8 if j % 2 == 0 else fe.rc(u8), 0.04, 0.0, rng), '95.0', '+' if j % 2 == 0 else '-')
+        consrows += [(aid, 'C01', u8)]; arrays.append((aid, a0, pos[0])); spacer(500)
         g = ''.join(chrom); fa = os.path.join(td, 'syn.fa'); write(fa, '>chrS\n' + '\n'.join(g[i:i + 60] for i in range(0, len(g), 60)) + '\n')
         write(fa + '.fai', f'chrS\t{len(g)}\t6\t60\t61\n')
         d = os.path.join(td, 's03'); os.makedirs(d)
         write(os.path.join(d, '02_satellite_arrays.tsv'), 'array_id\tchrom\tstart_0based\tend\n' + ''.join(f'{a}\tchrS\t{s0}\t{e0}\n' for a, s0, e0 in arrays))
         write(os.path.join(d, '03_array_consensus.tsv'), 'array_id\tmonomer_class\tconsensus_length_bp\tconsensus_sequence\n' + ''.join(f'{a}\t{k}\t{len(c)}\t{c}\n' for a, k, c in consrows))
-        write(os.path.join(d, '03_monomer_copies.tsv'), 'array_id\tchrom\tgenomic_start_0based\tgenomic_end\tmonomer_class\tbest_alignment_identity\tstrand\tstrand_status\n'
-              + ''.join(f'{a}\tchrS\t{s0}\t{e0}\t{k}\t{idt}\t{st}\tresolved\n' for a, s0, e0, k, idt, st in copies))
+        write(os.path.join(d, '03_monomer_copies.tsv'), 'array_id\tchrom\tgenomic_start_0based\tgenomic_end\tmonomer_class\tbest_alignment_identity\tstrand\tstrand_status\torientation_margin\n'
+              + ''.join(f'{a}\tchrS\t{s0}\t{e0}\t{k}\t{idt}\t{st}\tresolved\t{mg}\n' for a, s0, e0, k, idt, st, mg in copies))
+        # FE3: a curated NEG- list by COORDINATES (the microsatellite array), and a baseline table that does not exist (the regression report must be skipped, not fail)
+        curp = os.path.join(td, 'neg_curated.tsv'); write(curp, 'chrom\tstart0\tend\tnote\n' + f'chrS\t{arrays[0][1]}\t{arrays[0][2]}\tplanted (AC)n array\n')
         cache = cache0      # the synthetic controls (computed above or given) are read by every run (they do not depend on the genome)
         md5 = {}
         def tables(dest):      # the final tables; evidence_summary.tsv without its 'run' rows (wall time, workers, memory, checkpoint counts)
             out = {f: hashlib.md5(open(os.path.join(dest, f), 'rb').read()).hexdigest() for f in sorted(os.listdir(dest)) if f.endswith('.tsv') and f != 'evidence_summary.tsv'}
             out['summary_without_run_rows'] = hashlib.md5(''.join(l for l in open(os.path.join(dest, 'evidence_summary.tsv'), encoding='utf-8') if l.split('\t')[1:2] != ['run']).encode()).hexdigest()
             return out
-        fe_cmd = [sys.executable, '-B', '-P', '-X', 'utf8', os.path.join(CODE, 'fork_evidence.py'), '--genome', 'Syn', '--set', f'existing={d}', '--fasta', fa, '--controls-cache', cache]
+        fe_cmd = [sys.executable, '-B', '-P', '-X', 'utf8', os.path.join(CODE, 'fork_evidence.py'), '--genome', 'Syn', '--set', f'existing={d}', '--fasta', fa, '--controls-cache', cache, '--neg-classes', curp, '--baseline-classes', os.path.join(td, 'no_such_older_table.tsv')]
         for run in ('a', 'b'):
             dest = os.path.join(td, 'out_' + run)
             r = subprocess.run(fe_cmd + ['--dest', dest, '--workers', '2' if run == 'a' else '1'], capture_output=True, text=True)
@@ -246,10 +254,41 @@ def main():
         assert r['evidence_label'] == r['evidence_label_strand_aware'] == 'monomer_satellite' and r['periodicity_orientation'] == 'direct' and r['stretch_strand_pattern'] == 'two_domains' and int(r['strand_flip_position']) == flip7, r
         assert r['inversion_point_estimate'] != '' and -12 <= int(r['inversion_point_estimate']) - flip7 <= 132, (r['inversion_point_estimate'], flip7)
         assert C[('Syn_SAT00001', 'C01')]['unit_self_revcomp'] == 'no' and C[('Syn_SAT00004', 'C09')]['periodicity_orientation'] == 'untestable'
+        # ---- decisions FE1-FE9 on the synthetic genome (2026-11-29)
+        ESV = ('SUPPORTED', 'SUPPORTED_PROVISIONAL', 'NOT_DETECTED_WITH_VALIDATED_POWER', 'UNRESOLVED', 'NOT_TESTED')
+        for r in C.values():
+            for col in ('module_support_status', 'compound_rescue_status', 'array_run_status', 'r1_rescue_status', 'inversion_point_status', 'strand_flip_status'): assert r[col] in ESV, (col, r[col])
+        r = C[('Syn_SAT00003', 'C01')]; assert r['compound_screen'] == 'candidate_share_ge_0p50' and r['module_support_status'] in ESV[:4] and r['compound_rescue_status'] == 'NOT_TESTED' and r['compound_candidate_strict_0p85'] in ('yes', 'no'), r      # FE1 / FE2
+        assert C[('Syn_SAT00002', 'C01')]['module_support_status'] == 'NOT_TESTED' and C[('Syn_SAT00002', 'C01')]['compound_screen'] == 'no_motif_tract'
+        r = C[('Syn_SAT00005', 'C02')]      # FE4: the scattered class: label from the array run, and its own series evidence (variant of the sister class: 8 % apart)
+        assert r['array_run_series_support'] == 'yes' and float(r['array_run_sister_identity']) >= 85 and r['array_run_best_sister_class'] == 'C01' and r['array_run_status'].startswith('SUPPORTED') and 'pass' in r['evidence_level_class_homology'], r
+        assert C[('Syn_SAT00005', 'C01')]['array_run_status'] == 'NOT_TESTED' and C[('Syn_SAT00005', 'C01')]['evidence_level_series_membership'].startswith('not_measured')
+        r = C[('Syn_SAT00006', 'C01')]      # FE6 / FE7: 10 of the 30 copies are not confident under the strict rule; both labels kept, the discordance is flagged
+        assert r['strand_confident_copies'] == '30' and r['strand_confident_copies_strict'] == '20' and r['strand_ambiguous_copies_strict'] == '10' and r['strand_ambiguous_copies'] == '0' and r['stretch_strand_pattern_strict'] != 'untestable', r
+        assert r['strand_aware_discordant'] == 'yes' and r['strand_aware_discordance'] == 'unresolved -> monomer_satellite' and C[('Syn_SAT00002', 'C01')]['strand_aware_discordant'] == 'no', r
+        assert r['inversion_point_status'] == 'NOT_TESTED' and r['strand_flip_status'] == 'NOT_TESTED', r
+        r = C[('Syn_SAT00007', 'C01')]      # FE8: both estimates, each with its status and what it rests on; named a candidate orientation transition
+        assert r['inversion_point_status'] in ('SUPPORTED', 'SUPPORTED_PROVISIONAL') and r['strand_flip_status'] in ('SUPPORTED', 'SUPPORTED_PROVISIONAL') and r['strand_flip_copy_index'] == '15' and int(r['inversion_point_window_bp']) == 120, r
+        assert 'not a validated genomic inversion' in r['inversion_point_reason'] and 'not a validated genomic inversion' in r['strand_flip_reason'] and float(r['inversion_point_identity']) > 0.8, r
+        assert C[('Syn_SAT00002', 'C01')]['inversion_point_status'] == 'UNRESOLVED' and C[('Syn_SAT00002', 'C01')]['strand_flip_status'] == 'UNRESOLVED'      # not located is never written as absent
+        V = list(csv.DictReader(open(os.path.join(dest, 'evidence_validation.tsv'), encoding='utf-8'), delimiter='\t'))      # FE3: curated list by coordinates; no family-name set; the absent older table is skipped
+        assert [(r['validation_set'], r['array_id'], r['agrees']) for r in V] == [('NEG-curated-motif', 'Syn_SAT00001', 'yes')], V
+        SM = list(csv.DictReader(open(os.path.join(dest, 'evidence_summary.tsv'), encoding='utf-8'), delimiter='\t')); smv = {(r['section'], r['item']): r['value'] for r in SM}
+        assert smv[('run', 'regression input --baseline-classes (optional; ids of an older run)')].startswith('named but absent') and smv[('run', 'NEG- family-name rule')].startswith('none')
+        assert any(r['section'] == 'validation NEG-baseline-motif-name-regex' and r['value'] == 'not_scanned' for r in SM) and sum(1 for r in SM if r['section'].startswith('check validation (per cell')) == len(fe.CHECKS)
+        VC = list(csv.DictReader(open(os.path.join(dest, 'evidence_validation_cells.tsv'), encoding='utf-8'), delimiter='\t')); assert {r['check'] for r in VC} == set(fe.CHECKS) and {r['kind'] for r in VC} == {'POS', 'NEG', 'REPORTED'}
+        assert len(list(csv.DictReader(open(os.path.join(dest, 'evidence_strand_controls.tsv'), encoding='utf-8'), delimiter='\t'))) == 180
         segs = list(csv.DictReader(open(os.path.join(dest, 'evidence_segments.tsv'), encoding='utf-8'), delimiter='\t'))
+        s8 = sorted((r for r in segs if r['array_id'] == 'Syn_SAT00008'), key=lambda r: int(r['start0']))      # FE9: the second segment of the class alternates orientation
+        assert len(s8) == 2 and int(s8[1]['start0']) == seg8[0] and C[('Syn_SAT00008', 'C01')]['evidence_label'] == 'monomer_satellite', s8
+        assert s8[0]['evidence_label'] == s8[0]['evidence_label_strand_aware'] == 'monomer_satellite' and s8[0]['strand_aware_discordant'] == 'no' and s8[0]['stretch_strand_pattern'] == 'single_strand', s8[0]
+        assert s8[1]['label_source'] == 'segment' and s8[1]['evidence_label'] == 'unresolved' and s8[1]['evidence_label_strand_aware'] == 'monomer_satellite' and s8[1]['label_source_strand_aware'] == 'segment', s8[1]
+        assert s8[1]['periodicity_orientation'] == 'inverted' and s8[1]['stretch_strand_pattern'] == 'alternating' and s8[1]['strand_aware_discordant'] == 'yes' and s8[1]['strand_aware_test_state'] == 'tested on the segment' and float(s8[1]['adjacent_identity_inverted']) > 0.8, s8[1]
+        assert all(r['evidence_label_strand_aware'] and r['strand_aware_test_state'] for r in segs)
         assert sum(int(r['n_copies']) for r in segs) == len(copies)
         assert {r['label_source'] for r in segs} == {'segment', 'class'} and all(r['evidence_label'] and r['evidence_label_fixedlag'] for r in segs)
         one = [r for r in segs if r['array_id'] == 'Syn_SAT00004']; assert len(one) == 45 and all(r['label_source'] == 'class' and r['evidence_label'] == 'monomer_satellite' for r in one)
+        assert all(r['label_source_strand_aware'] == 'class' and r['strand_aware_test_state'].startswith('NOT_TESTED on the segment') for r in one)
         # a class without a consensus row keeps its copies and is tested at the length of its first copy
         write(os.path.join(d, '03_array_consensus.tsv'), 'array_id\tmonomer_class\tconsensus_length_bp\tconsensus_sequence\n' + ''.join(f'{a}\t{k}\t{len(c)}\t{c}\n' for a, k, c in consrows[1:]))
         lim = os.path.join(td, 'lim.txt'); write(lim, 'Syn_SAT00001\n'); dest = os.path.join(td, 'out_c')
@@ -258,8 +297,7 @@ def main():
         assert r.returncode == 0, r.stdout + r.stderr
         rows = list(csv.DictReader(open(os.path.join(dest, 'evidence_classes.tsv'), encoding='utf-8'), delimiter='\t'))
         assert len(rows) == 1 and rows[0]['unit_bp_source'].startswith('first copy') and rows[0]['n_copies'] == '60', rows
-    if cache0 != os.environ.get('FORK_EVIDENCE_CONTROLS_CACHE', ''):
-        import shutil; shutil.rmtree(os.path.dirname(cache0), ignore_errors=True)
+    import shutil; shutil.rmtree(os.path.dirname(cache0), ignore_errors=True)
     print('test_fork_evidence: all passed')
 
 

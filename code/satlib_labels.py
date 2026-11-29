@@ -31,6 +31,9 @@ import sc5
 import layers_common as LC
 
 
+LABEL_CHECK = {'compound_module': 'FE1_module_test'}      # evidence label -> the check of fork_evidence that validates it (same map as gates_layers.LABEL_METHODS)
+
+
 def majority(cnt, empty):
     """(value, state, share) of a Counter of copies per value"""
     c = {k: v for k, v in cnt.items() if v > 0}
@@ -58,18 +61,26 @@ def main():
         nl = collections.defaultdict(collections.Counter); cl = collections.defaultdict(collections.Counter); bins = {r: collections.defaultdict(collections.Counter) for r in ('legacy_v49', 'design')}
         nbins = {r: collections.defaultdict(collections.Counter) for r in ('legacy_v49', 'design')}; nempty = collections.Counter()
         CL = []; nomatch = 0
+        # promotion of a label (2026-11-29, author: no failed or unvalidated evidence in the authoritative catalogue): a label that rests on a
+        # method reads the per-cell validation of that method in fork/<G>/evidence_validation_cells.tsv of THIS run (every micro-motif range must
+        # validate). evidence_label is unchanged (FE1: the primary label stays); evidence_label_promoted is the label a catalogue may show.
+        CHK = {}; nlp = collections.defaultdict(collections.Counter); clp = collections.defaultdict(collections.Counter)
+        for v_ in LC.rd(os.path.join(FR, G, 'evidence_validation_cells.tsv')):
+            if v_['kind'] in ('POS', 'NEG'): CHK[v_['check']] = 'FAILED_VALIDATION' if v_['within_limit'] != 'yes' or CHK.get(v_['check']) == 'FAILED_VALIDATION' else 'VALIDATED'
         for r in cf:
             f = r['family']; n = int(float(r.get('copies') or 0)); ev = ECL.get((r['set'], r['array_id'], r['monomer_class'])); nempty[f] += (r.get('copies') or '') == ''
             if ev is None: nomatch += 1; lab = 'no_evidence_row'; bl = bd = ''; per = ''
             else:
                 lab = ev.get('evidence_label') or 'no_label'; per = ev.get('primitive_period_bp', ''); bl, bd = ev.get('size_bin_legacy_v49', ''), ev.get('size_bin_design', '')
                 if not bl or not bd: bl, bd = LC.size_bins(per)
+            plab = lab if lab not in LABEL_CHECK or CHK.get(LABEL_CHECK[lab]) == 'VALIDATED' else f'not_promoted ({lab}: check {LABEL_CHECK[lab]} {CHK.get(LABEL_CHECK[lab], "PROVISIONAL: no validation cells")})'
+            nlp[f][plab] += 1; clp[f][plab] += n
             nl[f][lab] += 1; cl[f][lab] += n
             bins['legacy_v49'][f][bl or 'unknown'] += n; bins['design'][f][bd or 'unknown'] += n; nbins['legacy_v49'][f][bl or 'unknown'] += 1; nbins['design'][f][bd or 'unknown'] += 1
             CL.append(dict(genome=G, set=r['set'], array_id=r['array_id'], monomer_class=r['monomer_class'], family=f, subfamily=r.get('subfamily', ''), copies=n, unit_bp=r.get('length_bp', ''),
-                           primitive_period_bp=per, evidence_label=lab, size_bin_legacy_v49=bl, size_bin_design=bd))
+                           primitive_period_bp=per, evidence_label=lab, size_bin_legacy_v49=bl, size_bin_design=bd, evidence_label_promoted=plab))
         new = ['evidence_label', 'evidence_label_state', 'evidence_label_copy_share', 'evidence_label_basis', 'n_classes_by_label', 'copies_by_label', 'size_bin_legacy_v49', 'size_bin_state_legacy_v49',
-               'copies_by_size_bin_legacy_v49', 'size_bin_design', 'size_bin_state_design', 'copies_by_size_bin_design']
+               'copies_by_size_bin_legacy_v49', 'size_bin_design', 'size_bin_state_design', 'copies_by_size_bin_design', 'evidence_label_promoted', 'copies_by_label_promoted']
         clash = [c for c in new if c in cols]
         if clash: sys.exit(f'!! {pf} already has the columns {clash}: an existing column is never overwritten')
         for r in fams:
@@ -81,12 +92,13 @@ def main():
             if state == 'fallback' and st != 'no_class_row': st = 'not_computed'
             elif lab == 'no_evidence_row' or (st == 'tie' and 'no_evidence_row' in lab): st = 'no_evidence'      # a missing evidence row is not a label (finding 20)
             r.update(evidence_label=lab, evidence_label_state=st, evidence_label_copy_share=sh, evidence_label_basis=basis, n_classes_by_label=fmt(nl[f]), copies_by_label=fmt(cl[f]))
+            r.update(evidence_label_promoted=majority(clp[f] if bycopy else nlp[f], 'no_class_row')[0], copies_by_label_promoted=fmt(clp[f]))
             for rule in ('legacy_v49', 'design'):
                 w = bins[rule][f] if bycopy else nbins[rule][f]
                 b, bs, _ = majority(w, 'no_class_row'); r['size_bin_' + rule] = b; r['size_bin_state_' + rule] = bs; r['copies_by_size_bin_' + rule] = fmt(bins[rule][f])
         # no comment lines: the copy must be readable by every reader of families.tsv (the state of the evidence tables is in sources.tsv and in the columns)
         LC.wr(os.path.join(od, 'families_labelled.tsv'), cols + new, fams)
-        LC.wr(os.path.join(od, 'class_labels.tsv'), ['genome', 'set', 'array_id', 'monomer_class', 'family', 'subfamily', 'copies', 'unit_bp', 'primitive_period_bp', 'evidence_label', 'size_bin_legacy_v49', 'size_bin_design'], CL)
+        LC.wr(os.path.join(od, 'class_labels.tsv'), ['genome', 'set', 'array_id', 'monomer_class', 'family', 'subfamily', 'copies', 'unit_bp', 'primitive_period_bp', 'evidence_label', 'size_bin_legacy_v49', 'size_bin_design', 'evidence_label_promoted'], CL)
         # the same family library in the form shared with the E library (layers_common.LIB_KEY): every family, no selection by label or size
         prep = os.path.join(D, G, 'family_representatives.fa'); rep = {}; name = None
         if os.path.exists(prep):

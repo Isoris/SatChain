@@ -59,7 +59,8 @@ def run_genome(defs, cdir, dest, *extra):
 
 
 FINAL = ['sat_profiles_units_Syn.tsv', 'sat_profiles_family_Syn.tsv', 'sat_profiles_blocks_Syn.tsv', 'sat_profiles_partition_Syn.tsv', 'sat_profiles_siblings_Syn.tsv',
-         'sat_profiles_landscape_Syn.tsv', 'sat_profiles_positions_Syn.tsv.gz', 'sat_profiles_copies_Syn.tsv.gz', 'sat_profiles_consensus_Syn.fa']
+         'sat_profiles_landscape_Syn.tsv', 'sat_profiles_positions_Syn.tsv.gz', 'sat_profiles_copies_Syn.tsv.gz', 'sat_profiles_consensus_Syn.fa',
+         'sat_profiles_landscape_ext_Syn.tsv', 'sat_profiles_heldout_Syn.tsv.gz']      # 2026-11-29: the added tables resume byte-identical too
 
 
 def main():
@@ -68,8 +69,8 @@ def main():
     try:
         defs, cdir = build(root); A = os.path.join(root, 'A'); B = os.path.join(root, 'B')
         rows = sp.cmd_controls(type('a', (), dict(dest=A))()); shutil.copy(os.path.join(A, 'sat_profiles_controls.tsv'), os.path.join(root, 'ctl.tsv'))
-        ok('T1 controls', all(r['result'] == 'PASS' for r in rows), f'{sum(r["result"] == "PASS" for r in rows)}/{len(rows)} PASS')
-        os.makedirs(B); shutil.copy(os.path.join(root, 'ctl.tsv'), os.path.join(B, 'sat_profiles_controls.tsv'))
+        ok('T1 controls', all(r['result'] == 'PASS' for r in rows) and os.path.exists(os.path.join(A, 'sat_profiles_validation_cells.tsv')), f'{sum(r["result"] == "PASS" for r in rows)}/{len(rows)} named controls PASS; per-cell validation: {sp.controls_validation(A)[0]}')
+        os.makedirs(B); shutil.copy(os.path.join(root, 'ctl.tsv'), os.path.join(B, 'sat_profiles_controls.tsv')); shutil.copy(os.path.join(A, 'sat_profiles_validation_cells.tsv'), B)
         p1 = run_genome(defs, cdir, A)
         p2 = run_genome(defs, cdir, B, '--stop-after', '1')
         p3 = run_genome(defs, cdir, B)
@@ -79,9 +80,16 @@ def main():
            + ('' if p1.returncode == 0 else ' | ' + p1.stderr[-800:]))
         U = {(r['level'], r['unit_id']): r for r in sp.rdt(os.path.join(A, 'sat_profiles_units_Syn.tsv'))}
         f3 = U.get(('family', 'SynSat03'), {}); f2l = U.get(('letter', 'SynSat02.V1.L01'), {})
+        # 2026-11-29 (author: per-cell validation): a measured profile is SUPPORTED only when the method is VALIDATED on every planted cell and
+        # the unit is inside the validated range; otherwise SUPPORTED_PROVISIONAL. The expected status follows the validation of THIS run.
+        mv, mvr = sp.controls_validation(A); f1 = U.get(('family', 'SynSat01'), {}); want = 'SUPPORTED' if mv == 'VALIDATED' else 'SUPPORTED_PROVISIONAL'
+        rule = (sp.unit_status(dict(unit_bp=180, sampled_copies=240), 'VALIDATED', '')[0] == 'SUPPORTED' and sp.unit_status(dict(unit_bp=24, sampled_copies=240), 'VALIDATED', '')[0] == 'SUPPORTED_PROVISIONAL'
+                and sp.unit_status(dict(unit_bp=180, sampled_copies=40), 'VALIDATED', '')[0] == 'SUPPORTED_PROVISIONAL' and sp.unit_status(dict(unit_bp=180, sampled_copies=240), 'FAILED_VALIDATION', '')[0] == 'SUPPORTED_PROVISIONAL')
         ok('T3 levels', f3.get('evidence_status') == 'NOT_TESTED' and '10 usable' in f3.get('status_reason', '') and f2l.get('same_as') == 'SynSat02.V1'
-           and U.get(('family', 'SynSat01'), {}).get('evidence_status') == 'SUPPORTED' and U.get(('family', 'SynSat01'), {}).get('class_strand_forced_share') not in (None, ''),
-           f"SynSat03: {f3.get('evidence_status')} '{f3.get('status_reason')}'; SynSat02.V1.L01 same_as={f2l.get('same_as')}")
+           and f1.get('evidence_status') == want and f1.get('method_validation') == mv and f1.get('validation_blocks') in ('VALIDATED', 'FAILED_VALIDATION') and rule
+           and f1.get('class_strand_forced_share') not in (None, ''),
+           f"SynSat03: {f3.get('evidence_status')} '{f3.get('status_reason')}'; SynSat02.V1.L01 same_as={f2l.get('same_as')}; SynSat01 {f1.get('evidence_status')} (method {mv}; blocks {f1.get('validation_blocks')}, "
+           f"hotspots {f1.get('validation_hotspots')}, consensus {f1.get('validation_consensus')}); status rule POS-/NEG- {rule}")
         P = [r for r in sp.rdt(os.path.join(A, 'sat_profiles_partition_Syn.tsv')) if r['parent_id'] == 'SynSat01']
         got = {int(x.split(':')[0]) for x in P[0]['defining_positions'].split(';') if x} if P else set()
         # 6 planted columns (V1 / V2 ~ 130 / 110 usable copies) carry ~6 x 0.48 between; 4 % substitutions everywhere carry ~180 x 0.04 within

@@ -62,10 +62,18 @@ def garch(a):
     wrong = []; byv = collections.defaultdict(list)
     for r in CT:
         pn, pr, nn = int(float(r['pos_n'] or 0)), int(float(r['pos_recovered'] or 0)), float(r['worst_neg_n'] or 0); nc = float(r['worst_neg_called'] or 0)
-        v = ES.method_validation(pr, pn, nc, nn)
+        if 'weakest_pos_cell_n' not in r: wrong.append(f"{r['method']}@{r['size']}:table-predates-per-cell-rule"); continue
+        v = ES.method_validation(int(float(r['weakest_pos_cell_recovered'] or 0)), int(float(r['weakest_pos_cell_n'] or 0)), nc, nn)   # per-cell rule: the weakest POS- cell and the worst NEG- case decide
         if v != r['method_validation'] or r['method_validation'] not in ES.METHOD_VALIDATION: wrong.append(f"{r['method']}@{r['size']}")
         byv[r['method']].append(f"{r['size']}:{r['method_validation']}")
-    g.check(not wrong, 'garch_controls_limits', f'{len(CT)} controls rows; validation recomputed from the counts (POS- >= {ES.MIN_POWER}, every NEG- case <= {ES.MAX_FALSE}) differs in {len(wrong)}: {" ".join(wrong[:8])}')
+    g.check(not wrong, 'garch_controls_limits', f'{len(CT)} controls rows; validation recomputed from the counts (weakest POS- cell >= {ES.MIN_POWER}, every NEG- case <= {ES.MAX_FALSE}) differs in {len(wrong)}: {" ".join(wrong[:8])}')
+    pnc = os.path.join(E, 'arch_evidence_neg_categories.tsv'); NC = rd(pnc) if os.path.exists(pnc) else None
+    if NC is None: g.check(False, 'garch_neg_categories', f'{pnc} missing: the NEG- categories cannot be checked one by one (controls made before 2026-11-29: rerun arch_planted.py)')
+    else:
+        VAL = {(r['method'], str(r['size'])): r['method_validation'] for r in CT}; over = [f"{r['method']}@{r['size']}:{r['neg_case']}|{r['variant']}|{r['spacer_bp']} {r['called']}/{r['n']}" for r in NC
+                if VAL.get((r['method'], str(r['size']))) == 'VALIDATED' and int(r['n']) and int(r['called']) / int(r['n']) > ES.MAX_FALSE]
+        bad_flag = [r for r in NC if int(r['n']) and (r['within_limit'] == 'yes') != (int(r['called']) / int(r['n']) <= ES.MAX_FALSE)]
+        g.check(not over and not bad_flag, 'garch_neg_categories', f'{len(NC)} NEG- category rows; categories above {ES.MAX_FALSE} under a VALIDATED method: {len(over)} {" ; ".join(over[:5])}; rows whose within_limit flag does not follow from the counts: {len(bad_flag)}')
     used = {r['method'] for r in R}; noctl = sorted(m for m in used if m not in byv)
     g.check(not noctl, 'garch_methods_have_controls', f'methods in the locus table {len(used)}, without a controls row: {len(noctl)} {" ".join(noctl)}')
     for m in sorted(byv): g.say('INFO', f'garch_method_{m}', ' | '.join(byv[m]))

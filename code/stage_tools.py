@@ -36,6 +36,33 @@ def manifest(d, files):
             if os.path.exists(p): fh.write(f'{f}\t{os.path.getsize(p)}\t{md5(p)}\t{datetime.datetime.now():%F %T}\n')
 
 
+def rekey_seeds(seeds, arrays, out):
+    """step-03 seed units are keyed by array_id, and the ids of a de novo run are not those of the run the seeds were made in. Each seed
+    row has the genomic stretch it was found in (chrom, stretch_start, stretch_end): the row is given the id of the array of THIS run
+    (02 tables in `arrays`) that contains the whole stretch; a seed whose stretch lies in no array, or only partly in one, is dropped
+    and listed with the reason (never attached to another array by id). Returns (rows, kept, dropped)."""
+    import bisect, collections, csv
+    A = collections.defaultdict(list)
+    for p in arrays:
+        if not os.path.exists(p): continue
+        for r in csv.DictReader(open(p, newline='', encoding='utf-8'), delimiter='\t'): A[r['chrom']].append((int(r['start_0based']), int(r['end']), r['array_id']))
+    for c in A: A[c].sort()
+    os.makedirs(os.path.dirname(out) or '.', exist_ok=True); n = k = 0; drop = []
+    with open(seeds, newline='', encoding='utf-8') as fi, open(out, 'w', newline='', encoding='utf-8') as fo:
+        rd_ = csv.DictReader(fi, delimiter='\t'); w = csv.DictWriter(fo, rd_.fieldnames + ['array_id_source'], delimiter='\t', lineterminator='\n'); w.writeheader()
+        for r in rd_:
+            n += 1; s, e = int(r['stretch_start']), int(r['stretch_end']); v = A.get(r['chrom'], []); i = bisect.bisect_right(v, (s, float('inf'), '')) - 1
+            cand = [x for x in v[max(0, i - 3): i + 4] if x[0] <= s and e <= x[1]]            # arrays of one table do not overlap; the sat and new tables may
+            if len(cand) >= 1:
+                best = min(cand, key=lambda x: (x[1] - x[0], x[2])); r['array_id_source'] = r['array_id']; r['array_id'] = best[2]; w.writerow(r); k += 1
+            else:
+                part = any(x[0] < e and s < x[1] for x in v[max(0, i - 3): i + 4])
+                drop.append((r['array_id'], r['chrom'], s, e, 'stretch only partly inside an array of this run' if part else 'no array of this run at the stretch'))
+    with open(out + '.dropped.tsv', 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write('array_id_source\tchrom\tstretch_start\tstretch_end\treason\n'); fh.writelines('\t'.join(map(str, x)) + '\n' for x in drop)
+    return n, k, len(drop)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); sub = ap.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('pin'); p.add_argument('--dest', required=True); p.add_argument('--src', default=''); p.add_argument('--md5', default=''); p.add_argument('--empty-ok', action='store_true'); p.add_argument('--fallback', default='', help='copied to dest only when dest does not exist yet')
@@ -47,11 +74,14 @@ def main():
     p = sub.add_parser('satlib'); p.add_argument('--out', required=True); p.add_argument('--lib', nargs='+', required=True)
     p = sub.add_parser('support'); p.add_argument('--genome', required=True); p.add_argument('--dest', required=True)
     p = sub.add_parser('gaps'); p.add_argument('--fasta', required=True); p.add_argument('--out', required=True); p.add_argument('--min-n', type=int, default=1)
+    p = sub.add_parser('rekeyseeds'); p.add_argument('--seeds', required=True); p.add_argument('--arrays', nargs='+', required=True); p.add_argument('--out', required=True)
     p = sub.add_parser('prepfasta'); p.add_argument('--src', required=True); p.add_argument('--out', required=True)
     p = sub.add_parser('concat'); p.add_argument('--src', nargs='+', required=True); p.add_argument('--dest', required=True); p.add_argument('--files', nargs='+', required=True)
     p = sub.add_parser('sizes'); p.add_argument('--fasta', required=True); p.add_argument('--out', required=True)
     a = ap.parse_args()
-    if a.cmd == 'pin':
+    if a.cmd == 'rekeyseeds':
+        n, k, d = rekey_seeds(a.seeds, a.arrays, a.out); print(f'seeds {n}: kept under the array id of this run {k}, dropped {d} (no array of this run contains the stretch; listed in {a.out}.dropped.tsv)')
+    elif a.cmd == 'pin':
         os.makedirs(os.path.dirname(a.dest) or '.', exist_ok=True)
         if a.src and os.path.exists(a.src):
             m = md5(a.src)

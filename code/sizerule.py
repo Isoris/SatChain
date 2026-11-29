@@ -61,6 +61,41 @@ def micro_motif_max(rule=None): return limits(rule)['micro_motif_max']
 def lowc_unit_max(rule=None): return limits(rule)['lowc_unit_max']
 
 
+# ---- decision EW1 (2026-11-27; coded 2026-11-29): ONE knob for the largest primitive motif of the E way. Before, three places chose it and
+# could disagree: the tract scan of e_seed_tracts.py (micro_motif_max of the size rule), the compound scan (setting e_motif_max_bp) and the
+# re-scan of gate gseeds (micro_motif_max again). All three now ask e_motif_max(). The size rule keeps its own micro_motif_max for the
+# LABELS of the fork (fork_evidence.py), which is another question.
+E_MOTIF_TARGET_MAX = 9      # EW1: the intended primitive-motif range of the E way is 1-9 bp
+E_MOTIF_BASELINE_MAX = 6    # EW1: the range the scan of record covers (1-6 bp); 7-9 bp is detected and listed, not scanned, until its controls pass
+
+
+def e_motif_max():
+    """largest primitive motif (bp) the E way treats as SCANNED: SATCHAIN_E_MOTIF_MAX_BP > settings e_motif_max_bp > micro_motif_max of the
+    active size rule (the order e_compound_scan.py had). Motifs above it up to E_MOTIF_TARGET_MAX are detected and written as not validated."""
+    v = os.environ.get('SATCHAIN_E_MOTIF_MAX_BP')
+    if not v:
+        try:
+            import sc5; v = sc5.settings().get('switches', {}).get('e_motif_max_bp')
+        except Exception: v = None
+    return int(v) if v else micro_motif_max()
+
+
+def e_motif_ext_max():
+    """EW1 follow-up (2026-11-29): the SEPARATELY controlled extension of the compound scan above e_motif_max(). 0 = off (default: the
+    calibrated baseline alone, byte-identical tables). SATCHAIN_E_MOTIF_EXT_MAX_BP > settings e_motif_ext_max_bp > 0. A value v with
+    e_motif_max() < v <= 9 scans primitive motifs of e_motif_max() + 1 .. v bp into their OWN tables (<G>_ext79_<table>.tsv), with their own
+    checkpoint, their own BH and their own planted control cells (code/c4_ext79_controls.py). It never changes e_motif_max(): the baseline
+    limit keeps one source. Any other value stops the run."""
+    v = os.environ.get('SATCHAIN_E_MOTIF_EXT_MAX_BP')
+    if v is None or v == '':
+        try:
+            import sc5; v = sc5.settings().get('switches', {}).get('e_motif_ext_max_bp')
+        except Exception: v = None
+    v = int(v) if v else 0
+    if v and not (e_motif_max() < v <= 9): raise SystemExit(f'!! e_motif_ext_max_bp = {v}: the extension must lie above e_motif_max_bp ({e_motif_max()}) and at or below 9 (0 = off)')
+    return v
+
+
 def primitive(seq, max_mismatch_share=0.0):
     """the shortest unit u such that seq is (u)n, n >= 1, up to the given share of mismatches against the period; exact by default"""
     s = seq.upper(); n = len(s)

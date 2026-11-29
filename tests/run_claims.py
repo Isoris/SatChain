@@ -2,11 +2,17 @@
 TEST with a result, so the review is a pass / fail list and not prose.
   tests/CLAIMS_RESULTS.tsv   id, claim, how it is tested, result (PASS / FAIL / NOT RUN: needs a run tree), detail
 kinds of test: unit (synthetic data, runs now), dag (on dag/stages.toml), static (on the code), tree (on a run tree: --run <root>).
-usage: python -B -P -X utf8 tests/run_claims.py [--run D:/satchain_v5.0_tests_2026-11-25/wiring_run]"""
+No run tree (no --run, or a --run folder that does not exist, or a tree in which the stage has not run): the tree claims are
+NOT RUN with the reason, never FAIL, and the exit code is not changed by them (2026-11-29). --only C42,C43 runs these claims only and
+updates only their rows of CLAIMS_RESULTS.tsv (the other rows stay as they are).
+usage: python -B -P -X utf8 tests/run_claims.py [--run D:/satchain_v5.0_tests_2026-11-25/wiring_run] [--only C42,C43,...]"""
 import argparse, collections, csv, hashlib, os, re, subprocess, sys, tempfile, tomllib
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); CODE = os.path.join(ROOT, 'code'); sys.path.insert(0, CODE)
 csv.field_size_limit(1 << 30)
-ap = argparse.ArgumentParser(); ap.add_argument('--run', default=''); A = ap.parse_args(); RUN = A.run.replace('\\', '/')
+ap = argparse.ArgumentParser(); ap.add_argument('--run', default=''); ap.add_argument('--only', default=''); A = ap.parse_args(); RUN = A.run.replace('\\', '/')
+ONLY = {x.strip() for x in A.only.split(',') if x.strip()}; NOTREE = 'needs a run tree: give --run'
+if RUN and not os.path.isdir(RUN): print(f'NOTE: run tree {RUN} does not exist: the tree claims are NOT RUN', flush=True); NOTREE = f'run tree {RUN} does not exist'; RUN = ''
+elif RUN: NOTREE = f'the run tree {RUN} does not hold the table of this claim yet (stage not run)'
 st = tomllib.load(open(os.path.join(ROOT, 'dag', 'stages.toml'), 'rb'))['stage']; by = {s['id']: s for s in st}
 def anc(i, memo={}):
     if i not in memo:
@@ -20,9 +26,10 @@ PY = [sys.executable, '-B', '-P', '-X', 'utf8']
 R = []
 def claim(cid, text, how):
     def deco(fn):
+        if ONLY and cid not in ONLY: return fn
         try:
             out = fn()
-            if out is None: R.append((cid, text, how, 'NOT RUN', 'needs a run tree: give --run'))
+            if out is None: R.append((cid, text, how, 'NOT RUN', NOTREE))
             else: R.append((cid, text, how, 'PASS' if out[0] else 'FAIL', out[1]))
         except Exception as e: R.append((cid, text, how, 'FAIL', f'{type(e).__name__}: {e}'))
         return fn
@@ -334,8 +341,10 @@ def _suite(name):
     r = subprocess.run(PY + [os.path.join(HERE, name)], capture_output=True, text=True); tail = ([l for l in r.stdout.strip().split('\n') if l.strip()] or [''])[-1]
     return r.returncode == 0, tail[:180] or ([l for l in r.stderr.strip().split('\n') if l.strip()] or [''])[-1][:180]
 
-@claim('C38', 'HOR detector unit tests pass: order by support (LG20 profile gives 6 where the first-pass rule gives 2), planted POS- / NEG- arrays, absence only with power, gate rejects tampered tables', 'unit: tests/test_hor_v50.py (synthetic)')
-def _(): return _suite('test_hor_v50.py')
+@claim('C38', 'HOR detector unit tests pass: order by support (LG20 profile gives 6 where the first-pass rule gives 2), planted POS- / NEG- arrays, absence only with power, gate rejects tampered tables', 'unit: tests/test_hor_v50.py + test_hor_v50_e2e.py + test_hor_v50_checkpoint.py (synthetic)')
+def _():      # 2026-11-29: the HOR test was split into three files (each under 5 minutes); the claim holds only when all three pass
+    res = [(_n, ) + _suite(_n) for _n in ('test_hor_v50.py', 'test_hor_v50_e2e.py', 'test_hor_v50_checkpoint.py')]
+    return all(ok for _, ok, _ in res), ' | '.join(f"{n}: {'ok' if ok else 'FAILED'} {tail[:50]}" for n, ok, tail in res)[:180]
 
 @claim('C39', 'ARCHITECTURE EVIDENCE unit tests pass: planted composite units and negatives through the unedited architecture functions, statuses, gate rejects tampered tables', 'unit: tests/test_arch_evidence.py (synthetic)')
 def _(): return _suite('test_arch_evidence.py')
@@ -346,8 +355,22 @@ def _(): return _suite('test_xsp_stress.py')
 @claim('C40','RECURRENCE unit tests pass: local / global / dispersed on planted sequences, sequential nulls, column names, gate', 'unit: tests/test_rec_v50.py (synthetic)')
 def _(): return _suite('test_rec_v50.py')
 
-with open(os.path.join(HERE, 'CLAIMS_RESULTS.tsv'), 'w', encoding='utf-8', newline='\n') as fh:
-    fh.write('id\tclaim\thow_tested\tresult\tdetail\n'); [fh.write('\t'.join(str(x).replace('\t', ' ').replace('\n', ' ') for x in r) + '\n') for r in R]
+@claim('C42', 'REPORT unit tests pass: counts first (raw beside union, registers, non-N numerator, category_cr4, 5S labels), primary non-exclusive annotation, derived exclusive view, gate greport failing on damaged copies', 'unit: tests/test_satdna_report.py (synthetic)')
+def _(): return _suite('test_satdna_report.py')
+
+@claim('C43', 'RUN x satDNA unit tests pass: both directions from one crosswalk, E copies once, every candidate module span kept, zero-length gap rows of the rejoin, gate grunfam failing on damaged copies', 'unit: tests/test_run_family.py (synthetic)')
+def _(): return _suite('test_run_family.py')
+
+@claim('C44', 'FIGURE LIBRARY unit tests pass: selection files validated, stable figure ids, four renderers on synthetic tables, a missing input is SKIPPED_MISSING_INPUT and never a drawn figure', 'unit: tests/test_figure_library.py (synthetic)')
+def _(): return _suite('test_figure_library.py') if os.path.exists(os.path.join(HERE, 'test_figure_library.py')) else (False, 'tests/test_figure_library.py missing')
+
+PRES = os.path.join(HERE, 'CLAIMS_RESULTS.tsv'); OUTR = list(R)
+if ONLY and os.path.exists(PRES):          # a partial call keeps the other rows as they are
+    new = {r[0]: r for r in R}; OUTR = []
+    for r in rd(PRES): OUTR.append(new.pop(r['id'], (r['id'], r['claim'], r['how_tested'], r['result'], r['detail'])))
+    OUTR += list(new.values())
+with open(PRES, 'w', encoding='utf-8', newline='\n') as fh:
+    fh.write('id\tclaim\thow_tested\tresult\tdetail\n'); [fh.write('\t'.join(str(x).replace('\t', ' ').replace('\n', ' ') for x in r) + '\n') for r in OUTR]
 c = collections.Counter(r[3] for r in R)
 for r in R: print(f'{r[3]:<8}{r[0]}  {r[1][:110]}\n          {r[4][:200]}')
 print(f'\n{len(R)} claims: ' + ', '.join(f'{k} {v}' for k, v in c.most_common()))

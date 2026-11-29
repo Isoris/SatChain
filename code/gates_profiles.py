@@ -22,10 +22,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gates_v50 import Gate
 csv.field_size_limit(1 << 30)
 TAB = '\t'
-STATUS = ('SUPPORTED', 'SUPPORTED_PROVISIONAL', 'NOT_DETECTED_WITH_VALIDATED_POWER', 'UNRESOLVED', 'NOT_TESTED')
-LEVELS = ('family_cross_species', 'family_within_genome', 'subfamily_within_family', 'letter_within_subfamily')
-NAMED = [('GarSat03', 'MacSat03'), ('GarSat04', 'MacSat06'), ('GarSat04', 'MacSat20001'), ('MacSat03', 'GarSat115')]
-CAPMAX = 300
+import evidence_status as ES, sat_profiles as SP
+STATUS = ES.STATUS                 # 2026-11-29: the vocabulary is imported, not copied
+LEVELS = ('family_cross_species', 'family_within_species', 'family_within_genome', 'subfamily_within_family', 'letter_within_subfamily')
+CAPMAX = max(SP.CAP, SP.CAP_LONG)  # the caps of the run (settings.toml [profiles])
+
+
+def cells_validation(D):
+    """the per-cell rule recomputed here from sat_profiles_validation_cells.tsv (author rule of 2026-11-29): overall and per feature group"""
+    pc = os.path.join(D, 'sat_profiles_validation_cells.tsv')
+    if not os.path.exists(pc): return None, {}, []
+    c = rd(pc); out = {}
+    def val(rows): return ES.validate_cells([(r['cell'], int(r['recovered_or_called']), int(r['n'])) for r in rows if r['kind'] == 'POS'], [(r['cell'], int(r['recovered_or_called']), int(r['n'])) for r in rows if r['kind'] == 'NEG'])
+    for f in sorted({r['feature'] for r in c}): out[f] = val([r for r in c if r['feature'] == f])
+    return val(c), out, c
 
 
 def rd(p):
@@ -42,11 +52,20 @@ def gprof(a):
     ctl = os.path.join(D, 'sat_profiles_controls.tsv')
     if os.path.exists(ctl):
         c = rd(ctl); bad = [r['control'] for r in c if r['result'] != 'PASS']
-        g.check(not bad and len(c) >= 10, 'controls', f'{len(c)} controls, failed: {bad or "-"}'); mv = 'VALIDATED' if not bad else 'FAILED_VALIDATION'
+        g.check(not bad and len(c) >= 10, 'controls', f'{len(c)} named controls, failed: {bad or "-"}')
+        V, VF, cells = cells_validation(D)
+        # the cells table must exist with POS- and NEG- cells for every feature group; whether the method is VALIDATED is a RESULT (INFO):
+        # a method that fails a cell keeps every profile SUPPORTED_PROVISIONAL (checked below), it does not stop the chain
+        g.check(V is not None and all(v['pos_cells'] and v['neg_categories'] for v in VF.values()) and set(VF) >= {'blocks', 'hotspots', 'consensus'}, 'validation_cells',
+                'sat_profiles_validation_cells.tsv missing' if V is None else f'{len(cells)} cells; features {sorted(VF)}')
+        mv = 'FAILED_VALIDATION' if bad else 'PROVISIONAL' if V is None else V['validation']
+        if V is not None:
+            g.say('INFO', 'method_validation', f'{mv} (per cell: {V["text"]})' + ('; failing: ' + ' | '.join(V['failing'][:5]) if V['failing'] else ''))
+            for f, v in VF.items(): g.say('INFO', f'validation_{f}', f'{v["validation"]} ({v["text"]})')
     else: g.check(False, 'controls', 'sat_profiles_controls.tsv missing'); mv = 'PROVISIONAL'
     for i, G in enumerate(a.genomes):
-        need = [f'sat_profiles_{x}_{G}.tsv' for x in ('units', 'family', 'blocks', 'partition', 'siblings', 'landscape')] + \
-               [f'sat_profiles_positions_{G}.tsv.gz', f'sat_profiles_copies_{G}.tsv.gz', f'sat_profiles_consensus_{G}.fa', f'RUN_{G}.json',
+        need = [f'sat_profiles_{x}_{G}.tsv' for x in ('units', 'family', 'blocks', 'partition', 'siblings', 'landscape', 'landscape_ext')] + \
+               [f'sat_profiles_positions_{G}.tsv.gz', f'sat_profiles_copies_{G}.tsv.gz', f'sat_profiles_heldout_{G}.tsv.gz', f'sat_profiles_consensus_{G}.fa', f'RUN_{G}.json',
                 os.path.join('_checkpoint', f'sat_profiles_{G}.complete')]
         miss = [x for x in need if not os.path.exists(os.path.join(D, x))]
         tmp = [x for x in os.listdir(D) if x.endswith('.tmp')]
@@ -58,6 +77,17 @@ def gprof(a):
         g.check(not badst and not noreason, f'status_{G}', f'{len(units)} rows {dict(collections.Counter(r["evidence_status"] for r in units))}; bad status {badst[:5]}; NOT_TESTED without reason {noreason[:5]}')
         badmv = [r['unit_id'] for r in units if r['evidence_status'] != 'NOT_TESTED' and r['method_validation'] != mv]
         g.check(not badmv, f'method_validation_{G}', f'rows whose method_validation differs from the controls ({mv}): {len(badmv)}')
+        # promotion rule: SUPPORTED only for a VALIDATED method and a unit inside the validated range (unit length, sampled copies)
+        def inr(r): return r.get('unit_bp') and r.get('sampled_copies') and SP.VALID_UNIT_BP[0] <= int(r['unit_bp']) <= SP.VALID_UNIT_BP[1] and int(r['sampled_copies']) >= SP.VALID_MIN_SAMPLE
+        badsup = [r['unit_id'] for r in units if r['evidence_status'] == 'SUPPORTED' and not r['level'].startswith('pooled') and (mv != 'VALIDATED' or not inr(r))]
+        g.check(not badsup, f'status_rule_{G}', f'SUPPORTED rows outside the rule (method VALIDATED and unit inside the validated range): {len(badsup)} {badsup[:5]}')
+        # landscape (extended): per family the three spectra add up; unprofiled families are listed, not dropped
+        lxs = collections.defaultdict(float); unp = set()
+        for r in rd(os.path.join(D, f'sat_profiles_landscape_ext_{G}.tsv')):
+            if r['scope'] == 'family' and r['metric'] in ('copy_spectrum', 'copy_spectrum_abundance_weighted', 'repeat_bp_spectrum') and r['value'] != '': lxs[(r['unit_id'], r['metric'])] += float(r['value'])
+            if r['scope'] == 'family' and r['metric'] == 'unprofiled': unp.add(r['unit_id'])
+        badx = [k for k, v in lxs.items() if abs(v - 1) > 0.01]; fam_nt = {r['unit_id'] for r in units if r['level'] == 'family' and not r['evidence_status'].startswith('SUPPORTED')}
+        g.check(not badx and fam_nt <= unp, f'landscape_ext_{G}', f'{len(lxs)} family spectra; sums off {badx[:3]}; NOT_TESTED families without an unprofiled row {sorted(fam_nt - unp)[:5]}')
         if a.defs_dirs and i < len(a.defs_dirs):
             fams = {r['family'] for r in rd(os.path.join(a.defs_dirs[i], 'classes_families.tsv')) if r['family'] not in ('', 'unsupported')}
             run = json.load(open(os.path.join(D, f'RUN_{G}.json')))
@@ -100,14 +130,16 @@ def gprof(a):
     p = os.path.join(D, 'sat_profiles_pairs.tsv')
     if os.path.exists(p):
         import re
-        okl = re.compile(r'^(family|subfamily|letter)(_(family|subfamily|letter))?_(cross_species|within_genome)$')
+        okl = re.compile(r'^(family|subfamily|letter)(_(family|subfamily|letter))?_(cross_species|within_species|within_genome)$')
         rows = rd(p); badlev = [r['level'] for r in rows if r['level'] not in LEVELS and not okl.match(r['level'])]; badc = []
         for r in rows:
             if r['aligned_columns'] in ('', None): continue
             s = sum(int(r[f'cols_{k}']) for k in ('both_conserved', 'fixed_difference', 'variable_one', 'both_variable', 'intermediate'))
             if s != int(r['aligned_columns']): badc.append((r['unit_a'], r['unit_b']))
         have = {(r['unit_a'], r['unit_b']) for r in rows} | {(r['unit_b'], r['unit_a']) for r in rows}
-        missn = [x for x in NAMED if x not in have]
+        missn = [(x[1], x[3]) for x in SP.named_pairs(a.genomes) if (x[1], x[3]) not in have]      # named pairs of the config whose two genomes are in this call
+        badps = [(r['unit_a'], r['unit_b']) for r in rows if r.get('pair_status') == 'NOT_TESTED' and not r.get('status_reason')]
+        g.check(not badps, 'pairs_status', f'{sum(1 for r in rows if r.get("pair_status") == "NOT_TESTED")} NOT_TESTED pair rows; without a reason {badps[:3]}')
         g.check(not badlev and not badc and not missn, 'pairs', f'{len(rows)} rows {dict(collections.Counter(r["level"] for r in rows))}; bad level {badlev[:3]}; class sums off {badc[:3]}; named pairs missing {missn or "-"}')
     else: g.say('INFO', 'pairs', 'sat_profiles_pairs.tsv not written yet (joint stage)')
     g.done()
@@ -115,9 +147,13 @@ def gprof(a):
 
 def main():
     ap = argparse.ArgumentParser(); sp = ap.add_subparsers(dest='cmd', required=True); x = sp.add_parser('gprof')
-    x.add_argument('--dest', required=True); x.add_argument('--genomes', nargs='+', default=['Gar', 'Mac']); x.add_argument('--tree', default='')
+    x.add_argument('--dest', required=True); x.add_argument('--genomes', nargs='+', default=None, help='default: the genomes of the config (sc5.genomes())'); x.add_argument('--tree', default='')
     x.add_argument('--defs-dirs', nargs='*')
-    a = ap.parse_args(); gprof(a)
+    a = ap.parse_args()
+    if not a.genomes:
+        import sc5
+        a.genomes = sc5.genomes()
+    gprof(a)
 
 
 if __name__ == '__main__':

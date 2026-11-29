@@ -59,6 +59,7 @@ ap.add_argument('--gene-cut', type=float, default=0.7); ap.add_argument('--unit-
 ap.add_argument('--unit-content', default='', help='59g table (file, or folder holding 59g_unit_content_<G>.tsv): pass 2, label of record = 59g decision')
 ap.add_argument('--hand-decisions', default='', help='docs/decisions/hand_decisions.tsv: author decisions, override the 59g label (pass 2)')
 ap.add_argument('--family-v46-from', default='', help='pass-1 catalogue after 59d (59_catalogue_<G>.tsv): maps each run to family_v46, the id 59g is keyed on')
+ap.add_argument('--sine-bed', default='', help='OPTIONAL (2026-11-29): BED of SINE copies (chrom, start, end; e.g. the SINE_5S annotation of the 5S lane). Without it sine_context = NOT_TESTED')
 a = ap.parse_args(); G, OUT, H, N03, HN, FAMNEW, CLUS, FUNC, FA, DEST = [getattr(a, k) for k in ('G', 'OUT', 'H', 'N03', 'HN', 'FAMNEW', 'CLUS', 'FUNC', 'FA', 'DEST')]
 os.makedirs(DEST, exist_ok=True); P = os.path.join(OUT, f'fClaHyb_{G}_satellites'); N03 = '' if N03 == '-' else N03; HN = '' if HN == '-' else HN
 # v4.9 (2026-11-19): when step 03 reduced hidden multiples (03_unit_reduction.tsv, --split-multiples), a run whose dominant class is a sub-unit
@@ -301,6 +302,20 @@ for r in rows:
     r['sequence_origin'] = CR.sequence_origin(g['sequence_axis'], g['gene_best_class']) if g else 'not_assessed'
     r['unit_subtype'] = CR.unit_subtype(r['element_class'], g['unit_organization'] if g else '')
     r['unit_te_frac'] = g['te_frac'] if g else 'NA'
+# ---- gene content of a run (2026-11-29, addendum; code/gene_content.py): kind of gene content (full gene array / satellite made of a gene
+# fragment / TE carrying gene-derived sequence), estimated gene bp against the array span, SINE context. ADDED columns: element_class,
+# sequence_origin and every other label stay as they are. Pass 1 and families without a 59g row: not_assessed.
+import gene_content as GC
+sine = collections.defaultdict(list)
+if a.sine_bed:
+    for l in open(a.sine_bed):
+        c_ = l.rstrip('\n').split('\t')
+        if len(c_) >= 3 and not l.startswith(('#', 'track')): sine[c_[0]].append((int(c_[1]), int(c_[2])))
+    for c in sine: sine[c].sort()
+    print(f'SINE intervals from {a.sine_bed}: {sum(len(v) for v in sine.values())}', file=sys.stderr)
+for r in rows:
+    g = UC.get(r['family_v46']) if FV46 else None
+    r.update(GC.gene_content(r['element_class'], r['bp'], g, (min(1.0, ov(sine, r['chrom'], r['start0'], r['end']) / max(1, r['bp'])) if a.sine_bed else None)))
 for r in rows:
     r['seq_cluster'] =clus.get(r['family'], 'none') if r['element_class'] == 'satellite' else 'na'
     r['EDTA_overlap_fraction'] = round(min(1.0, ov(te, r['chrom'], r['start0'], r['end']) / r['bp']), 3)
@@ -331,7 +346,7 @@ for r in rows: r['tier'] = tier.get(r['family'], r['element_class'].split(':')[0
 cols = ['run_id', 'subgenome', 'chrom', 'start0', 'end', 'bp', 'source', 'array_id', 'array_id_v46', 'gap_segment', 'unit_bp', 'unit_class', 'n_conf', 'n_weak', 'n_junk',
         'mean_identity_conf', 'reverse_fraction', 'run_GC', 'consensus_GC', 'G1', 'G2', 'G3', 'gates_passed', 'dominant_class', 'family', 'element_class', 'gene_flag', 'seq_cluster',
         'EDTA_overlap_fraction', 'putative_centromeric_array_L1', 'cen_candidate_ror', 'tier', 'overlap_note', 'carried_from', 'evidence',
-        'element_class_59b', 'label_source', 'unit_content_rule', 'hand_decision', 'unresolved_cause', 'sequence_origin', 'unit_subtype', 'unit_te_frac'] + (['family_v46'] if FV46 else []) + (unit_reduction.COLS if RED else [])
+        'element_class_59b', 'label_source', 'unit_content_rule', 'hand_decision', 'unresolved_cause', 'sequence_origin', 'unit_subtype', 'unit_te_frac'] + (['family_v46'] if FV46 else []) + (unit_reduction.COLS if RED else []) + GC.COLS
 for r in rows: r.setdefault('carried_from', 'none')
 with open(os.path.join(DEST, f'59_catalogue_{G}.tsv'), 'w', newline='') as fh:
     w = csv.DictWriter(fh, fieldnames=cols, delimiter='\t', lineterminator='\n', extrasaction='ignore'); w.writeheader(); w.writerows(rows)
@@ -354,7 +369,8 @@ for r in rows:
     for kk in (('source', r['source']), ('unit_class', r['unit_class']), ('element_class', r['element_class'].split(':')[0]), ('seq_cluster', r['seq_cluster']), ('tier', r['tier']),
                ('gates_passed', r['gates_passed']), ('putative_centromeric_array_L1', r['putative_centromeric_array_L1']), ('cen_candidate_ror', r['cen_candidate_ror']),
                ('overlap_note', r['overlap_note'].split(':')[0]), ('element_class_59b', r['element_class_59b'].split(':')[0]), ('label_source', r['label_source']),
-               ('unresolved_cause', r['unresolved_cause']), ('sequence_origin', r['sequence_origin']), ('unit_subtype', r['unit_subtype'])):
+               ('unresolved_cause', r['unresolved_cause']), ('sequence_origin', r['sequence_origin']), ('unit_subtype', r['unit_subtype']),
+               ('gene_call_kind', r['gene_call_kind']), ('rdna5s_kind', r['rdna5s_kind'] or 'no_5S_content'), ('sine_context', r['sine_context'])):
         S[kk] += 1; B[kk] += r['bp']
 with open(os.path.join(DEST, f'59_summary_{G}.tsv'), 'w') as fh:
     fh.write('kind\tvalue\tn_runs\tMb\n')
@@ -362,6 +378,8 @@ with open(os.path.join(DEST, f'59_summary_{G}.tsv'), 'w') as fh:
 # ---- 45S rDNA (author choice E): barrnap 18S / 5.8S / 28S coordinates, one record per genome; L1 location only, no new method.
 #      The 45S unit (> 10 kb) is longer than any SatChain scan looks for and the assembly holds collapsed copies: the record says so.
 feats45, rec45 = ga.rdna45s(G, OVL)
+# 2026-11-29 (addendum, W29): the 45S record is a span of GENE CALLS (barrnap features and their loci), not the span of the 45S array
+rec45['span_kind'] = 'gene_call_span'; rec45['span_note'] = 'coordinates of barrnap 18S / 5.8S / 28S calls and of the loci they form; NOT the span of the 45S array: its ends, the u5 unit and the long-spacer class are not measured by this step'
 with open(os.path.join(DEST, f'59_rDNA45S_{G}.tsv'), 'w', newline='') as fh:
     w = csv.DictWriter(fh, fieldnames=list(feats45[0]) if feats45 else ['chrom'], delimiter='\t', lineterminator='\n'); w.writeheader(); w.writerows(feats45)
 with open(os.path.join(DEST, f'59_rDNA45S_record_{G}.tsv'), 'w', newline='') as fh:

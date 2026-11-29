@@ -12,6 +12,8 @@ Outputs in <dir>: multi_family_units.tsv (one row per run), detector_multi_famil
 usage: python -E -P multi_family_units.py <dir> [--root V] [--defs V/denovo_final_2026-11-17]
 """
 import os as _os5, sys as _sys5; _sys5.path.insert(0, _os5.path.dirname(_os5.path.abspath(__file__))); import sc5   # v5.0: genomes and paths from config
+import random
+import module_order as MO      # decision AR6: the shared ordered-token engine
 import sys, os, csv, argparse, collections, bisect
 csv.field_size_limit(1 << 30)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -42,7 +44,6 @@ def main():
                     s, e = int(f[iS]), int(f[iE]); mid = (s + e) // 2; i = bisect.bisect_right(idx[c], mid) - 1
                     if i < 0: continue
                     r = by[c][i]
-                    if mid >= int(r['end']) or not r['locus_id'].startswith(f[iA].split('~')[0][:3]) and False: continue
                     if mid >= int(r['end']): continue
                     o = ORI.get((f[iA], f[iM])); fam = o['family'] if (o and not o['family'].startswith('new:') and o['family'] not in ('unsupported', 'unassigned')) else 'class:' + f[iA] + '|' + f[iM]
                     st = AA.mul(f[iT], o['orient']) if (o and o['orient'] != '.') else f[iT]; r['_c'].append((s, e, fam, st, (o or {}).get('letter', '')))
@@ -62,7 +63,12 @@ def main():
                 if 0 <= y[0] - x[1] <= TH['MAX_GAP'] and x[2] != y[2]: pairs[(x[2], y[2], 'same strand' if x[3] == y[3] else 'opposite strand')] += 1
             fs = collections.defaultdict(collections.Counter)
             for c in cp: fs[c[2]][rel(c[3])] += 1
-            OUT.append(dict(genome=G, chrom=r['chrom'], locus_id=r['locus_id'], arch_class=r['arch_class'], run_start0=r['start0'], run_end=r['end'], run_bp=r['bp'], catalogue_family=r['family'], confident_copies=len(cp), n_families=len(fam),
+            # decision AR6 (2026-11-29): order-aware score of the run beside the lag motif: the family string of the run (consecutive copies of one
+            # family and strand collapsed) aligned to itself against orders of the same composition (module_order.py, the shared engine)
+            orr = MO.order_recurrence([MO.label(t_) for t_ in MO.tokens_from_copies(cp)], random.Random(f"mfu|{G}|{r['chrom']}|{r['start0']}"))
+            OUT.append(dict(order_tokens=orr['n_tokens'], order_labels=orr['n_labels'], order_tested='yes' if orr['tested'] else 'no', order_passed=('yes' if orr['passed'] else 'no') if orr['tested'] else '', order_score=orr['score'],
+                            order_null_median=orr['null_median'], order_p=orr['p'], order_null=orr['null'], order_aligned_pairs=orr['n_pairs'], order_pair_labels=orr['n_pair_labels'], order_reason=orr['reason'],
+                            genome=G, chrom=r['chrom'], locus_id=r['locus_id'], arch_class=r['arch_class'], run_start0=r['start0'], run_end=r['end'], run_bp=r['bp'], catalogue_family=r['family'], confident_copies=len(cp), n_families=len(fam),
                             families=';'.join(f"{x}:{n / len(cp):.2f}:{fs[x].most_common(1)[0][0]}" for x, n in fam.most_common(8)), motif_period_copies=per, motif_lag_match=round(best[0], 3), motif=motif,
                             motif_bp=(round(per * (int(cp[-1][1]) - int(cp[0][0])) / len(cp)) if per else ''), families_on_opposite_strand=sum(1 for x in fam if fs[x].most_common(1)[0][0] == 'opposite strand'),
                             top_pairs=';'.join(f'{x}>{y}:{s}:{n}' for (x, y, s), n in pairs.most_common(4))))

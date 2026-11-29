@@ -17,6 +17,9 @@ gapcut = "{run}/gapcut_v50"
 defs_final = "{run}/denovo_final_v50"
 arch = "{run}/architecture_v50"
 hand_decisions_mapped = "{run}/run_inputs/hand_decisions_mapped.tsv"
+arch_phase_b = "{run}/architecture_v50_phaseB"                           # ADDED 2026-11-30 (lane WIRING, decision RC4 phase B): the WIDER locus table of the recurrence phase B (stage rec_loci_B); never the architecture folder of record
+rec_benchmark_acceptance = "{run}/run_inputs/rec_benchmark_acceptance.txt"   # ADDED 2026-11-30 (lane WIRING, decision RC9, item SAT.RC9.I009): the author's acceptance of the token benchmark, plain `key: value` lines (accepted_by, date, phases = A or A,B or A,B,C, benchmark, note).
+                                                                         # The token stages rec_tokens (A), rec_tokens_B, rec_tokens_C refuse to start (exit 4) until it exists and lists their phase (code/rec_phase_tools.py gate). No worker writes this file.
 
 # shared inputs that no stage of the chain produces (declared here so that the dry-run can check them)
 func_root = "F:/data/fClaHyb_func_annotation_v1.0"                       # annotation root in the standard layout (genomes may override with func_dir)
@@ -27,14 +30,35 @@ array_levels = "F:/data/SatChain_classify/benchmarks/array_definition_2026-10-27
 rte_hits = "F:/data/satellite_FISH/LTR_MacSat03_2026-10-22/split/rte_genome_hits_both.tsv"
 insert_hits = "F:/data/satellite_FISH/LTR_MacSat03_2026-10-22/insert/{G}.insert_hits.tsv"
 v46_index = "F:/data/satellite_FISH/LTR_MacSat03_2026-10-22/figure/diagnostics/centromeres/index.tsv"
-v46_types = "F:/data/SatChain/benchmarks/array_definition_2026-10-27/array_types_rlvl2_{G}.tsv"
-te_joint_library = "D:/TE_joint_library_2026-11-23"                      # existing joint TE library (four EDTA libraries); linked, never rebuilt here
+assembly_exclude_bed = "F:/data/manuscript_ready/_assembly/known_assembly_duplicates_2026-10-31.bed"     # ADDED 2026-11-29: assembly intervals the final tables exclude (Gar LG15 copy of LG03: N in v1.0.1; Mac LG15 copy of LG11: NOT masked yet, so this BED is what keeps it out)
+v46_types = "F:/data/SatChain_classify/benchmarks/array_definition_2026-10-27/array_types_rlvl2_{G}.tsv"     # FIXED 2026-11-29: the old path (F:/data/SatChain/benchmarks/...) does not exist and the table was read as empty
+rdna5s_l02 = "D:/5S_kmer_pilot_2026-11-28/L02_5S_by_satDNA_family/RESULTS"   # ADDED 2026-11-30 (lane WIRING): tables of the 5S lane (T02 / T03 / T04) that code/rdna5s_classify.py reads (stage rdna5s_classify, state decision). They were made on the families of the v4.9 run: a de novo run needs that scan again before the stage can be switched on
+te_joint_library = "D:/TE_joint_library_2026-11-23"                    # existing joint TE library (four EDTA libraries); linked, never rebuilt here
 levels_table = "{root}/docs/levels/SatChain_levels.tsv"                  # the author's key table of levels (moved into the tree from the v4.8 tree)
 # previous releases, read only: version comparisons and the naming continuity
 names_prev = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15/denovo_final_2026-11-17"   # definitions whose family names are kept where the sequence is the same
 v45_out_root = "F:/data/satellite_FISH/pipeline_v4_5_fixed/out"            # v4.5 tables still read by the IGV stage (telomere blocks)
 prev_tree = "F:/data/satellite_FISH/satchain_v4.9_2026-11-18"
 old_tree = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15"
+
+[inputs_excluding]
+# tools/make_inputs_excluding.py: a second pinned-input set without the rows inside excluded assembly intervals (ADDED 2026-11-29).
+# Gar: LG15 1,806,486-4,039,272 is N in fClaHyb v1.0.1 (assembly duplicate of LG03, author 2026-11-29). Mac: LG15 26,034,390-26,947,880 is
+# NOT masked in v1.0.1 (it waits for a read test): its pinned rows are removed here, but stages that scan the Mac FASTA itself can
+# still report sequence there, so the Mac exclusion is complete only when a masked Mac FASTA exists or the final tables are filtered.
+src = "F:/data/satellite_FISH/satchain_v5.0/inputs"
+out = "D:/satchain_inputs_v1.0.2_2026-11-29"
+exclude = ["D:/fClaHyb_v1.0.2_2026-11-29/MASK_INTERVALS_v1.0.2.bed", "F:/data/manuscript_ready/_assembly/known_assembly_duplicates_2026-10-31.bed"]
+genomes = ["Gar", "Mac"]
+scan = { Gar = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15/scan57/scan57_Gar_job0.tsv", Mac = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15/scan57/scan57_Mac_job0.tsv" }
+
+[gates]
+# Gate items the author accepts for this run although they fail (written FAIL(ACCEPTED), with the reason, in the gate log and JSON).
+# ADDED 2026-11-29 (F0 inventory item 11): gdefs compares the family / subfamily / letter counts with the older runs within 0.9-1.1 x;
+# a run on changed definitions or on a corrected assembly can leave that range by design. Nothing is accepted by default: the author
+# reads the numbers in logs/gate_gdefs.txt, then lists the item here with the reason. Same effect as SATCHAIN_GATE_ACCEPT, but recorded.
+# example: accept = [{ item = "gdefs_families_Gar", reason = "assembly v1.0.1: LG15 copy masked", by = "author", date = "2026-12-01" }]
+accept = []
 
 [switches]
 # ---- the size rule of the fork (code/sizerule.py): "legacy_v49" = the limits the code had; "design" = the author's limits. DECISION D1.
@@ -46,7 +70,10 @@ size_rule = "legacy_v49"
 report_views = "all"
 # ---- final composition report (code/satdna_report.py): order in which a base covered by several kinds is counted ONCE in the exclusive
 #      table (the union table counts each kind on its own). Add E_element to the list to count E elements in the exclusive sum.
-report_priority = "gene_array,monomer_satellite,compound_module,motif_tract,unresolved"
+report_priority = "gene_array,monomer_satellite,compound_module,motif_tract,unresolved"     # PROPOSAL, decision CR1 is OPEN: the order of the exclusive view is not approved; the counts (.counts.tsv, union lines) do not depend on it
+# ---- report: confident copies of a catalogue run from which its tandem organisation counts as established (decision CR4: an 'unresolved'
+#      run at or above it is category_cr4 = unclassified_tandem_repeat, below it stays unresolved). The kind of a run never depends on it.
+report_tandem_min_conf = 3          # PROPOSAL (decision CR4 fixes no number); read by code/satdna_report.py (TANDEM_MIN_CONF)
 # ---- definitions, settings of the final build (author decision 2026-11-18)
 lengthfirst = 2
 anchor = 0
@@ -58,9 +85,29 @@ hand_review_families = "MacSat06 MacSat168"
 genearray_eligible = 0              # SATCHAIN_GENEARRAY_ELIGIBLE for runs_of_record.py (gene arrays are not centromere candidates)
 library_version = "1.1.0"           # export_library_v1.py refuses an existing release folder: a new run needs a new version
 # ---- E path (compound scan): largest primitive motif scanned, in bp. 6 = what v4.9 scanned (families named Micro); DECISION D2.
-e_motif_max_bp = 6
+e_motif_max_bp = 6                  # EW1 (2026-11-29): the ONE motif limit of the E way (seed stage, compound scan, gate gseeds: sizerule.e_motif_max). 6 = the scanned range of record; 7-9 bp tracts are detected
+                                    # and listed as NOT_VALIDATED (e_tracts_not_validated.tsv, <G>_seeds_not_scanned.tsv). Set 9 only when the 7-9 bp controls of a run are accepted (target of the decision: 1-9 bp).
+e_motif_ext_max_bp = 0              # EW1 follow-up (2026-11-29): 0 = off (the calibrated 1-6 bp baseline alone; tables byte-identical). 9 = ALSO scan primitive motifs of 7-9 bp into their OWN tables (<G>_ext79_<table>.tsv),
+                                    # own checkpoint, own BH, own planted control cells per motif length (c4_ext79_controls.py -> ext79_validation.tsv). Nothing of 7-9 bp is promoted unless its own cells validate (gate gpromote).
+e_imperfect_seeds = 0               # EW2 (2026-11-29): 0 = the seeds of the exact tract scan (baseline); 1 = imperfect tract candidates (e_tracts_imperfect.tsv) are a seed source too. The detector's tolerances are PROPOSALS.
 e_min_seed_bp = 0
 e_calib_workers = 2                 # worker processes of c4_calibrate.py (units seeded from their own key since 2026-11-27, so the result does not depend on it)
+# ---- recurrence phases B and C (ADDED 2026-11-30, lane WIRING; decisions RC4, RC9). The schedule is the one of record (settings [recurrence] mc_schedule); nothing here chooses a power option.
+rec_phase_b_min_locus_bp = 0        # PROPOSAL (RC4 says "every eligible architecture locus" and fixes no floor): run bp a locus needs to enter the phase-B locus table. 0 = every locus that holds a run; the token step itself writes NOT_TESTED with the reason for a locus it cannot test. 10000 would repeat phase A
+rec_phase_b_max_seconds = 14400     # PROPOSAL: wall-time budget of the phase-B token step = the 4-hour limit of one execution step (author rule 2026-11-29). Projected need at 1,500 loci per genome: about 25 h (receipt F8): what is not finished is budget_censored (UNRESOLVED / NOT_TESTED) and the step resumes from its checkpoint when run again
+rec_phase_c_max_seconds = 14400     # PROPOSAL: the same budget for the phase-C token step (within-genome pairs of phase A again + the cross-genome pairs)
+
+[stages]
+# ADDED 2026-12-01 (lane DRIVERREQ; request 2 of receipt WIRING): optional / decision stages switched ON for every call on this tree, by id
+# (the recorded form of `--with`; a retired or unknown id stops the driver). PROPOSAL for the rerun, reversible (coordinator decision 25 of
+# 2026-12-01: "sat_profiles_robust and sat_profiles_scoring run in the rerun"); [] = only the wired stages, as before 2026-12-01.
+# NOT listed: rdna5s_classify (decision 25 wants it on, but its 5S per-copy tables must first be made again on the new run: no stage does that).
+enable = ["sat_profiles_robust", "sat_profiles_scoring"]
+
+[freeze]
+# ADDED 2026-12-01 (lane DRIVERREQ; coordinator decision 25). Read by code/satchain_v5.py and tools/freeze_lib.py.
+configs_of_record = ["config/genomes_v102.toml"]     # every `run` on one of these genome configs needs a freeze manifest (exit 8 without; --no-freeze = the way back for a temporary run root). The same file as tools/freeze_checklist.py CONFIG_OF_RECORD
+min_free_gb = 100                                    # PROPOSAL (decision 25): free space the run-root drive must have for the readiness line `resources`; --min-free-gb N overrides, a negative value judges nothing
 
 [xsp]
 # cross-species library (code/xsp_library.py): (identity %, reciprocal coverage) per edge type; k-mer prefilter
@@ -84,3 +131,125 @@ collinear_min_cover = 0.2                  # share of each unit covered by the c
 collinear_min_tau = 0.9                    # Kendall tau of unique anchors (ignored when fewer than 4 unique anchors)
 collinear_max_gap_events_per_225bp = 12    # gap events allowed per 225 bp of the shorter unit (12 for units up to 225 bp)
 collinear_rotation_window = 2              # rotations tried around the start and the end of the circular alignment for identity_full_count
+# ADDED 2026-11-29 (lane F9, decisions XS3 XS4 XS5 XS6). Every value below is a PROPOSAL (no decision fixes it); the defaults leave the
+# edges and the global ids of the 2026-11-27 code unchanged (tests/test_xsp_stress.py, default-reading md5).
+rescue_k = []                              # XS5: second retrieval pass at smaller k for units with few candidates, e.g. [6, 4]; [] = off (k = 8 only, the regression baseline)
+rescue_min_shared = 0.30                   # XS5: shared k-mer share needed in the rescue pass
+rescue_max_candidates = 20                 # XS5: rescue candidates per level
+rescue_below = 5                           # XS5: a level is rescued when the k = 8 pass gave fewer candidates than this
+profile_k = [4, 6, 8]                      # XS5: k values of the shared k-mer profile written per edge (column kmer_shares); retrieval evidence only
+offset_len_tolerance = 0.05                # XS3: the phase-offset fraction is written when the two unit lengths differ by at most this share
+offset_flag_1 = 0.10                       # XS3: descriptive review tier (offset_flag_10); never splits or merges a family
+offset_flag_2 = 0.20                       # XS3: descriptive review tier (offset_flag_20)
+subfamily_global_ids = false               # XS4: optional global subfamily ids (SATS...), founder rule inside one global family; off
+short_unit_bp = 50                         # XS6: units below this are the 'short' validation stratum (planted 30-bp set), the others 'long' (225-bp set)
+
+[profiles]
+# copy profiles (code/sat_profiles.py). ADDED 2026-11-29 (lane F2, decisions PR1-PR5). The first block = the baseline numbers of decision PR2
+# (kept; change only on a demonstrated benefit). The second block = PROPOSALS (no decision fixes them). Key = the constant in lower case;
+# an unknown key stops the run.
+cap = 300                                  # sampled copies per unit
+cap_long = 100                             # sampled copies per unit longer than long_bp
+long_bp = 1000
+pool = 300                                 # copies kept per class while the copy table is streamed
+min_copies = 30                            # usable copies needed for a profile (below: NOT_TESTED with the count)
+min_unit = 10                              # bp
+len_lo = 0.5                               # copy length range, x unit length
+len_hi = 2.0
+cons_div = 0.05                            # conserved column / block
+var_div = 0.20                             # variable column / block
+fix_div = 0.10                             # diagnostic column (each group near-invariant)
+score_match = 2                            # alignment scheme of the profiles (decision PR4: NOT a validated choice; compare schemes with
+score_mismatch = -3                        # code/sat_profiles_scoring.py calibrate; the scheme is written in every unit row)
+score_open = 5
+score_extend = 2
+left_norm = false                          # PROPOSAL: left-normalise equivalent gap placements
+phase_tol = 1                              # PROPOSAL (PR3): starts of equally good rotations within 1 bp are one phase
+anchor_tol = 2                             # PROPOSAL (PR3): an anchor agrees with a rotation within 2 bp
+phase_ambig_share = 0.5                    # PROPOSAL (PR3): share of phase-ambiguous copies that makes a unit PROFILE_AVAILABLE_PHASE_AMBIGUOUS
+repcons_disc = 0.05                        # PROPOSAL (PR1): representative vs consensus pair identity difference that is flagged
+heldout_n = 20                             # PROPOSAL (PR1, XS6): held-out copies written per family
+pairs_n = 200                              # PROPOSAL (PR5): copy pairs for the within-unit pairwise divergence
+boot_n = 199                               # PROPOSAL (PR5): array-bootstrap draws (<= 499)
+boot_min_arrays = 5
+valid_unit_bp = [100, 400]                 # PROPOSAL (PR2): unit lengths of the planted validation cells; outside: SUPPORTED_PROVISIONAL
+valid_min_sample = 60                      # PROPOSAL (PR2): sampled copies of the smallest planted validation cell
+# named pairs compared whatever the library links (were hard-coded in sat_profiles.py and gates_profiles.py). Names are kept by sequence
+# (defs1 famcirc, defs3b), so a de novo run may not hold them: a missing unit gives a NOT_TESTED row, never a gate failure.
+named_pairs = ["Gar:GarSat03|Mac:MacSat03", "Gar:GarSat04|Mac:MacSat06", "Gar:GarSat04|Mac:MacSat20001", "Mac:MacSat03|Gar:GarSat115",
+               "Gar:GarSat03|Mac:MacSat03.V1.L06", "Gar:GarSat03.V1.L01|Mac:MacSat03.V1.L06"]
+
+[recurrence]
+# recurrence lane (code/rec_common.py setting(); SATCHAIN_REC_<KEY> in the environment wins). Added 2026-11-29 (decisions RC1-RC9).
+# Every value marked PROPOSAL is not an approved threshold: it is listed in RECEIPT_F-C01_F8 under "open decisions".
+token_level = "coarse"                     # RC1: annotation level of the token stream: "coarse" | "fine" | "all" (all = the flat stream of 2026-11-26)
+global_inverted_hold = true                # RC7: GLOBAL-inverted rows keep their values but are never a validated call or a validated absence; false only on the author's decision
+exact_enumeration = true                   # RC5: CN null by enumeration of the orders of B when their number is <= exact_max_orders
+exact_max_orders = 120                     # PROPOSAL (RC5): 120 = up to 5 components (720 = up to 6 costs up to 0.2 s per pair)
+bsi_tc_domain_share = 0.5                  # PROPOSAL (RC6): a block is explained by shared tandem sequence when >= this share of both its sides lies in tandem domains
+locus_selection_rule = "every locus of the architecture locus table of the run ({s.arch}/loci.tsv: >= 10 kb of runs, or the candidate centromere array of a chromosome; rule of array_architecture.py)"   # RC4: written in LOCUS_MANIFEST
+long_unit_min_bp = 3000                    # PROPOSAL (RC2): smallest unit of the long-unit GLOBAL test
+long_null_segment_bp = 500                 # PROPOSAL (RC2): segment length of its permutation null
+global_long_min_cov = 0.5                  # PROPOSAL (RC2): fraction of the locus explained needed for the call
+global_long_min_copies = 3                 # PROPOSAL (RC2)
+order_groups_null = "adjacency"            # PROPOSAL (RC5 grouped test): "adjacency" (orders with the same kind of equal-label neighbours as observed) | "free"
+order_groups_max_components = 12           # PROPOSAL (RC5): a short structure has at most this many components
+order_groups_min_loci = 3                  # PROPOSAL (RC5): loci a group needs
+order_groups_hard_negatives = true         # PROPOSAL (RC5): the same-vocabulary and alternating-dominant negatives enter the validation
+# Monte-Carlo schedule of the token nulls (2026-11-29 night, author decision 2.2: valid sequential procedure, undecided kept)
+mc_schedule = "sequential_ci"              # "sequential_ci" = intervals + BH on the bounds (Gandy and Hahn 2014 type; decided / undecided) | "tail499" = rounds 99 / 499 + tail P (the schedule of 2026-11-29 day)
+seq_looks = "24,99,499,1999,4999,9999,19999,49999,99999,199999"   # PROPOSAL: cumulative draws at the looks (fixed before the run)
+seq_error = 0.01                           # PROPOSAL: probability, per BH family, that any decided statistic differs from BH on the exact P
+seq_always_draws = 9999                    # PROPOSAL: an undecided statistic always gets the looks up to this many draws; later looks only when they can certify one more rejection
+seq_max_cell_draws = 4e8                   # PROPOSAL (cost rule): draws x DP cells of a pair per null; its last look is the largest within it, never below 499 draws
+seq_control_max_draws = 19999              # PROPOSAL: largest look of a planted control pair
+# F8c (2026-11-29, after the verifier's review of lane F8)
+seq_budget_chunk_cell_draws = 2e7          # PROPOSAL: draws x DP cells of one numpy chunk of null draws; the wall-time deadline is checked before every chunk (never fewer than 16 draws per chunk)
+seq_budget_margin_seconds = 30             # PROPOSAL: stated margin of the DRAWING of the token step under sequential_ci: the null draws of the loci and (F8d) the planted pairs, within and across genomes, stop at most this long after --max-seconds (one deadline; planted pairs not finished make their index x size group PROVISIONAL unless a finished cell already fails: a failure stands). Not covered: token table, BH, tables and reports of the step (seconds), and the non-default rounds schedules. Measured: budget_overrun_seconds, step_overrun_seconds, seconds_controls in TIMING_tokens / RUN_REPORT_tokens
+control_min_tested_share = 0.5             # PROPOSAL: a NEG- control cell with fewer TESTED planted cases than this share of the planted ones makes the validation PROVISIONAL (false-call rate = called / tested); a negative value restores called / planted (before F8c). OPEN: NEG- types untestable by design (unrelated, one-label-pair) then keep their cells PROVISIONAL
+order_groups_tail_decides = false          # NON-DEFAULT when true: the group test reads an unresolved P from the fitted exponential tail (an extrapolation); such families are labelled bh_q_tail_mode and never above SUPPORTED_PROVISIONAL
+
+[nonb]
+# non-B DNA lane F6 (code/nonb_common.py params(); added 2026-11-30; spec E_MODULE_NONB_DNA_STRUCTURE_PREDICTION_SPEC_2026-11-28).
+# EVERY value is a PROPOSAL from the methods survey of 2026-11-30 (REPORT_nonB_methods_survey_2026-11-30.md), none is approved: all are
+# listed in RECEIPT_F-C01_F6 under "open decisions". The full list with the source of each constant is nonb_common.DEFAULTS / SOURCES;
+# a key written here overrides its default. A change of a DETECTOR value changes the parameter-set id (NONB_PS<version>_<hash>) and
+# starts a new cache: results of two parameter sets never mix (decision PR4).
+g4h_window = 25                            # PROPOSAL G4Hunter window (Bedrat et al. 2016)
+g4h_thresholds = [1.2, 1.5]                # PROPOSAL both reported side by side; which one (or pqsfinder) is an open question of the survey
+grun_spacer_max = 7                        # PROPOSAL non-B DB G-run rule: >= 4 runs of >= 3 G, spacer 1-7
+im_spacer_max = 12                         # PROPOSAL iM-Seeker candidate rule (C>=3 N1-12)3 C>=3
+z_threshold = 50.0                         # PROPOSAL ZSeeker score threshold (weights: GC 7, GT/AC 1.25, AT 0.5; in nonb_common.DEFAULTS)
+zapr_min_len = 10                          # PROPOSAL non-B DB Z rule: alternating purine-pyrimidine >= 10 nt, AT / TA excluded
+ir_min_arm = 6                             # PROPOSAL non-B gfa inverted repeats: arms >= 6, spacer <= ir_max_spacer; cruciform subset spacer <= 4
+ir_max_spacer = 100
+mr_min_arm = 10                            # PROPOSAL non-B gfa mirror repeats: arms >= 10, spacer <= 100; triplex subset spacer < 8
+triplex_min_purity = 0.90                  # PROPOSAL the paper's "> 90 % pyrimidines on one strand"; the gfa option -minTriplexYRpercent 10 is ambiguous against it (OPEN)
+dr_min_unit = 10                           # PROPOSAL non-B gfa direct repeats 10-300 nt, spacer <= 100 (slipped = spacer 0); element / module scale only
+str_min_bp = 8                             # PROPOSAL non-B gfa STR: unit 1-9, >= 8 bp; also reported at >= str_min_bp_alt
+str_min_bp_alt = 10                        # PROPOSAL Smeds et al. 2025
+telo_min_bp = 12                           # PROPOSAL telomeric repeat flag: >= 12 bp of (TTAGGG)n / (CCCTAA)n
+flanks = [50, 100, 200]                    # PROPOSAL junction-window flanks (spec: pilot 50 / 100 / 200 bp)
+variant_sample_per_family = 200            # PROPOSAL VARIANT tier: copies sampled per E family / module group (stratified over loci and arrangements)
+end_fractions = [0.10, 0.05, 0.15]         # PROPOSAL end-proximal = midpoint in the first / last fraction of the chromosome (first value primary); the definition is OPEN
+end_gap_bp = 10000                         # PROPOSAL an end with an assembly gap within this distance is an unknown end (no confident terminal label)
+placed_chrom_regex = "(^|_)(LG|chr|Chr)[0-9A-Za-z]+$"   # PROPOSAL names of placed chromosomes (LG01, C_gar_LG01); anything else is an unplaced scaffold; the telomere table's own placed_chromosome column wins (F6b)
+end_assembly_end_sensitivity = true        # PROPOSAL (F6b): beside the primary comparison on ends WITH a validated telomere boundary, one labelled sensitivity run on all assembly ends (never a call)
+str_copies_readings = [2, 3]               # PROPOSAL (F6b): STR copy minimum, BOTH readings are tracks (2 full units: the lane's reading of the gfa options; 3 copies: non-B DB text)
+end_permutations = 499                     # author rule: at most 499 draws; the P is the counted one (no fitted tail decides a call)
+deep_temperature_c = 37.0                  # PROPOSAL DEEP tier (ViennaRNA, DNA parameters Mathews 2004): temperature
+deep_sodium_molar = 1.021                  # PROPOSAL ViennaRNA's default sodium; a physiological value has to be set and justified by the author (OPEN)
+deep_max_bp = 500                          # PROPOSAL selected candidates only (1.5 s at 500 bp, 39 s at 2 kb in the survey)
+reference_checked_tracks = []              # tracks compared with their reference tool AND accepted by the author; empty = every row of the lane is at most SUPPORTED_PROVISIONAL (gate gnonb)
+
+[profile_anchors]
+# phase anchors of short-unit copies (code/profile_anchors.py; ADDED 2026-11-30, lane WIRING; decision PR3). EVERY value is a PROPOSAL (the decision
+# fixes none); they are listed in RECEIPT_F-C01_WIRING under "open decisions". The module holds the same defaults; an unknown key stops the run.
+unit_bp = [10, 49]                         # PROPOSAL: unit lengths (copy_unit_bp of the tract x copy link table) for which anchors are built: the short units of decision PR3
+min_tract_bp = 6                           # PROPOSAL: an exact motif tract of the unit / copy counts from this length ...
+min_tract_periods = 3                      # ... and from this many motif periods (the larger of the two)
+position_tolerance_bp = 2                  # PROPOSAL: the tract must lie within this distance of the offsets the link table gives
+max_tract_length_difference_bp = 0         # PROPOSAL: tract length in the copy minus in the unit; above it the junction is shiftable and no anchor is written (planted cells 2026-11-30: with 2 bp allowed, 7.5 % false certainty at 10-bp units)
+flank_bp = 6                               # PROPOSAL: bases beside the tract compared with those beside the unit's tract (ungapped), on both sides
+min_flank_bp = 3                           # PROPOSAL: bases of the copy needed on each side of the tract (a tract at the copy border is an arbitrary monomer cut)
+flank_max_mismatch = 1                     # PROPOSAL: mismatches allowed per side (planted cells 2026-11-30: without the flank test a tract moved inside the copy gave 20-37 % false certainty)

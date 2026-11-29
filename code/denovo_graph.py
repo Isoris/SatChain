@@ -46,17 +46,28 @@ def markov(s, rng):
     out = [rng.choice(s)]
     while len(out) < len(s): out.append(rng.choice(nx[out[-1]]))
     return ''.join(out)
+def sdirs(G, R):
+    """the step-03 folders (existing set, new set) of a genome, from the genome config (sc5: the prefix of the genome) and no longer a
+    fixed 'fClaHyb_<G>' (2026-11-29, RUN1: any configured genome); a genome that is not in the config keeps the old pattern"""
+    import os, sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path: sys.path.insert(0, here)      # the driver runs python -P: the script folder is not on the path
+    import sc5
+    try: return sc5.out_dir(G, R), sc5.new_dir(G, R)
+    except (KeyError, FileNotFoundError): return f'{R}/out/fClaHyb_{G}_satellites', f'{R}/new03_{G}'
 def support_table(G, out):
     p = f'{out}/support.tsv'
     if os.path.exists(p): return list(csv.DictReader(open(p), delimiter='\t'))
     rows = []
-    for st, d in (('existing', f'{R}/out/fClaHyb_{G}_satellites'), ('new', f'{R}/new03_{G}')):
-        cnt = collections.defaultdict(lambda: [0, 0, 0, 0])
+    acc = []       # 2026-11-29 (RUN1): every copy row of step 03 is accounted for, with the reason when it is not counted
+    for st, d in zip(('existing', 'new'), sdirs(G, R)):
+        cnt = collections.defaultdict(lambda: [0, 0, 0, 0]); nrow = nbad = 0
         with open(d + '/03_monomer_copies.tsv', newline='') as fh:
             rd = csv.reader(fh, delimiter='\t'); h = next(rd); ia, ic, il, ii = [h.index(x) for x in ('array_id', 'monomer_class', 'observed_length_bp', 'best_alignment_identity')]
             for r in rd:
+                nrow += 1
                 try: L = int(r[il]); v = float(r[ii])
-                except ValueError: continue
+                except ValueError: nbad += 1; continue
                 c = cnt[(r[ia], r[ic])]; c[0] += 1; c[1] += L
                 if v >= GOOD: c[2] += 1; c[3] += L
         for r in csv.DictReader(open(d + '/03_array_consensus.tsv'), delimiter='\t'):
@@ -79,9 +90,17 @@ def support_table(G, out):
                     rows.append(dict(array_id=r['array_id'], monomer_class=cl, set=st, kind=cl[0], length_bp=len(sq), copies=c[0], bp=c[1],
                                      good_copies=c[2], good_bp=c[3], N_share=round(sq.count('N') / max(1, len(sq)), 3), sequence=sq))
         missing = [k for k, v in cnt.items() if k not in have and v[2] > 0]
+        tot = sum(v[0] for v in cnt.values()); good = sum(v[2] for v in cnt.values()); nocons = sum(v[0] for k, v in cnt.items() if k not in have)
+        acc += [dict(genome=G, set=st, item='copy rows in 03_monomer_copies.tsv', copies=nrow, reason=''),
+                dict(genome=G, set=st, item='counted in support.tsv (copies)', copies=tot - nocons, reason='every copy with a numeric length and identity, any unit length, any class kind'),
+                dict(genome=G, set=st, item='of these: confident copies (good_copies)', copies=good - sum(v[2] for k, v in cnt.items() if k not in have), reason=f'best_alignment_identity >= {GOOD}'),
+                dict(genome=G, set=st, item='not counted: no numeric length or identity', copies=nbad, reason='observed_length_bp or best_alignment_identity is not a number'),
+                dict(genome=G, set=st, item='not counted: class without a consensus', copies=nocons, reason='the (array, class) of the copy has no row in 03_array_consensus.tsv and no sub-unit slot')]
         if missing: print(f'    {G} {st}: {len(missing)} classes with confident copies but no consensus (e.g. {missing[:3]})', flush=True)
     with open(p, 'w', newline='') as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]), delimiter='\t', lineterminator='\n'); w.writeheader(); w.writerows(rows)
+    with open(f'{out}/copy_accounting.tsv', 'w', newline='') as fh:      # the class-level exclusions (support filter of defs 1) are in classes_families.tsv: family = unsupported
+        w = csv.DictWriter(fh, fieldnames=['genome', 'set', 'item', 'copies', 'reason'], delimiter='\t', lineterminator='\n'); w.writeheader(); w.writerows(acc)
     return list(csv.DictReader(open(p), delimiter='\t'))
 if __name__ == '__main__':
     G, OUT = sys.argv[1:3]; W = int(sys.argv[3]) if len(sys.argv) > 3 else 4; MINC = int(sys.argv[4]) if len(sys.argv) > 4 else 8
@@ -172,7 +191,7 @@ if __name__ == '__main__':
     fbp = {k: int(gbp[m].sum()) for k, m in fmem.items()}; lbp = {k: int(gbp[m].sum()) for k, m in lmem.items()}
     # ---------- names
     ixn = {x: i for i, x in enumerate(names)}; v45 = {}
-    for d in (f'{R}/out/fClaHyb_{G}_satellites', f'{R}/new03_{G}'):
+    for d in sdirs(G, R):
         for r in csv.DictReader(open(d + '/famcirc.tsv'), delimiter='\t'):
             k = r['array_id'] + '|' + r['monomer_class']
             if k in ixn and r['hit_subgenome'] == G and r['circ_identity'] != 'NA' and float(r['circ_identity']) >= 75: v45[ixn[k]] = r['best_family']

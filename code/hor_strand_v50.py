@@ -70,6 +70,26 @@ inversion inside a run was only the flag `mixed_strand` (catalogue reverse fract
   inverted half, cut within 3 copies, vs NEG-random-orientation, NEG-palindromic and POS-orientation-unit called two_domains).
   The controls are saved progressively (checkpoint.py, unit = control array). The real-run step is not (about 1.5 min per genome).
 
+7 ADDED 2026-11-29 (decisions HOR9, HOR10, HOR12 of 2026-11-28):
+  FRAME OF THE RUN FROM THE COPIES (HOR12, method F_METHOD; primary since 2026-11-29, --frame consensus = the rule of 2026-11-27).
+  For every class of a run, up to COPY_FRAME_SAMPLE usable copies (as stored by step 03, i.e. in the orientation of their own class)
+  are compared with the sampled copies of the reference class on both strands, circular (the shorter copy inside the doubled longer
+  one), one vote per copy pair (+ / - when the two identities differ by >= CLASS_ORIENT_MARGIN points, else undecided). The class is
+  + or - when >= COPY_FRAME_MIN_VOTES votes and >= COPY_FRAME_MIN_SHARE of all votes agree and the mean identity on that strand is
+  >= COPY_FRAME_MIN_ID; otherwise it is NOT IDENTIFIABLE (reason: palindromic_or_both_strands, insufficient_cross_class_homology,
+  votes_split, no_usable_copy) and its tiles are orientation_uncertain: two classes that only lie next to each other have no
+  relative strand. Phase (rotation of the best match) is recorded, never used as orientation. The class-consensus frame stays as
+  the columns *_consensus and `frame_disagree`; `strand_pattern_class_other_frame` is the class of the run under the other frame.
+  Table hor_strand_frame_<G>.tsv: one row per run x class (votes, identities, rotation, sampled copy coordinates, both frames).
+  Controls: planted direct / reversed class pairs in direct, alternating and two-domain arrays, divergence 5-30 %, rotated phase,
+  a rare class; NEG- unrelated classes, palindromic class, low-complexity class (hor_strand_frame_*.tsv / .json; per-cell rule).
+  An orientation result never vetoes the sequence reading, and no frame result is an inversion call.
+  ARRAY UNIT TEST (HOR9): the null now repeats the choice of the flip type in every draw (A_NULL_RECHOOSE_TYPE); `unit_q_bh` =
+  Benjamini-Hochberg over the tested segments of the genome (a column; the call stays p <= A_P_CALL_UNIT, one-sided).
+  GAPS (HOR10): the gap BED is read through gaps.Gaps. A segment is cut wherever Gaps.blocks() lies between two runs (N interval or
+  zero-length join, also between abutting runs); `gap_boundary_strand_change` says whether the strand differs across that cut
+  (never counted as a flip; continuity is not observed). A run that itself holds a gap is not read (NOT_TESTED).
+
 usage: hor_strand_v50.py controls --dest <dir> [--reps 10] [--fresh]
        hor_strand_v50.py run --genome <G> --catalogue <59 catalogue> --copies <03 copies> [...] --class-consensus <class_consensus.fa> [...]
                 --calls <hor_calls_<G>.tsv> --dest <dir> [--controls <dir>] [--gaps <bed>] [--interruptions <59e table>]
@@ -87,6 +107,8 @@ import evidence_status as ES
 import hor_detect_v50 as H
 import checkpoint as CK
 import edlib
+from gaps import Gaps
+import zlib
 csv.field_size_limit(1 << 30)
 
 METHOD = 'hor_orientation_v50'           # periodic orientation unit
@@ -106,10 +128,26 @@ DOMAIN_SIDE_PURITY = 0.90; MIN_DOMAIN_COPIES = 5; CUT_P_CALL = 0.01; CUT_TOL_COP
 SLOT_TIED_PURITY = 0.9
 MIXED_BAND = (0.2, 0.8)       # the mixed_strand flag of 62 / hor_detect_v50
 O_TIERS = ('S', 'M', 'L'); O_ORDERS = (2, 3, 4, 6); O_COPIES = (20, 40, 100, 300); O_ERRORS = (0.02, 0.05, 0.10)
-O_REFERENCE = dict(copies_min=40)        # POS- cells that decide method_validation, declared before the run
+O_REFERENCE = dict(copies_min=100, copies_min_by_tier={'L': 300})       # POS- cells that decide method_validation, declared before the run. CHANGED 2026-11-29 (author): 100 copies, was 40; with the per-cell rule the 40-copy cells of order 4 and 6 at 10 % orientation error are below MIN_POWER, so arrays under 100 copies are outside the stated range
+#   copies_min_by_tier: AUTHOR DECISION 2026-11-29 (tier L must hold under the per-cell rule). Tier L from 300 copies: at 10 arrays per cell the 100-copy cell of order 6 at 10 % error recovers 7/10, every 300-copy cell 10/10.
+#   Alternative not taken: keep 100 copies in tier L and state the range to 5 % orientation error (all those cells also 10/10); the copy number of a run is observed, its error share is not. Before: {} (100 copies in every tier).
+#   It concerns the periodic orientation test only; the cut test keeps copies_min in every tier.
+def o_copies_min(ut): return O_REFERENCE.get('copies_min_by_tier', {}).get(ut, O_REFERENCE['copies_min'])
 O_NEG = ('NEG-single-inversion', 'NEG-random-orientation', 'NEG-orientation-blocks', 'NEG-palindromic')
 CUT_POS = ('NEG-single-inversion', 'POS-seqHOR-inverted-half'); CUT_NEG = ('NEG-random-orientation', 'NEG-palindromic', 'POS-orientation-unit')
 CLASSES = ('single_strand', 'two_domains', 'scattered_flips', 'periodic_orientation', 'uncertain')
+# ---- HOR12 (2026-11-29): the frame of the run from the genomic copies. ONE block; PROPOSAL = not fixed by a decision
+F_METHOD = 'copy_frame_v50'
+ORIENT_FRAME = 'copies'       # HOR12: 'copies' (primary) | 'consensus' (the rule of 2026-11-27; kept as columns in both cases)
+COPY_FRAME_SAMPLE = 8         # PROPOSAL: usable copies sampled per class and run (the copies inside the sequence call first)
+COPY_FRAME_MIN_VOTES = 4      # PROPOSAL: decided copy pairs needed on the winning strand
+COPY_FRAME_MIN_SHARE = 0.8    # PROPOSAL: share of all copy pairs that must vote for the winning strand
+COPY_FRAME_MIN_ID = 0.60      # PROPOSAL: mean identity on the winning strand; below it the two classes are not homologous enough to have a relative strand
+F_TIERS = O_TIERS; F_DIV = (0.05, 0.15, 0.30); F_COPIES = (40, 100); F_SHARE = (0.5, 0.1); F_STORED = (1, -1); F_ARRANGE = ('direct', 'alternating', 'two_domain')
+F_REFERENCE = dict(tiers=('M', 'L'))   # AUTHOR DECISION 2026-11-29: unit tier S (20-59 bp) is OUTSIDE the stated range of the copy frame (10 arrays per cell: one cell 7/10, two NEG- types 2/40). Its cells are still
+#   made and reported; no validation is derived from them (PROVISIONAL), so a run of tier S with several classes is at most SUPPORTED_PROVISIONAL and no absence is stated. Before: every tier (tiers=O_TIERS)
+F_NEG = ('NEG-frame-unrelated-classes', 'NEG-frame-palindromic-class', 'NEG-frame-low-complexity-class')
+F_CONS_DRIFT = 0.25           # the class consensus of the controls is this far from the copies it stands for (the LG20-type case: a consensus that represents its copies badly)
 _RC = str.maketrans('ACGTN', 'TGCAN')
 def rc(s): return s.translate(_RC)[::-1]
 
@@ -132,6 +170,35 @@ def class_frame(cons_ref, cons):
     r2 = cons_ref + cons_ref; L = max(len(cons), 1)
     f = 1 - edlib.align(cons, r2, mode='HW')['editDistance'] / L; v = 1 - edlib.align(rc(cons), r2, mode='HW')['editDistance'] / L
     return 1 if (f - v) * 100 >= CLASS_ORIENT_MARGIN else -1 if (v - f) * 100 >= CLASS_ORIENT_MARGIN else 0
+
+
+def _circ(q, t):
+    """identity (1 - edit distance / len(q)) and start of the best match of q inside the doubled t (circular); q must not be longer than t"""
+    a = edlib.align(q, t + t, mode='HW', task='locations'); loc = a['locations'][0][0] if a.get('locations') else 0
+    return 1 - a['editDistance'] / max(len(q), 1), (loc or 0) % max(len(t), 1)
+
+
+def copy_frame(ref, cls):
+    """HOR12: orientation of a class against the reference class of the run from their genomic copies (docstring 7).
+    ref / cls: lists of copy sequences as step 03 stores them. Returns dict(frame +1 / -1 / 0, votes, identities, rotation, reason)"""
+    out = dict(frame=0, votes_plus=0, votes_minus=0, votes_undecided=0, identity_forward='', identity_reverse='', rotation_bp='', pairs=0, reason='')
+    if not ref or not cls: out['reason'] = 'no_usable_copy'; return out
+    F, V, rot = [], [], []
+    for c in cls:
+        for r in ref:
+            q, t = (c, r) if len(c) <= len(r) else (r, c)
+            f, lf = _circ(q, t); v, lv = _circ(rc(q), t); F.append(f); V.append(v)
+            if (f - v) * 100 >= CLASS_ORIENT_MARGIN: out['votes_plus'] += 1; rot.append(lf)
+            elif (v - f) * 100 >= CLASS_ORIENT_MARGIN: out['votes_minus'] += 1; rot.append(lv)
+            else: out['votes_undecided'] += 1
+    n = len(F); mf, mv = float(np.mean(F)), float(np.mean(V)); vp, vm = out['votes_plus'], out['votes_minus']
+    out.update(pairs=n, identity_forward=round(mf, 4), identity_reverse=round(mv, 4), rotation_bp=int(np.median(rot)) if rot else '')
+    win, wid = (vp, mf) if vp >= vm else (vm, mv)
+    if win >= COPY_FRAME_MIN_VOTES and win / n >= COPY_FRAME_MIN_SHARE and wid >= COPY_FRAME_MIN_ID: out['frame'] = 1 if vp >= vm else -1; out['reason'] = 'copies_agree'
+    elif max(mf, mv) < COPY_FRAME_MIN_ID: out['reason'] = 'insufficient_cross_class_homology'
+    elif out['votes_undecided'] / n > 1 - COPY_FRAME_MIN_SHARE and min(mf, mv) >= COPY_FRAME_MIN_ID: out['reason'] = 'palindromic_or_both_strands'
+    else: out['reason'] = 'votes_split'
+    return out
 
 
 def confident(strand, status, margin, frame, min_margin=ORIENT_CONF_MARGIN, complete=True, nested=False):
@@ -350,15 +417,17 @@ def o_power(C):
         if S(r, 'type') == 'POS-orientation-unit': cells[(T(r), int(r['copies']), int(r['order_planted']), float(r['error']))].append(r)
         if S(r, 'type') in CUT_POS: ccells[(T(r), S(r, 'type'), int(r['copies']))].append(r)
     P = [dict(unit_tier=ut, copies=n, order=o, error=e, n=len(rs), recovered=sum(S(r, 'recovered') == 'yes' for r in rs), power=round(sum(S(r, 'recovered') == 'yes' for r in rs) / len(rs), 3),
-              called_other_order=sum(S(r, 'called') == 'yes' and S(r, 'recovered') != 'yes' for r in rs), reference_cell='yes' if n >= O_REFERENCE['copies_min'] else '') for (ut, n, o, e), rs in sorted(cells.items())]
+              called_other_order=sum(S(r, 'called') == 'yes' and S(r, 'recovered') != 'yes' for r in rs), reference_cell='yes' if n >= o_copies_min(ut) else '') for (ut, n, o, e), rs in sorted(cells.items())]
     PC = [dict(unit_tier=ut, type=t, copies=n, n=len(rs), cut_recovered=sum(S(r, 'cut_recovered') == 'yes' for r in rs), power=round(sum(S(r, 'cut_recovered') == 'yes' for r in rs) / len(rs), 3),
                reference_cell='yes' if n >= O_REFERENCE['copies_min'] else '') for (ut, t, n), rs in sorted(ccells.items())]
     SUM = []; val = {}; cval = {}
     for ut in sorted({T(r) for r in C}):
         ref = [p for p in P if p['unit_tier'] == ut and p['reference_cell']]; pn = sum(p['n'] for p in ref); pr = sum(p['recovered'] for p in ref)
-        neg = [r for r in C if S(r, 'type').startswith('NEG-') and T(r) == ut]; nc = sum(S(r, 'called') == 'yes' for r in neg); val[ut] = ES.method_validation(pr, pn, nc, len(neg))
+        neg = [r for r in C if S(r, 'type').startswith('NEG-') and T(r) == ut]; nc = sum(S(r, 'called') == 'yes' for r in neg)
+        val[ut] = ES.validate_cells([(f"copies={p['copies']} order={p['order']} error={p['error']}", p['recovered'], p['n']) for p in ref], [(S(r, 'type'), S(r, 'called') == 'yes', 1) for r in neg])['validation']   # per-cell rule (author, 2026-11-29)
         cref = [p for p in PC if p['unit_tier'] == ut and p['reference_cell']]; cpn = sum(p['n'] for p in cref); cpr = sum(p['cut_recovered'] for p in cref)
-        cneg = [r for r in C if S(r, 'type') in CUT_NEG and T(r) == ut]; cnc = sum(S(r, 'called_two_domains') == 'yes' for r in cneg); cval[ut] = ES.method_validation(cpr, cpn, cnc, len(cneg))
+        cneg = [r for r in C if S(r, 'type') in CUT_NEG and T(r) == ut]; cnc = sum(S(r, 'called_two_domains') == 'yes' for r in cneg)
+        cval[ut] = ES.validate_cells([(f"{p['type']} copies={p['copies']}", p['cut_recovered'], p['n']) for p in cref], [(S(r, 'type'), S(r, 'called_two_domains') == 'yes', 1) for r in cneg])['validation']
         SUM += [dict(unit_tier=ut, method=METHOD, set='POS-orientation-unit reference cells', n=pn, called_or_recovered=pr, rate=round(pr / pn, 4) if pn else '', limit=f'>= {ES.MIN_POWER}', method_validation=val[ut]),
                 dict(unit_tier=ut, method=METHOD, set='NEG- all types (called periodic)', n=len(neg), called_or_recovered=nc, rate=round(nc / len(neg), 4) if neg else '', limit=f'<= {ES.MAX_FALSE}', method_validation=val[ut]),
                 dict(unit_tier=ut, method=METHOD_CUT, set='cut known answer (single inversion, inverted half) reference cells', n=cpn, called_or_recovered=cpr, rate=round(cpr / cpn, 4) if cpn else '', limit=f'>= {ES.MIN_POWER}', method_validation=cval[ut]),
@@ -386,7 +455,7 @@ def write_o_controls(dest, out):
 
 def cmd_controls(a):
     os.makedirs(a.dest, exist_ok=True); t0 = time.time(); specs = o_specs(a.reps); ids = [s['control_id'] for s in specs]; assert len(set(ids)) == len(ids)
-    cp = CK.Checkpoint(a.dest, 'hor_strand_controls', dict(reps=a.reps, code=H.code_fingerprint(('hor_strand_v50.py', 'hor_detect_v50.py', '62_hor_detect.py', 'evidence_status.py'))), fresh=a.fresh)
+    cp = H.open_checkpoint(a.dest, 'hor_strand_controls', dict(reps=a.reps, grid=len(specs), code=H.code_fingerprint(('hor_strand_v50.py', 'hor_detect_v50.py', '62_hor_detect.py', 'evidence_status.py')), constants=H.constants_fingerprint(globals()), constants_hor_detect=H.constants_fingerprint(vars(H))), fresh=a.fresh)
     todo = [s for s in specs if not cp.done(s['control_id'])]
     print(f'orientation controls: {len(specs)} arrays ({len(specs) - len(todo)} already saved)', flush=True)
     for k, s in enumerate(todo):
@@ -426,9 +495,13 @@ def cmd_controls(a):
 #   controls (A_* constants; tables hor_strand_array_*.tsv, hor_strand_array_method.json).
 A_METHOD = 'strand_array_v50'
 A_MIN_FLIPS = 4; A_MIN_FLIPS_B = 3; A_MIN_MINOR = 3
+A_STOP = 10                   # SPEED 2026-11-29: the null draws of the block test stop once this many null values reach the observed one (as H_STOP of the recurrence lane): p is then >= 11 / 201 > A_P_CALL whatever the
+#   remaining draws give, so no call changes; block_p becomes (1 + A_STOP) / (1 + draws made) and block_null_draws says how many were made. 0 = all draws (the schedule of 2026-11-27)
 A_PERM = 1000; A_P_CALL = 0.01; A_P_CALL_UNIT = 0.005; A_BLOCK_DRAWS = 200; A_MAX_SPANS_C = 20; A_SPAN_MAX_BP = 5000; A_NEAR_MIN = 500
+A_NULL_RECHOOSE_TYPE = True   # HOR9 (2026-11-29): every null draw chooses its flip type again (the more frequent one), as the observed segment does. False = the null of 2026-11-27 (type fixed to the observed one)
+A_REPS_SHARE = 1.0            # share of --reps made per array cell (was 0.5 = 5 arrays per cell at --reps 10; the per-cell rule needs enough arrays in every cell)
 A_UNIT_TOL = 0.10; A_ERR = 0.03; A_W = 0.03; A_DUNIT = 0.01; A_INS_BP = 5000
-A_K = (4, 8, 15); A_N0 = (20, 40); A_M0 = (3, 6, 12); A_REF = dict(k_min=8, m0_min=6)
+A_K = (4, 8, 15); A_N0 = (20, 40); A_M0 = (3, 6, 12); A_REF = dict(k_min=8, m0_min=12)   # AUTHOR DECISION 2026-11-29: m0_min 12 (was 6: the insertion test recovers 4, 6, 7 of 10 in three of the four m0 = 6 cells)
 A_TYPES = ('POS-array-unit', 'NEG-array-random-order', 'NEG-array-single-inversion', 'NEG-array-random-flips')
 A_TESTS = ('unit', 'insertion', 'block')
 A_NEG = {'unit': ('NEG-array-random-order', 'NEG-array-single-inversion', 'NEG-array-random-flips'),
@@ -496,7 +569,7 @@ def array_tests(E, span_tiles, unit_bp, seed):
         obs = _cv(P); L = np.array(en) - np.array(st); G = np.array(st[1:]) - np.array(en[:-1]); ok = 0
         for _ in range(A_PERM):
             o = g.permutation(len(S)); Lp = L[o]; s2 = st[0] + np.concatenate(([0], np.cumsum(Lp[:-1] + G))); e2 = s2 + Lp
-            q = _flip_pos(s2, e2, [sd[i] for i in o])[t]
+            qd = _flip_pos(s2, e2, [sd[i] for i in o]); q = qd[('+-' if len(qd['+-']) >= len(qd['-+']) else '-+') if A_NULL_RECHOOSE_TYPE else t]
             if len(q) >= len(P) and _cv(q) <= obs + 1e-12: ok += 1               # as extreme = at least as many flips of the type AND at most the observed CV
         p = (1 + ok) / (1 + A_PERM); R.update(unit_tested='yes', unit_flip_cv=round(obs, 4), unit_p=round(p, 5))
         if p <= A_P_CALL_UNIT:
@@ -540,13 +613,14 @@ def array_tests(E, span_tiles, unit_bp, seed):
         if len(ms) >= A_MIN_MINOR:
             tiles = [span_tiles(e) for e in ms]; ks = [len(x) for x in tiles]
             if all(k_ > 0 for k_ in ks) and all(any(len(m) >= k_ for m in maj) for k_ in ks):
-                cat_ = lambda x: ''.join(x)[:A_SPAN_MAX_BP]; obs = _med_pair([cat_(x) for x in tiles]); nul = []
+                cat_ = lambda x: ''.join(x)[:A_SPAN_MAX_BP]; obs = _med_pair([cat_(x) for x in tiles]); nul = []; ge_ = 0
                 for _ in range(A_BLOCK_DRAWS):
                     w_ = []
                     for k_ in ks:
                         c_ = [m for m in maj if len(m) >= k_]; m = c_[int(g.integers(0, len(c_)))]; o = int(g.integers(0, len(m) - k_ + 1)); w_.append(cat_(m[o:o + k_]))
-                    nul.append(_med_pair(w_))
-                p = (1 + sum(x >= obs - 1e-12 for x in nul)) / (1 + A_BLOCK_DRAWS)
+                    nul.append(_med_pair(w_)); ge_ += nul[-1] >= obs - 1e-12
+                    if A_STOP and ge_ >= A_STOP: break
+                p = (1 + ge_) / (1 + len(nul)); R.update(block_null_draws=len(nul), block_p_how='all draws' if len(nul) == A_BLOCK_DRAWS else f'stopped at {A_STOP} null values >= observed')
                 R.update(block_tested='yes', minority_strand=mino, minority_spans_compared=len(ms), inverted_block_identity=round(obs, 4), random_window_identity=round(float(np.median(nul)), 4), block_p=round(p, 5),
                          minority_span_copies_median=int(np.median(ks)))
     R['minority_span_copies_median'] = R.get('minority_span_copies_median') or (int(np.median([e['copies'] for e in known if e['strand'] == ('-' if cm_ < cp_ else '+')])) if known and cp_ and cm_ else '')
@@ -665,7 +739,12 @@ def a_power(C):
     SUM = []; val = {}
     for t in A_TESTS:
         ref = [p for p in P if p['reference_cell']]; pn = sum(p['n'] for p in ref); pr = sum(p[f'{t}_recovered'] for p in ref)
-        neg = [r for r in C if S(r, 'type') in A_NEG[t]]; nc = sum(S(r, f'{t}_called') == 'yes' for r in neg); val[t] = ES.method_validation(pr, pn, nc, len(neg))
+        # 2026-11-29 (verifier finding AUTH.F3RS.I001): the NEG- arrays are taken from the SAME stated range as the POS- reference cells
+        # (k >= k_min; m0 >= m0_min where the control has an m0). Before, negatives of every cell were pooled, so cells in which nothing can be
+        # called diluted the rate (6 of 180 = 0.033 passed while the in-range rate was 6 of 80 = 0.075).
+        _inr = lambda r: int(float(S(r, 'k') or 0)) >= A_REF['k_min'] and (S(r, 'm0') in ('', 'None') or int(float(S(r, 'm0'))) >= A_REF['m0_min'])
+        neg_all = [r for r in C if S(r, 'type') in A_NEG[t]]; neg = [r for r in neg_all if _inr(r)]; nc = sum(S(r, f'{t}_called') == 'yes' for r in neg)
+        val[t] = ES.validate_cells([(f"k={p['k']} n0={p['n0']} m0={p['m0']}", p[f'{t}_recovered'], p['n']) for p in ref], [(S(r, 'type'), S(r, f'{t}_called') == 'yes', 1) for r in neg])['validation']   # per-cell rule (author, 2026-11-29)
         SUM.append(dict(test=t, set='POS-array-unit reference cells', n=pn, called_or_recovered=pr, rate=round(pr / pn, 4) if pn else '', limit=f'>= {ES.MIN_POWER}', method_validation=val[t]))
         SUM.append(dict(test=t, set='NEG- ' + ', '.join(A_NEG[t]), n=len(neg), called_or_recovered=nc, rate=round(nc / len(neg), 4) if neg else '', limit=f'<= {ES.MAX_FALSE}', method_validation=val[t]))
         for ty in A_TYPES:
@@ -680,8 +759,8 @@ def a_power(C):
 
 
 def a_controls(a):
-    t0 = time.time(); specs = a_specs(max(1, a.reps // 2)); ids = [s['control_id'] for s in specs]; assert len(set(ids)) == len(ids)
-    cp = CK.Checkpoint(a.dest, 'hor_strand_array_controls', dict(reps=a.reps, code=H.code_fingerprint(('hor_strand_v50.py', 'hor_detect_v50.py', 'evidence_status.py'))), fresh=a.fresh)
+    t0 = time.time(); specs = a_specs(max(1, int(round(a.reps * A_REPS_SHARE)))); ids = [s['control_id'] for s in specs]; assert len(set(ids)) == len(ids)
+    cp = H.open_checkpoint(a.dest, 'hor_strand_array_controls', dict(reps=a.reps, grid=len(specs), code=H.code_fingerprint(('hor_strand_v50.py', 'hor_detect_v50.py', 'evidence_status.py')), constants=H.constants_fingerprint(globals()), constants_hor_detect=H.constants_fingerprint(vars(H))), fresh=a.fresh)
     todo = [s for s in specs if not cp.done(s['control_id'])]; print(f'array controls: {len(specs)} arrays ({len(specs) - len(todo)} already saved)', flush=True)
     for k, s in enumerate(todo):
         cp.save(s['control_id'], H.native(run_a_control(s)))
@@ -693,6 +772,111 @@ def a_controls(a):
     json.dump(meth, open(os.path.join(a.dest, 'hor_strand_array_method.json'), 'w'), indent=1, sort_keys=True); cp.finish()
     for s in SUM: print(' ', s['test'], s['set'], s['n'], s['called_or_recovered'], s['rate'], s['method_validation'], s.get('classes', ''))
     print(f'array controls done in {time.time() - t0:.0f} s; method_validation {meth["method_validation"]}')
+    f_controls(a)
+
+
+# ---- frame controls (HOR12): two classes of one run; is the relative strand of their consensuses found from the copies?
+def f_specs(reps, tiers=F_TIERS):
+    S = []
+    def add(**k): k['control_id'] = '|'.join(str(k.get(x, '')) for x in ('type', 'unit_tier', 'between_div', 'copies', 'share', 'stored', 'arrangement', 'rep')); S.append(k)
+    for ut in tiers:
+        for n in F_COPIES:
+            for D in F_DIV:
+                for sh in F_SHARE:
+                    for st in F_STORED:
+                        for ar in F_ARRANGE:
+                            for rep in range(reps): add(type='POS-frame', unit_tier=ut, between_div=D, copies=n, share=sh, stored=st, arrangement=ar, rep=rep)
+            for t in F_NEG:
+                for sh in F_SHARE:
+                    for rep in range(reps): add(type=t, unit_tier=ut, between_div='', copies=n, share=sh, stored='', arrangement='direct', rep=rep)
+    return S
+
+
+def run_f_control(spec):
+    """one synthetic run with a reference class and a second class. `stored` = +1 / -1: the second class is stored by step 03 on the
+    same / the other strand as the reference class (the truth the frame must find). The copies lie in the array as `arrangement`
+    says (physical strand; step 03 stores each copy in the orientation of its class, so the stored sequences do not depend on it).
+    The second class is stored in a rotated phase. The class-consensus frame is taken on consensuses F_CONS_DRIFT away from the copies."""
+    spec = dict(spec); g = np.random.default_rng(H.seed_of('F|' + spec['control_id'])); t = spec['type']; n = spec['copies']; lo, hi = H.UNIT_TIERS[spec['unit_tier']]
+    L = int(g.integers(lo, hi + 1)); w = float(g.uniform(0.01, 0.05)); base = g.integers(0, 4, L).astype(np.uint8); stored = spec['stored'] or (1 if g.random() < 0.5 else -1)
+    if t == 'POS-frame': b2 = H._sub(g, base, spec['between_div'])
+    elif t == 'NEG-frame-unrelated-classes': b2 = g.integers(0, 4, L).astype(np.uint8)
+    elif t == 'NEG-frame-palindromic-class':
+        h = base[:L // 2]; base = np.concatenate([h, (3 - h)[::-1]]).astype(np.uint8); b2 = H._sub(g, base, 0.05)
+        h2 = b2[:L // 2]; b2 = np.concatenate([h2, (3 - h2)[::-1]]).astype(np.uint8)
+    else:                                               # low complexity: both classes are (AT)n-like, equal to their own reverse complement
+        base = np.tile(np.array([0, 3], np.uint8), L // 2 + 1)[:L]; b2 = base.copy()
+    n2 = max(1, int(round(n * spec['share']))); rot = int(g.integers(1, max(2, L)))
+    ar = spec['arrangement']; phys = np.ones(n, int)
+    if ar == 'alternating': phys[1::2] = -1
+    elif ar == 'two_domain': phys[n // 2:] = -1
+    is2 = np.zeros(n, bool); is2[g.choice(n, n2, replace=False)] = True; A, B = [], []
+    for i in range(n):
+        c = H._mut(g, b2 if is2[i] else base, w if t != 'NEG-frame-low-complexity-class' else 0.02)
+        if is2[i]:
+            c = np.concatenate([c[rot % len(c):], c[:rot % len(c)]]); q = H._str(c); B.append(rc(q) if stored < 0 else q)      # class 2: rotated phase, stored on `stored`
+        else: A.append(H._str(c))
+    pick = lambda x: [x[j] for j in sorted(g.choice(len(x), min(COPY_FRAME_SAMPLE, len(x)), replace=False).tolist())] if x else []
+    R = copy_frame(pick(A), pick(B))
+    c1 = H._str(H._sub(g, base, F_CONS_DRIFT)); c2 = H._sub(g, b2, F_CONS_DRIFT); c2 = H._str(np.concatenate([c2[rot % len(c2):], c2[:rot % len(c2)]])); fc = class_frame(c1, rc(c2) if stored < 0 else c2)
+    spec.update(monomer_bp=L, within_div=round(w, 4), class2_copies=n2, rotation_planted=rot, stored_truth=stored, physical_minus_share=round(float((phys < 0).mean()), 3), frame_copies=R['frame'], reason=R['reason'], votes_plus=R['votes_plus'],
+                votes_minus=R['votes_minus'], votes_undecided=R['votes_undecided'], identity_forward=R['identity_forward'], identity_reverse=R['identity_reverse'], rotation_bp=R['rotation_bp'], frame_consensus=fc,
+                called='yes' if R['frame'] else 'no', recovered=('yes' if R['frame'] == stored else 'no') if t == 'POS-frame' else '', wrong_sign='yes' if (t == 'POS-frame' and R['frame'] == -stored) else 'no',
+                consensus_called='yes' if fc else 'no', consensus_recovered=('yes' if fc == stored else 'no') if t == 'POS-frame' else '')
+    return spec
+
+
+F_CONTROL_COLS = ['control_id', 'type', 'unit_tier', 'between_div', 'copies', 'share', 'stored', 'arrangement', 'rep', 'monomer_bp', 'within_div', 'class2_copies', 'rotation_planted', 'stored_truth', 'physical_minus_share',
+                  'frame_copies', 'reason', 'called', 'recovered', 'wrong_sign', 'votes_plus', 'votes_minus', 'votes_undecided', 'identity_forward', 'identity_reverse', 'rotation_bp', 'frame_consensus', 'consensus_called', 'consensus_recovered']
+
+
+def f_power(C):
+    """power per cell of the frame controls, false frames per NEG- type, wrong-sign frames as a NEG- category of their own; validation per unit tier"""
+    S = lambda r, k: str(r.get(k, '')); cells = collections.defaultdict(list)
+    for r in C:
+        if S(r, 'type') == 'POS-frame': cells[(S(r, 'unit_tier'), float(r['between_div']), int(r['copies']), float(r['share']), int(r['stored']), S(r, 'arrangement'))].append(r)
+    P = [dict(unit_tier=ut, between_div=D, copies=n, share=sh, stored=st, arrangement=ar, n=len(rs), recovered=sum(S(r, 'recovered') == 'yes' for r in rs), power=round(sum(S(r, 'recovered') == 'yes' for r in rs) / len(rs), 3),
+              wrong_sign=sum(S(r, 'wrong_sign') == 'yes' for r in rs), consensus_recovered=sum(S(r, 'consensus_recovered') == 'yes' for r in rs), reference_cell='yes' if ut in F_REFERENCE['tiers'] else '') for (ut, D, n, sh, st, ar), rs in sorted(cells.items())]
+    SUM = []; val = {}
+    for ut in sorted({S(r, 'unit_tier') for r in C}):
+        allc = [p for p in P if p['unit_tier'] == ut]; ref = [p for p in allc if p['reference_cell']]; neg = [r for r in C if S(r, 'type').startswith('NEG-') and S(r, 'unit_tier') == ut]; pos = [r for r in C if S(r, 'type') == 'POS-frame' and S(r, 'unit_tier') == ut]
+        V = ES.validate_cells([(f"div={p['between_div']} copies={p['copies']} share={p['share']} stored={p['stored']} {p['arrangement']}", p['recovered'], p['n']) for p in ref],
+                              [(S(r, 'type'), S(r, 'called') == 'yes', 1) for r in neg] + [('POS-frame wrong sign', S(r, 'wrong_sign') == 'yes', 1) for r in pos])
+        val[ut] = V['validation'] if ref else 'PROVISIONAL'; pn = sum(p['n'] for p in allc); pr = sum(p['recovered'] for p in allc)
+        if not ref: V = dict(V, text=f'unit tier {ut} is outside the stated range of the method (F_REFERENCE): cells reported, not used; ' + ES.validate_cells([(str(i), p['recovered'], p['n']) for i, p in enumerate(allc)], [(S(r, 'type'), S(r, 'called') == 'yes', 1) for r in neg])['text'])
+        SUM.append(dict(unit_tier=ut, set='POS-frame cells (relative strand of the two classes found)', n=pn, called_or_recovered=pr, rate=round(pr / pn, 4) if pn else '', limit=f'>= {ES.MIN_POWER} in every cell', method_validation=val[ut], per_cell=V['text']))
+        SUM.append(dict(unit_tier=ut, set='POS-frame wrong sign', n=len(pos), called_or_recovered=sum(S(r, 'wrong_sign') == 'yes' for r in pos), rate=round(sum(S(r, 'wrong_sign') == 'yes' for r in pos) / len(pos), 4) if pos else '', limit=f'<= {ES.MAX_FALSE}', method_validation=''))
+        SUM.append(dict(unit_tier=ut, set='POS-frame, class-consensus frame on consensuses %.0f %% from the copies (comparison)' % (100 * F_CONS_DRIFT), n=len(pos), called_or_recovered=sum(S(r, 'consensus_recovered') == 'yes' for r in pos),
+                        rate=round(sum(S(r, 'consensus_recovered') == 'yes' for r in pos) / len(pos), 4) if pos else '', limit='', method_validation=''))
+        for t in F_NEG:
+            rs = [r for r in neg if S(r, 'type') == t]
+            if rs: SUM.append(dict(unit_tier=ut, set=t, n=len(rs), called_or_recovered=sum(S(r, 'called') == 'yes' for r in rs), rate=round(sum(S(r, 'called') == 'yes' for r in rs) / len(rs), 4), limit=f'<= {ES.MAX_FALSE}', method_validation='',
+                                   reasons=';'.join(f'{a}:{b}' for a, b in sorted(collections.Counter(S(r, 'reason') for r in rs).items()))))
+    meth = dict(method=F_METHOD, method_validation=val, min_power=ES.MIN_POWER, max_false=ES.MAX_FALSE, n_controls=len(C),
+                constants={k: v for k, v in globals().items() if (k.startswith('F_') or k.startswith('COPY_FRAME') or k in ('ORIENT_FRAME', 'CLASS_ORIENT_MARGIN')) and isinstance(v, (int, float, tuple, dict, str))})
+    return P, SUM, meth
+
+
+F_POWER_COLS = ['unit_tier', 'between_div', 'copies', 'share', 'stored', 'arrangement', 'n', 'recovered', 'power', 'wrong_sign', 'consensus_recovered', 'reference_cell']
+
+
+def write_f_controls(dest, out):
+    P, SUM, meth = f_power(out)
+    H.write(os.path.join(dest, 'hor_strand_frame_controls.tsv'), out, F_CONTROL_COLS); H.write(os.path.join(dest, 'hor_strand_frame_power.tsv'), P, F_POWER_COLS)
+    H.write(os.path.join(dest, 'hor_strand_frame_controls_summary.tsv'), SUM, ['unit_tier', 'set', 'n', 'called_or_recovered', 'rate', 'limit', 'method_validation', 'per_cell', 'reasons'])
+    json.dump(meth, open(os.path.join(dest, 'hor_strand_frame_method.json'), 'w'), indent=1, sort_keys=True); return SUM, meth
+
+
+def f_controls(a):
+    t0 = time.time(); specs = f_specs(a.reps); ids = [s['control_id'] for s in specs]; assert len(set(ids)) == len(ids)
+    cp = H.open_checkpoint(a.dest, 'hor_strand_frame_controls', dict(reps=a.reps, grid=len(specs), code=H.code_fingerprint(('hor_strand_v50.py', 'hor_detect_v50.py', 'evidence_status.py')), constants=H.constants_fingerprint(globals()), constants_hor_detect=H.constants_fingerprint(vars(H))), fresh=a.fresh)
+    todo = [s for s in specs if not cp.done(s['control_id'])]; print(f'frame controls: {len(specs)} arrays ({len(specs) - len(todo)} already saved)', flush=True)
+    for k, s in enumerate(todo):
+        cp.save(s['control_id'], H.native(run_f_control(s)))
+        if k % 500 == 0: print(f'  {k} / {len(todo)}  {time.time() - t0:.0f} s', flush=True)
+    SUM, meth = write_f_controls(a.dest, [cp.get(i) for i in ids]); cp.finish()
+    for s in SUM: print(' ', s['unit_tier'], s['set'], s['n'], s['called_or_recovered'], s['rate'], s['method_validation'], s.get('reasons', ''))
+    print(f'frame controls done in {time.time() - t0:.0f} s; method_validation {meth["method_validation"]}')
 
 
 def a_cell_power(power, nflips, minor_copies):
@@ -705,10 +889,11 @@ def a_cell_power(power, nflips, minor_copies):
 
 ARRAY_COLS = ['array_segment', 'genome', 'chrom', 'start0', 'end', 'array_id_v46', 'array_id', 'segment_reason', 'segments_of_array', 'families', 'runs', 'run_ids', 'run_classes', 'spans', 'spans_plus', 'spans_minus',
               'spans_unknown', 'copies_plus', 'copies_minus', 'interruptions', 'interruption_labels', 'n_flips', 'flips_plus_minus', 'flips_minus_plus', 'flip_through_unknown', 'array_pattern_class',
-              'method', 'method_validation', 'power_cell', 'unit_flip_type', 'unit_tested', 'unit_flip_cv', 'unit_p', 'unit_status', 'unit_cell_power',
+              'method', 'method_validation', 'power_cell', 'unit_flip_type', 'unit_tested', 'unit_flip_cv', 'unit_p', 'unit_q_bh', 'unit_status', 'unit_cell_power',
               'array_orientation_unit_bp', 'array_orientation_unit_bp_iqr', 'array_orientation_units', 'array_unit_composition', 'array_unit_composition_share', 'array_unit_copies_plus',
               'array_unit_copies_minus', 'array_unit_insertion_bp', 'insertion_tested', 'insertion_window_bp', 'flips_near_interruption', 'insertion_p', 'insertion_status', 'flip_interruption_labels',
-              'block_tested', 'minority_strand', 'minority_spans_compared', 'minority_span_copies_median', 'inverted_block_identity', 'random_window_identity', 'block_p', 'block_status', 'status_reason', 'elements']
+              'block_tested', 'minority_strand', 'minority_spans_compared', 'minority_span_copies_median', 'inverted_block_identity', 'random_window_identity', 'block_p', 'block_null_draws', 'block_p_how', 'block_status', 'status_reason', 'elements',
+              'segment_bp_total', 'segment_N_bp', 'segment_nonN_bp', 'gap_rows_in_segment', 'run_with_gap_inside', 'gap_boundary_before', 'gap_boundary_strand_change', 'gap_boundary_note']
 UNIT_COLS = ['array_segment', 'genome', 'chrom', 'unit_index', 'unit_start', 'unit_end', 'unit_bp', 'composition', 'copies_plus', 'copies_minus', 'insertion_bp', 'insertion_labels']
 
 
@@ -720,7 +905,7 @@ def array_reading(a, G, cat, OUT):
     row_of = {r['run_id']: r for r in OUT}; ins = {}
     if a.interruptions and os.path.exists(a.interruptions):
         for x in H.rd(a.interruptions): ins[(x['run_left'], x['run_right'])] = x
-    gaps = bed_index(a.gaps)
+    GP = Gaps(a.gaps) if (a.gaps and os.path.exists(a.gaps)) else None
     seg = collections.defaultdict(list)
     for r in cat: seg[(r.get('array_id_v46') or r['array_id'].split('~g')[0], r['array_id'])].append(r)
     # elements per segment (a further cut wherever an assembly gap lies between two runs)
@@ -730,8 +915,8 @@ def array_reading(a, G, cat, OUT):
         for j, r in enumerate(rs):
             if cur:
                 p = cur[-1]; a_, b_ = int(p['end']), int(r['start0']); x = ins.get((p['run_id'], r['run_id']))
-                dg, _ = nearest(gaps, r['chrom'], a_, b_) if gaps is not None else ('', '')
-                if dg != '' and dg == 0 and b_ > a_:
+                inside = row_of[r['run_id']].get('gap_in_run') == 'yes' or row_of[p['run_id']].get('gap_in_run') == 'yes'      # a run that itself holds a gap stands alone (it is not read; nothing is joined to it)
+                if inside or (GP is not None and b_ >= a_ and GP.blocks(r['chrom'], a_, b_)):        # HOR10: N interval or contig join in the space between the two runs (closed test: also a join between abutting runs)
                     SEGS.append((v46, aid, part, cur, E)); part += 1; cur = []; E = []
                 elif x is not None: E.append(dict(kind='ins', start=int(x['start0']), end=int(x['end']), bp=int(x['bp']), label=x['class'], te=x.get('top_TE_label', '') if x.get('top_TE_label', 'none') != 'none' else ''))
                 elif b_ > a_: E.append(dict(kind='ins', start=a_, end=b_, bp=b_ - a_, label='untiled', te=''))
@@ -750,7 +935,10 @@ def array_reading(a, G, cat, OUT):
         if not any(r['run_id'] in need for r in rs): continue
         tl = sorted((k[0], k[1], x[4]) for r in rs for k, x in tiles_of(T2, r['run_id'])); TL[(aid, part)] = (tl, [x[0] for x in tl])
     del T2
-    A_OUT, U_OUT = [], []
+    A_OUT, U_OUT = [], []; edge = {}
+    def _edge(E, last):                                                                  # strand of the last / first span of known strand of a segment
+        k = [e['strand'] for e in E if e['kind'] == 'span' and e['strand'] in ('+', '-')]; return (k[-1] if last else k[0]) if k else '?'
+    for v46, aid, part, rs, E in SEGS: edge[(aid, part)] = (_edge(E, False), _edge(E, True))
     for v46, aid, part, rs, E in SEGS:
         name = aid if part == 1 else f'{aid}|s{part}'
         tl = TL.get((aid, part)); st_fn = (lambda sp, tl=tl: tiles_in(tl[0], tl[1], sp)) if tl else None
@@ -764,6 +952,14 @@ def array_reading(a, G, cat, OUT):
                    interruption_labels=';'.join(f'{k}x{v}' for k, v in collections.Counter(e['label'] + (':' + e['te'] if e['te'] else '') for e in E if e['kind'] == 'ins').most_common()),
                    elements=' '.join((f"{e['strand']}{e['copies']}" if e['kind'] == 'span' else f"[{e['te'] or e['label']}:{e['bp']}]") for e in E[:80]) + (' ...' if len(E) > 80 else ''))
         row.update(R)
+        tot = row['end'] - row['start0']; nb = GP.n_bp(row['chrom'], row['start0'], row['end']) if GP is not None else ''
+        row.update(segment_bp_total=tot, segment_N_bp=nb, segment_nonN_bp=(tot - nb) if nb != '' else '', gap_rows_in_segment=len(GP.gaps_in(row['chrom'], row['start0'] + 1, row['end'] - 1)) if GP is not None else 'table_not_given',
+                   run_with_gap_inside='yes' if any(row_of[r['run_id']].get('gap_in_run') == 'yes' for r in rs) else 'no')
+        if part > 1:                                                                     # HOR10 (f): a strand change across an assembly gap is written, never counted as a flip, never an inversion call
+            x_, y_ = edge[(aid, part - 1)][1], edge[(aid, part)][0]
+            row.update(gap_boundary_before='yes', gap_boundary_strand_change='unknown' if '?' in (x_, y_) else 'yes' if x_ != y_ else 'no',
+                       gap_boundary_note='the segment starts after an assembly gap or contig join: continuity with the segment before it is not observed' +
+                                         ('; the strand differs across the gap: not counted as a flip and not an inversion call (assembly orientation of a contig is a possible cause)' if (x_ != y_ and '?' not in (x_, y_)) else ''))
         cell, cpw = a_cell_power(APW, max(R['flips_plus_minus'], R['flips_minus_plus']), R.get('minority_span_copies_median', '')); row['power_cell'] = cell
         row['method_validation'] = ';'.join(f'{t}:{AV.get(t, "PROVISIONAL")}' for t in A_TESTS); why = []
         for t, tk, pk in (('unit', 'unit_tested', 'unit_p'), ('insertion', 'insertion_tested', 'insertion_p'), ('block', 'block_tested', 'block_p')):
@@ -774,6 +970,8 @@ def array_reading(a, G, cat, OUT):
         if row['unit_status'] in ('SUPPORTED', 'SUPPORTED_PROVISIONAL'):
             for u in U: u.update(array_segment=name, genome=G, chrom=row['chrom']); U_OUT.append(u)
         row['status_reason'] = '; '.join(why); A_OUT.append(row)
+    tq = [r for r in A_OUT if r.get('unit_tested') == 'yes' and r.get('unit_p') != '']                # HOR9: multiplicity over the tested segments, as a column
+    for r, q in zip(tq, H.M62.bh([r['unit_p'] for r in tq]) if tq else []): r['unit_q_bh'] = round(float(q), 5)
     H.write(os.path.join(a.dest, f'hor_strand_arrays_{G}.tsv'), A_OUT, ARRAY_COLS)
     H.write(os.path.join(a.dest, f'hor_strand_array_units_{G}.tsv'), U_OUT, UNIT_COLS)
     print(f'{G}: array segments {len(A_OUT)} | {dict(collections.Counter(r["array_pattern_class"] for r in A_OUT))} | unit rows {len(U_OUT)} | {time.time() - t0:.0f} s', flush=True)
@@ -793,7 +991,8 @@ def o_absence_cell(power, ut, m, cap):
 
 
 STRAND_COLS = ['run_id', 'genome', 'chrom', 'start0', 'end', 'family', 'catalogue_class', 'is_gene_array', 'unit_bp_catalogue', 'n_conf', 'gap_segment', 'unit_tier', 'tiles', 'tiles_nested', 'tiles_truncated',
-               'orient_confident', 'orient_plus', 'orient_minus', 'uncertain_palindromic', 'uncertain_low_margin', 'uncertain_class_frame', 'n_classes', 'classes_reversed', 'reverse_fraction_catalogue',
+               'orient_confident', 'orient_plus', 'orient_minus', 'uncertain_palindromic', 'uncertain_low_margin', 'uncertain_class_frame', 'n_classes', 'classes_reversed', 'orientation_frame', 'frame_method_validation',
+               'classes_reversed_consensus', 'uncertain_class_frame_consensus', 'classes_reversed_copies', 'uncertain_class_frame_copies', 'frame_disagree', 'frame_nonidentifiable', 'strand_pattern_class_other_frame', 'reverse_fraction_catalogue',
                'mixed_strand_before', 'minority_share_confident', 'mixed_strand_confident', 'minority_share_margin3', 'mixed_strand_margin3', 'minority_share_raw_strand', 'mixed_strand_change',
                'strand_pattern_class', 'class_reason', 'flip_detail', 'n_flip_points', 'strand_blocks', 'observed', 'evidence_status', 'status_reason', 'method', 'method_validation',
                'orientation_order', 'orientation_pattern', 'orientation_agree_at_order', 'orientation_agree_at_2n', 'orientation_agree_lag1', 'orientation_contrast', 'orientation_p',
@@ -802,13 +1001,19 @@ STRAND_COLS = ['run_id', 'genome', 'chrom', 'start0', 'end', 'family', 'catalogu
                'domain_purity', 'breakpoint_after_tile', 'breakpoint_left_end', 'breakpoint_right_start', 'breakpoint_gap_bp', 'breakpoint_uncertain_tiles_between', 'domain_left', 'domain_right',
                'breakpoint_feature', 'breakpoint_dist_assembly_gap_bp', 'breakpoint_dist_interruption_bp', 'breakpoint_nearest_interruption_class',
                'seq_order', 'seq_status', 'seq_call_scope', 'seq_chain_used', 'seq_orientation_relation', 'combined_order', 'combined_agreement',
-               'slot_orientation', 'slot_orientation_consistency', 'slot_orientation_tied', 'seq_order_left_domain', 'seq_order_right_domain']
+               'slot_orientation', 'slot_orientation_consistency', 'slot_orientation_tied', 'seq_order_left_domain', 'seq_order_right_domain',
+               'gap_in_run', 'run_bp_total', 'run_N_bp', 'run_nonN_bp', 'breakpoint_interpretation', 'breakpoint_mechanism']
+FRAME_COLS = ['run_id', 'genome', 'chrom', 'array_id', 'monomer_class', 'tiles', 'is_reference_class', 'reference_class', 'copies_sampled', 'reference_copies_sampled', 'pairs', 'votes_plus', 'votes_minus',
+              'votes_undecided', 'identity_forward', 'identity_reverse', 'rotation_bp', 'frame_copies', 'frame_copies_reason', 'frame_consensus', 'frames_agree', 'frame_used', 'sampled_copies']
 _ST = {'resolved': 0, 'ambiguous': 1, 'palindromic': 2}
 
 
-def load_tiles(runs, copy_files, want_seq=None):
+def load_tiles(runs, copy_files, want_seq=None, sample=None, spans=None):
     """tiles per run (the assignment rule of hor_detect_v50.load_chains: containment; the run of the tile's own array first). Compact:
-    per run parallel arrays (start, end, strand, status code, margin, class, complete, usable, sequences only with want_seq); read with tiles_of()"""
+    per run parallel arrays (start, end, strand, status code, margin, class, complete, usable, sequences only with want_seq); read with tiles_of().
+    sample (a dict, HOR12): filled with {(run_id, class id): [(key, start, end, strand, sequence), ...]} = up to COPY_FRAME_SAMPLE usable
+    copies per run and class, chosen by a hash of their position (the same copies whatever the order of the file); copies inside
+    spans[run_id] = (start0, end) of the sequence call come first."""
     by = collections.defaultdict(list)
     for r in runs: by[r['chrom']].append((int(r['start0']), int(r['end']), r['run_id'], r.get('array_id_v46') or r['array_id'].split('~g')[0]))
     for v in by.values(): v.sort()
@@ -839,6 +1044,12 @@ def load_tiles(runs, copy_files, want_seq=None):
                 x[0].append(s); x[1].append(e); x[2].append(1 if f[iT] == '+' else -1); x[3].append(_ST.get(f[iU], 1)); x[4].append(mg); x[5].append(k)
                 x[7].append(1 if (idt >= H.CONF_MIN_IDENTITY and comp) else 0); x[8].append(1 if comp else 0)
                 if want_seq is not None: x[6].append(f[iQ].upper())
+                if sample is not None and idt >= H.CONF_MIN_IDENTITY and comp:
+                    sp = (spans or {}).get(hit); key = (0 if (sp and sp[0] <= s and e <= sp[1]) else 1, zlib.crc32(f'{c}:{s}:{e}'.encode()))
+                    lst = sample.setdefault((hit, k), [])
+                    if len(lst) < COPY_FRAME_SAMPLE or key < lst[-1][0]:
+                        if not any(y[1] == s and y[2] == e for y in lst):
+                            lst.append((key, s, e, f[iT], f[iQ].upper())); lst.sort(key=lambda y: y[0]); del lst[COPY_FRAME_SAMPLE:]
     return T, {v: k for k, v in cls_id.items()}
 
 
@@ -914,8 +1125,16 @@ def cmd_run(a):
     else:
         VAL, CVAL, power = {}, {}, {}; print('WARNING: no orientation controls next to this run: method_validation = PROVISIONAL', flush=True)
     cat = H.rd(a.catalogue); calls = {r['run_id']: r for r in H.rd(a.calls)} if a.calls and os.path.exists(a.calls) else {}
-    T, clsname = load_tiles(cat, a.copies); cons = read_fa(a.class_consensus)
+    spans = {}
+    for i_, q_ in calls.items():
+        try:
+            if q_.get('hor_order'): spans[i_] = (int(q_['call_start0']), int(q_['call_end']))
+        except (ValueError, KeyError): pass
+    SMP = {}; T, clsname = load_tiles(cat, a.copies, sample=SMP, spans=spans); cons = read_fa(a.class_consensus)
+    FRM = getattr(a, 'frame', '') or ORIENT_FRAME; fp_ = os.path.join(cd, 'hor_strand_frame_method.json'); FVAL = json.load(open(fp_)).get('method_validation', {}) if os.path.exists(fp_) else {}
+    if FRM == 'copies' and not FVAL: print('WARNING: no frame controls next to this run (hor_strand_frame_method.json): runs with more than one class are at most SUPPORTED_PROVISIONAL', flush=True)
     gaps = bed_index(a.gaps); inter = bed_index(a.interruptions, cols=(5, 6, 7), skip_header=True, label=17)
+    GP = Gaps(a.gaps) if (a.gaps and os.path.exists(a.gaps)) else None; F_OUT = []
     print(f'{G}: catalogue runs {len(cat)}, runs with tiles {len(T)}, class consensuses {len(cons)} ({time.time() - t0:.0f} s)', flush=True)
     OUT = []; two = {}
     for r in sorted(cat, key=lambda r: r['run_id']):
@@ -924,15 +1143,27 @@ def cmd_run(a):
                    is_gene_array='yes' if r.get('element_class', '').startswith('gene_array') else 'no', unit_bp_catalogue=r['unit_bp'], n_conf=r['n_conf'], gap_segment=r.get('gap_segment', ''), method=METHOD,
                    reverse_fraction_catalogue=r.get('reverse_fraction', ''), mixed_strand_before=mixed(r.get('reverse_fraction', '')))
         sq = calls.get(i, {}); row.update(seq_order=sq.get('hor_order', ''), seq_status=sq.get('evidence_status', ''), seq_call_scope=sq.get('call_scope', ''), seq_chain_used=sq.get('chain_used', '') if sq.get('hor_order') else '')
-        if not t or ub < MIN_UNIT_BP:
-            why = 'no tile of this run in the step-03 copy tables' if not t else f'unit {ub} bp < {MIN_UNIT_BP} bp: orientation of copies this short is outside the controls'
+        gin = GP is not None and GP.between(r['chrom'], s0, e0); nb = GP.n_bp(r['chrom'], s0, e0) if GP is not None else ''      # HOR10: a run that holds a gap or a join is not read as one chain
+        row.update(gap_in_run=('yes' if gin else 'no') if GP is not None else 'table_not_given', run_bp_total=e0 - s0, run_N_bp=nb, run_nonN_bp=(e0 - s0 - nb) if nb != '' else '')
+        if not t or ub < MIN_UNIT_BP or gin:
+            why = ('the catalogue run holds an assembly gap or a contig join: its orientation is not read across it (decision HOR10)' if gin else
+                   'no tile of this run in the step-03 copy tables' if not t else f'unit {ub} bp < {MIN_UNIT_BP} bp: orientation of copies this short is outside the controls')
             row.update(tiles=len(t), orient_confident=0, strand_pattern_class='uncertain', class_reason=why, observed='no', evidence_status=ES.status(False, False, ''), status_reason='not tested: ' + why,
                        method_validation='', mixed_strand_confident='no', mixed_strand_margin3='no')
             row['mixed_strand_change'] = 'flag_lost' if row['mixed_strand_before'] == 'yes' else ''
             OUT.append(row); continue
         starts = [k[0] for k, _ in t]; ends = [k[1] for k, _ in t]; strand = [x[0] for _, x in t]; stat = [x[1] for _, x in t]; marg = [x[2] for _, x in t]; kl = [x[3] for _, x in t]
         comp = [x[6] for _, x in t]; nest = nested_flags(starts, ends)
-        cnt = collections.Counter(kl); ref = cnt.most_common(1)[0][0]; frame = {k: (1 if k == ref else class_frame(cons.get(clsname[ref]), cons.get(clsname[k]))) for k in cnt}
+        cnt = collections.Counter(kl); ref = cnt.most_common(1)[0][0]; frame_cons = {k: (1 if k == ref else class_frame(cons.get(clsname[ref]), cons.get(clsname[k]))) for k in cnt}
+        # HOR12: the frame from the genomic copies (primary); the class-consensus frame is kept as a second set of columns
+        CF = {k: (dict(frame=1, reason='reference_class') if k == ref else copy_frame([y[4] for y in SMP.get((i, ref), [])], [y[4] for y in SMP.get((i, k), [])])) for k in cnt}
+        frame_copy = {k: CF[k]['frame'] for k in cnt}; frame, frame_other = (frame_copy, frame_cons) if FRM == 'copies' else (frame_cons, frame_copy)
+        if len(cnt) > 1:
+            for k in sorted(cnt, key=lambda k: (-cnt[k], clsname[k])):
+                smp = SMP.get((i, k), []); F_OUT.append(dict(run_id=i, genome=G, chrom=r['chrom'], array_id=r['array_id'], monomer_class=clsname[k].split('|', 1)[-1], tiles=cnt[k], is_reference_class='yes' if k == ref else 'no',
+                                                         reference_class=clsname[ref].split('|', 1)[-1], copies_sampled=len(smp), reference_copies_sampled=len(SMP.get((i, ref), [])), frame_copies=frame_copy[k],
+                                                         frame_copies_reason=CF[k]['reason'], frame_consensus=frame_cons[k], frames_agree='yes' if frame_copy[k] == frame_cons[k] else 'no', frame_used=frame[k],
+                                                         sampled_copies=';'.join(f'{y[1]}-{y[2]}:{y[3]}' for y in smp), **{q: CF[k].get(q, '') for q in ('pairs', 'votes_plus', 'votes_minus', 'votes_undecided', 'identity_forward', 'identity_reverse', 'rotation_bp')}))
         SN = ('resolved', 'ambiguous', 'palindromic'); J = range(len(t))
         o10 = [confident(strand[j], SN[stat[j]], marg[j], frame[kl[j]], complete=comp[j], nested=nest[j]) for j in J]
         o3 = [confident(strand[j], SN[stat[j]], marg[j], frame[kl[j]], STEP03_ORIENT_MARGIN, complete=comp[j], nested=nest[j]) for j in J]
@@ -944,12 +1175,25 @@ def cmd_run(a):
                    uncertain_low_margin=sum(1 for j in J if stat[j] == 1 or (stat[j] == 0 and marg[j] < ORIENT_CONF_MARGIN)),
                    uncertain_class_frame=sum(1 for j in J if stat[j] == 0 and marg[j] >= ORIENT_CONF_MARGIN and comp[j] and not nest[j] and frame[kl[j]] == 0), n_classes=len(cnt),
                    classes_reversed=sum(1 for k in cnt if frame[k] < 0), minority_share_margin3=minshare(o3), minority_share_raw_strand=minshare(raw))
+        ucf = lambda fr: sum(1 for j in J if stat[j] == 0 and marg[j] >= ORIENT_CONF_MARGIN and comp[j] and not nest[j] and fr[kl[j]] == 0)
+        row.update(orientation_frame=FRM, classes_reversed_consensus=sum(1 for k in cnt if frame_cons[k] < 0), uncertain_class_frame_consensus=ucf(frame_cons), classes_reversed_copies=sum(1 for k in cnt if frame_copy[k] < 0),
+                   uncertain_class_frame_copies=ucf(frame_copy), frame_disagree=sum(1 for k in cnt if frame_copy[k] and frame_cons[k] and frame_copy[k] != frame_cons[k]),
+                   frame_nonidentifiable=';'.join(f"{clsname[k].split('|', 1)[-1]}:{CF[k]['reason']}" for k in sorted(cnt, key=lambda k: clsname[k]) if frame_copy[k] == 0))
         R = classify(starts, ends, o10, H.seed_of('O|' + i)); cut = R.pop('_cut', None); tested = R.pop('tested', False); row.update(R)
+        if any(frame[k] != frame_other[k] for k in cnt):                         # the class of the run under the other frame (a diagnostic column, HOR12 item 2)
+            ob = [confident(strand[j], SN[stat[j]], marg[j], frame_other[kl[j]], complete=comp[j], nested=nest[j]) for j in J]
+            row['strand_pattern_class_other_frame'] = classify(starts, ends, ob, H.seed_of('O|' + i))['strand_pattern_class']
+        else: row['strand_pattern_class_other_frame'] = row['strand_pattern_class']
         row['mixed_strand_confident'] = mixed(row['minority_share_confident']) if row['strand_pattern_class'] != 'uncertain' else 'no'
         row['mixed_strand_margin3'] = mixed(row['minority_share_margin3'])
         row['mixed_strand_change'] = ('flag_lost' if row['mixed_strand_before'] == 'yes' and row['mixed_strand_confident'] == 'no' else 'flag_gained' if row['mixed_strand_before'] == 'no' and row['mixed_strand_confident'] == 'yes' else 'kept' if row['mixed_strand_before'] == 'yes' else '')
         cls = row['strand_pattern_class']; m = row['orient_confident']; row['observed'] = 'yes' if (row['orient_plus'] and row['orient_minus']) else 'no'
         val = VAL.get(ut, 'PROVISIONAL') if ut else 'PROVISIONAL'; vnote = '' if val == 'VALIDATED' else f' Method {val} for unit tier {ut or "outside 20-2000 bp"}.'
+        if val == 'VALIDATED' and (m or 0) < o_copies_min(ut):    # author, 2026-11-29: the stated range of the method starts at O_REFERENCE copies; below it a call is kept as provisional and an absence is not stated
+            val = 'PROVISIONAL'; vnote = f" {m} confident copies: below the stated range of the method (>= {o_copies_min(ut)} copies in unit tier {ut}), where its controls do not validate it."
+        fv = (FVAL.get(ut, 'PROVISIONAL') if ut else 'PROVISIONAL') if (FRM == 'copies' and len(cnt) > 1) else ''; row['frame_method_validation'] = fv
+        if val == 'VALIDATED' and fv not in ('', 'VALIDATED'):                # HOR12: several classes in the run and the copy frame is not validated in this unit tier
+            val = 'PROVISIONAL'; vnote = f' {len(cnt)} classes in the run and the frame from the copies ({F_METHOD}) is {fv} in unit tier {ut}.'
         if cls == 'uncertain' or not tested:
             row.update(evidence_status=ES.status(False, False, ''), method_validation='', status_reason='not tested: ' + (row.get('class_reason') or f'confident orientations {m} < {MIN_ORIENT_TEST}'))
         elif cls == 'periodic_orientation':
@@ -961,7 +1205,7 @@ def cmd_run(a):
             cap = max(O_ORDERS) if cls == 'single_strand' else (row.get('orientation_max_order_testable') or m // 2)
             cell, cp, scope = o_absence_cell(power, ut, m, cap)
             st = ES.status(True, False, val, cp); row.update(evidence_status=st, method_validation=val, power_cell=cell, cell_power='' if cp is None else round(cp, 3), absence_scope=scope if st == 'NOT_DETECTED_WITH_VALIDATED_POWER' else '')
-            what = {'single_strand': 'every confident copy on one strand', 'two_domains': f"two strand domains, one flip point between {row.get('breakpoint_left_end')} and {row.get('breakpoint_right_start')} (span purities {row.get('cut_purity_left')} / {row.get('cut_purity_right')}, p_cut {row.get('cut_p')}): a candidate inversion breakpoint, not an orientation unit",
+            what = {'single_strand': 'every confident copy on one strand', 'two_domains': f"two strand domains, one flip point between {row.get('breakpoint_left_end')} and {row.get('breakpoint_right_start')} (span purities {row.get('cut_purity_left')} / {row.get('cut_purity_right')}, p_cut {row.get('cut_p')}): a candidate orientation change (inversion, assembly misjoin or misorientation are not told apart), not an orientation unit",
                     'scattered_flips': f"{row['n_flip_points']} flip points ({row.get('flip_detail')}), no periodic pattern, no single cut (best cut purities {row.get('cut_purity_left')} / {row.get('cut_purity_right')}, p_cut {row.get('cut_p')})"}[cls]
             row['status_reason'] = what + ('; no orientation unit detected for ' + scope if st == 'NOT_DETECTED_WITH_VALIDATED_POWER' else f"; power of the cell ({cell}) {'unknown' if cp is None else 'below %.2f' % ES.MIN_POWER}: no statement about absence") + vnote
         if cls == 'two_domains':
@@ -974,6 +1218,10 @@ def cmd_run(a):
             if di != '' and di <= pad: f.append('interruption:' + lab)
             if row['breakpoint_gap_bp'] > pad: f.append(f"untiled_{row['breakpoint_gap_bp']}bp")
             row['breakpoint_feature'] = ';'.join(f) or ('adjacent_copies' if (gaps is not None or inter is not None) else 'adjacent_copies (gap and interruption tables not given)')
+            # HOR10 (f) / HOR11: the flip point is an observation; a gap next to it means the continuity is not observed; the mechanism is never decided from strand alone
+            row['breakpoint_interpretation'] = ('gap_associated_orientation_change: an assembly gap or contig join lies within one unit of the flip point, continuity is not observed' if 'assembly_gap' in f
+                                                else 'candidate_orientation_change')
+            row['breakpoint_mechanism'] = 'unresolved (inversion, assembly misjoin or misorientation not told apart; see the whole-unit comparison, hor_units_v50.py)'
         # ---- combined reading
         so = int(row['seq_order']) if row['seq_order'] else 0; oo = row.get('orientation_order') or 0
         if so and oo:
@@ -995,6 +1243,7 @@ def cmd_run(a):
                 tt = t[lo:hi]; r_, _, _ = H.analyse_chain(row['run_id'] + '#' + nm, [k[0] for k, _ in tt], [k[1] for k, _ in tt], [x[5] for _, x in tt], [x[4] for _, x in tt], lambda x, y: '')
                 row[f'seq_order_{nm}_domain'] = r_.get('hor_order') or ('none' if r_.get('tested') == 'yes' else 'not_tested')
     H.write(os.path.join(a.dest, f'hor_strand_{G}.tsv'), OUT, STRAND_COLS)
+    H.write(os.path.join(a.dest, f'hor_strand_frame_{G}.tsv'), F_OUT, FRAME_COLS)
     H.write(os.path.join(a.dest, f'hor_strand_promoted_{G}.tsv'), [r for r in OUT if ES.promotable(r)], STRAND_COLS)
     H.write(os.path.join(a.dest, f'hor_strand_breakpoints_{G}.tsv'), [r for r in OUT if r['strand_pattern_class'] == 'two_domains'], STRAND_COLS)
     S = collections.Counter((r['strand_pattern_class'], r['evidence_status'], r.get('breakpoint_status', ''), r['mixed_strand_before']) for r in OUT)
@@ -1010,6 +1259,7 @@ def main():
     r = sub.add_parser('run'); r.add_argument('--genome', required=True); r.add_argument('--catalogue', required=True); r.add_argument('--copies', nargs='+', required=True)
     r.add_argument('--class-consensus', nargs='*'); r.add_argument('--calls', default=''); r.add_argument('--dest', required=True); r.add_argument('--controls', default='')
     r.add_argument('--gaps', default=''); r.add_argument('--interruptions', default='')
+    r.add_argument('--frame', choices=['copies', 'consensus'], default=ORIENT_FRAME, help='frame of the run: from the genomic copies (HOR12, default) or from the class consensuses (the rule of 2026-11-27)')
     a = ap.parse_args(); (cmd_controls if a.cmd == 'controls' else cmd_run)(a)
 
 

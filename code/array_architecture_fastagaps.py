@@ -227,7 +227,8 @@ def load_tracks(G, a, spans):
     F = os.path.join(a.func, f'fClaHyb_{G}')
     for l in open(os.path.join(F, f'fClaHyb_{G}_genome', f'fClaHyb_{G}_LG.gaps.fromFASTA.bed')):
         f = l.split('\t')
-        if len(f) >= 3 and int(f[2]) >= int(f[1]): T['gap'].add(f[0], int(f[1]), max(int(f[2]), int(f[1]) + 1), None)
+        if len(f) >= 3 and int(f[2]) == int(f[1]) == 0: continue          # 2026-11-29 (lane F3 finding): a 0-0 row marks a chromosome start, not a gap; widened to 1 bp it flagged base 0 as N
+        if len(f) >= 3 and int(f[2]) >= int(f[1]): T['gap'].add(f[0], int(f[1]), int(f[2]), None)   # 2026-11-30 (lane WIRING, decision HOR10): a zero-length row (contig join) stays zero-length, as in array_architecture.py (it was widened to 1 bp)
     p = os.path.join(F, f'fClaHyb_{G}_repeats_EDTA', f'fClaHyb_{G}.TEanno.sorted.gff3.gz'); n = 0
     for l in gzip.open(p, 'rt'):
         if l.startswith('#'): continue
@@ -400,7 +401,9 @@ def process(G, a):
     T = load_tracks(G, a, spans)
     I59 = {(r['chrom'], int(r['start0']), int(r['end'])): r for r in rd(os.path.join(R, 'cat59', f'59e_interruptions_{G}.tsv'))} if os.path.exists(os.path.join(R, 'cat59', f'59e_interruptions_{G}.tsv')) else {}
     old_idx = {r['array_id']: r for r in rd(a.v46_index) if r['species'] == G} if os.path.exists(a.v46_index) else {}
-    p = a.v46_types.replace('{G}', G); old_typ = {r['array_id']: r for r in rd(p)} if os.path.exists(p) else {}
+    p = a.v46_types.replace('{G}', G)
+    if p and not os.path.exists(p): sys.exit(f'--v46-types {p} does not exist: before 2026-11-29 a missing file was read as an empty table without a word. Give the right path, or --v46-types "" to run without the v4.6 array types (the columns then stay empty, on purpose)')
+    old_typ = {r['array_id']: r for r in rd(p)} if p else {}
     fa = None if a.no_kmer else Fasta(os.path.join(a.func, f'fClaHyb_{G}', f'fClaHyb_{G}_genome', f'fClaHyb_{G}_LG.fa'))
 
     def run_info(r):

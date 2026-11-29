@@ -27,6 +27,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--views', default=None); ap.add_argument('--genomes', nargs='*'); ap.add_argument('--run', default='')
     for k in ('labels', 'cat', 'merge', 'out'): ap.add_argument('--' + k, default='')
+    ap.add_argument('--package', action='store_true', help='after the views: write the export package of the report lane from the frozen outputs (code/export_package.py; no deposit)')
     a = ap.parse_args(); R = LC.norm(a.run or sc5.run_root()); GEN = a.genomes or sc5.genomes(); act = sizerule.active()
     LB = a.labels or f'{R}/satlib_labels'; CAT = a.cat or f'{R}/run/cat59'; MG = a.merge or f'{R}/merge'; OUT = a.out or f'{R}/views'
     VIEWS = {'unit_ge_100bp': ('size_bin_' + act, 'satellite', f"size bin 'satellite' under the active size rule {act} (primitive period >= {sizerule.limits(act)['sat_min']} bp)"),
@@ -72,3 +73,6 @@ def main():
 
 if __name__ == '__main__':
     main()
+    if '--package' in sys.argv:          # the export package of the report lane, from the frozen outputs (author addendum 2026-11-29; no deposit is made)
+        import export_package
+        export_package.main((['--run', sys.argv[sys.argv.index('--run') + 1]] if '--run' in sys.argv else []))

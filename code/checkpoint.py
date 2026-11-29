@@ -18,9 +18,13 @@ Rules that make a resume safe:
   - results must not depend on what ran before: seed every unit from its own key (seed_of(key)), never from a shared running generator.
   - with a process pool, only the parent writes: for key, rows in pool.imap_unordered(...): cp.save(key, rows).
   - --fresh (or SATCHAIN_FRESH=1) ignores an existing checkpoint (moved aside, not deleted).
+  - FROZEN RUN (2026-12-01): when SATCHAIN_FREEZE_ID is set (the driver sets it for the stages of a run held against a freeze
+    manifest), a checkpoint written with OTHER params is REFUSED: a clear message, exit 6, nothing moved or written. Outside a
+    frozen run the behaviour is unchanged (moved aside). An explicit --fresh / SATCHAIN_FRESH=1 still moves it aside.
 Files: <dest>/_checkpoint/<name>.jsonl (the units), <name>.params.json (the fingerprint), <name>.complete (written by finish())."""
 import hashlib, json, os, sys, time
 
+REFUSED_EXIT = 6      # exit code of a step whose checkpoint is refused in a frozen run (the driver's code for "done / saved work does not match what would run")
 
 def md5_of(path, chunk=1 << 22):
     h = hashlib.md5()
@@ -47,6 +51,15 @@ class Checkpoint:
         want = json.dumps(params or {}, sort_keys=True, default=str)
         fresh = bool(fresh) if fresh is not None else os.environ.get('SATCHAIN_FRESH', '') == '1'
         have = open(self.ppath, encoding='utf-8').read() if os.path.exists(self.ppath) else None
+        frozen = os.environ.get('SATCHAIN_FREEZE_ID', '')      # set by the driver for every stage of a frozen run (satchain_v5.py run with a freeze manifest)
+        if os.path.exists(self.path) and not fresh and have != want and frozen:
+            # [2026-12-01] in a FROZEN run a checkpoint written with other parameters is REFUSED, never moved aside: restarting the
+            # unit quietly would hide that work of another code / input state lies in the run root. Nothing is changed on disk.
+            print(f'!! [checkpoint {name}] REFUSED in the frozen run {frozen}: the checkpoint {self.path} was written with other parameters, code or inputs '
+                  f'({self._differs(have, want)}).\n   It is NOT reused and NOT moved aside; no file was changed. What to do: outside the frozen run, move it away or '
+                  f'rerun this step with --fresh (the old checkpoint is then kept as .stale_<n>), then start a new validation and freeze cycle; '
+                  f'or run the stage again when the checkpoint is the one of this freeze.', file=sys.stderr, flush=True)
+            raise SystemExit(REFUSED_EXIT)
         if os.path.exists(self.path) and (fresh or have != want):
             self._aside('asked for a fresh start' if fresh else 'parameters, code or inputs changed since it was written', quiet)
         if os.path.exists(self.path):
@@ -60,6 +73,15 @@ class Checkpoint:
             if bad: self._rewrite()
         if os.path.exists(self.cpath): os.remove(self.cpath)       # the run is open again until finish()
         with open(self.ppath, 'w', encoding='utf-8') as fh: fh.write(want)
+
+    @staticmethod
+    def _differs(have, want):
+        """the top-level keys of the params fingerprint that differ (for the refusal message)"""
+        try: a, b = json.loads(have or '{}'), json.loads(want)
+        except ValueError: return 'the stored fingerprint cannot be read'
+        if have is None: return 'no stored fingerprint (.params.json is absent)'
+        k = sorted(x for x in set(a) | set(b) if a.get(x) != b.get(x))
+        return 'differing keys of the fingerprint: ' + (', '.join(k[:12]) + (' ...' if len(k) > 12 else '') if k else 'none at the top level')
 
     def _aside(self, why, quiet):
         n = 1
@@ -108,6 +130,7 @@ def add_args(ap):
 
 if __name__ == '__main__':      # self-test: python -B -P -X utf8 checkpoint.py
     import shutil, tempfile
+    os.environ.pop('SATCHAIN_FREEZE_ID', None)      # the self-test covers the behaviour outside a frozen run (tests/test_checkpoint_freeze.py covers both)
     d = tempfile.mkdtemp(prefix='cp_test_')
     c = Checkpoint(d, 't', dict(a=1), quiet=True); c.save('b', [dict(x=2)]); c.save('a', [dict(x=1)]); c._fh.close()   # the process "dies" here
     open(c.path, 'a', encoding='utf-8').write('["c", [{"x": 3')                       # a line cut by a crash

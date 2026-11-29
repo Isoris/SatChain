@@ -43,9 +43,14 @@ SWEEP = (0, 2000, 5000, 10000, 20000, 50000)
 OC = ['genome', 'locus_id', 'layer', 'object_id', 'chrom', 'start0', 'end', 'way', 'forming', 'family', 'global_family', 'unit_bp', 'unit_class', 'element_class', 'old_id', 'evidence_label', 'library', 'library_id',
       'size_bin_legacy_v49', 'size_bin_design', 'motif', 'detail']
 BYCOLS = [f'{nm}_union_bp_by_{c}' for nm in ('run', 'segment') for c in ('evidence_label', 'size_bin_legacy_v49', 'size_bin_design')]
+# 2026-12-01 (contract v1, row C9: REVISE): the column was named n_compound_modules_supported until 2026-11-30. It counts the compound modules
+# whose module test PASSED (status test=module_support...), a raw test result: 'supported' read as the evidence status SUPPORTED, which it is
+# not (the promoted count is n_compound_modules_promoted). Same values, same position in the table; only the header changed. A table written
+# before this date carries the old header (MODULES_TEST_PASSED_OLD): no script of the tree reads the column by name.
+MODULES_TEST_PASSED = 'n_compound_modules_test_passed'; MODULES_TEST_PASSED_OLD = 'n_compound_modules_supported'
 LCOLS = (['genome', 'locus_id', 'chrom', 'start0', 'end', 'span_bp', 'coord_version', 'composition', 'layers_present', 'n_layers', 'forming_layers', 'n_runs'] + [c for l in LAYERS for c in (f'n_{l}', f'{l}_union_bp')] + BYCOLS +
-         ['families', 'global_families', 'n_compound_blocks', 'compound_block_classes', 'E_classes', 'E_families', 'n_E_families', 'n_E_copies', 'n_compound_modules_supported', 'motifs_union_bp', 'architecture_loci',
-          'architecture_classes', 'old_array_ids'])
+         ['families', 'global_families', 'n_compound_blocks', 'compound_block_classes', 'E_classes', 'E_families', 'n_E_families', 'n_E_copies', MODULES_TEST_PASSED, 'motifs_union_bp', 'architecture_loci',
+          'architecture_classes', 'old_array_ids', 'n_compound_modules_promoted'])     # 2026-11-29: added at the end; n_compound_modules_test_passed = the module test passed (raw result, kept), _promoted = entries of the library of record (gate gpromote)
 
 
 def rd(p):
@@ -60,10 +65,14 @@ def wr(p, cols, rows):
 
 
 def gap_between(gaps, lo, hi):
-    """is there an assembly gap overlapping the space [lo, hi) between two objects? gaps = sorted, non-overlapping (start, end)"""
-    if hi <= lo or not gaps: return False
-    i = bisect.bisect_left(gaps, (hi, -1))          # gaps[:i] start before hi; the last of them has the largest end
-    return i > 0 and gaps[i - 1][1] > lo
+    """is there an assembly gap in the space between two objects (first ends at lo, second starts at hi)? gaps = sorted, non-overlapping
+    (start, end). CHANGED 2026-11-29 (decision HOR10, F0 inventory): the test is CLOSED at both ends, so a zero-length contig join
+    lying exactly at lo or at hi, and a join between two abutting objects (lo == hi), is seen; before, such a join was missed."""
+    if hi < lo or not gaps: return False
+    i = bisect.bisect_right(gaps, (hi, float('inf')))          # gaps[:i] start at or before hi; the last of them has the largest end
+    if i == 0: return False
+    s, e = gaps[i - 1]
+    return e > lo or (s == e and s >= lo)
 
 
 def cluster(objs, gap, gaps):
@@ -71,7 +80,7 @@ def cluster(objs, gap, gaps):
     cur, end, chrom = [], -1, None
     for o in objs:
         split = chrom != o['chrom'] or o['start0'] - end > gap
-        if not split and o['start0'] > end and gap_between(gaps.get(o['chrom'], []), end, o['start0']): split = True
+        if not split and o['start0'] >= end and gap_between(gaps.get(o['chrom'], []), end, o['start0']): split = True
         if split and cur: yield cur; cur = []
         if split: end = -1
         cur.append(o); end = max(end, o['end']); chrom = o['chrom']
@@ -116,10 +125,11 @@ def locus_row(G, lid, ch, lo, hi, c, FORM, absent, gid, coord):
                n_compound_blocks=A('compound_block', len(by['compound_block'])), compound_block_classes=A('compound_block', top(collections.Counter(o['element_class'] for o in by['compound_block']))),
                E_classes=A('compound_block', top(collections.Counter(o['status'].replace('calibrated=', '') for o in by['compound_block'] if o['element_class'] == 'compound'))),
                E_families=A('E_element', top(ec)), n_E_families=A('E_element', len(ec)), n_E_copies=A('E_element', sum(ec.values())),
-               n_compound_modules_supported=A('compound_module', sum(1 for o in by['compound_module'] if o['status'].startswith('test=module_support'))),
+               n_compound_modules_promoted=A('compound_module', sum(1 for o in by['compound_module'] if o.get('promotion_state') == 'PROMOTED')),
                motifs_union_bp=A('motif_tract', top({m: LC.union_bp(cl(v)) for m, v in mot.items()}, 6)), architecture_loci=';'.join(o['object_id'] for o in by['arch']),
                architecture_classes=';'.join(o['element_class'] for o in by['arch']),
                old_array_ids=';'.join(list(dict.fromkeys(x for o in c if o['layer'] in FORM for x in str(o['old_id']).split(';') if x and not x.startswith('...')))[:8]))
+    row[MODULES_TEST_PASSED] = A('compound_module', sum(1 for o in by['compound_module'] if o['status'].startswith('test=module_support')))      # contract C9: test passed, not an evidence status
     return row
 
 
@@ -159,7 +169,7 @@ def main():
                 fam = r['library_id'] if r['library'] == 'satDNA' else ''
                 objs.append(dict(genome=G, layer=ly, object_id=r['feature_id'], chrom=ch, start0=s, end=e, way=WAY.get(ly, 'annotation'), forming=ly in FORM, family=fam, global_family=gid.get((G, fam), ''),
                                  unit_bp=r['unit_bp'], unit_class=r.get('size_bin_' + act, ''), element_class=r['feature_class'], old_id=r['array_id'], evidence_label=r['evidence_label'], library=r['library'],
-                                 library_id=r['library_id'], size_bin_legacy_v49=r['size_bin_legacy_v49'], size_bin_design=r['size_bin_design'], motif=r['motif'], status=r['status'],
+                                 library_id=r['library_id'], promotion_state=r.get('promotion_state', ''), size_bin_legacy_v49=r['size_bin_legacy_v49'], size_bin_design=r['size_bin_design'], motif=r['motif'], status=r['status'],
                                  detail=(r['status'] + ';' if r['status'] else '') + r['detail']))
             gaps.sort(); G_ = {ch: gaps}
             for r in archG.pop(ch, []):

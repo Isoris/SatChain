@@ -81,7 +81,7 @@ name_abbr = "Cma"
 prefix = "fClaHyb_Mac"
 func_dir = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac"
 fasta = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac/fClaHyb_Mac_genome/fClaHyb_Mac_LG.fa"
-gaps = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac/fClaHyb_Mac_genome/fClaHyb_Mac_LG.gaps.detgaps.bed"    # FASTA N-runs plus 54 zero-length contig joins (file of record)
+gaps = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac/fClaHyb_Mac_genome/fClaHyb_Mac_LG.gaps.detgaps.bed"    # FASTA N-runs plus 54 zero-length rows = the 27 chromosome starts (0-0) and the 27 chromosome ends (L-L); NO internal contig join (checked 2026-11-29, lane F3); file of record. Mac is byte-identical in v1.0.1, so this BED still matches the FASTA
 overlays = "F:/data/satellite_FISH/annotation_overlays/Mac"
 centromeres = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac/fClaHyb_Mac_centromeres_satellites/fClaHyb_Mac.centromeres.bed"
 centromeres_confidence = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac/fClaHyb_Mac_centromeres_satellites/fClaHyb_Mac.centromeres.confidence.bed"

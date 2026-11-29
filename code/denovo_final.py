@@ -245,6 +245,15 @@ def subfam(args):
         s = info['silhouette']; nl = len(set(cleaf.values()))
         info.update(k=nl, status='clear' if s >= 0.5 else 'weak', agreement=round(sum(p * t for p, t in pur) / sum(t for _, t in pur), 3), depth=max(len(v) for v in cleaf.values()))
     return F, info, cleaf, leaf, top.get('keep', [])
+def sdirs(G, R):
+    """the step-03 folders (existing set, new set) of a genome, from the genome config (sc5: the prefix of the genome) and no longer a
+    fixed 'fClaHyb_<G>' (2026-11-29, RUN1: any configured genome); a genome that is not in the config keeps the old pattern"""
+    import os, sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path: sys.path.insert(0, here)      # the driver runs python -P: the script folder is not on the path
+    import sc5
+    try: return sc5.out_dir(G, R), sc5.new_dir(G, R)
+    except (KeyError, FileNotFoundError): return f'{R}/out/fClaHyb_{G}_satellites', f'{R}/new03_{G}'
 if __name__ == '__main__':
     from scipy.cluster.hierarchy import linkage, fcluster
     G, D75, GC, OUT = sys.argv[1:5]; W = int(sys.argv[5]) if len(sys.argv) > 5 else 4; os.makedirs(OUT, exist_ok=True); t0 = time.time()
@@ -278,7 +287,7 @@ if __name__ == '__main__':
     # ---------- 2. copies of the multi-class complex families, sampled across all arrays
     multi = {f for f, m in mem.items() if len(m) > 1 and stype[f] == 'complex'}; want = {k for f in multi for k in mem[f]}
     rng = random.Random(7); res = collections.defaultdict(list); seen = collections.Counter(); meta = {}
-    for d in (f'{R}/out/fClaHyb_{G}_satellites', f'{R}/new03_{G}'):
+    for d in sdirs(G, R):
         with open(d + '/03_monomer_copies.tsv', newline='') as fh:
             rd = csv.reader(fh, delimiter='\t'); h = next(rd); ia, ic, ii, ico, isq, ich, ist = (h.index(x) for x in ('array_id', 'monomer_class', 'best_alignment_identity', 'complete_or_truncated', 'sequence', 'chrom', 'genomic_start_0based'))
             ien, isd = h.index('genomic_end'), h.index('strand'); prev = None      # prev = [array, strand, start, end, stored sequence, item or None]

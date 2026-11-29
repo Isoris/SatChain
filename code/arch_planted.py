@@ -36,6 +36,7 @@ PLANTED CASES (prefix = what the case is for the claim 'a satellite block + one 
   run pairs: POS-one-array-interrupted, NEG-two-arrays-of-one-family
 Thresholds are never moved here: every call is made at the value of the script it belongs to.
 usage: python -B -P -X utf8 arch_planted.py <out dir> [--reps 20] [--seed 1] [--quick]"""
+import math
 import os, sys, csv, math, random, argparse, collections, bisect, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
@@ -451,17 +452,17 @@ def runpair_planted(rng, prng, d_priv, same_array, run_bp=6000, n_neg=6):
 
 
 # ------------------------------------------------------------------------------------------------ the control run
-ARCH_METHODS = ('arch.same_sequence_share', 'arch.unit_regularity', 'arch.P_criteria', 'arch.class_P', 'arch.recurrent_spacer_flag', 'levels.unit_period', 'proposed.period_given_spacers', 'proposed.orientation_binomial')
+ARCH_METHODS = ('arch.same_sequence_share', 'arch.unit_regularity', 'arch.P_criteria', 'arch.class_P', 'arch.recurrent_spacer_flag', 'levels.unit_period', 'arch.period_given_spacers', 'arch.orientation_binomial')
 STRUCTURE = {'arch.same_sequence_share': 'recurrent_spacer_sequence', 'arch.unit_regularity': 'regular_unit_length', 'arch.P_criteria': 'recurrent_composite_unit', 'arch.class_P': 'class_P_rule',
-             'arch.recurrent_spacer_flag': 'recurrent_spacer_flag', 'levels.unit_period': 'unit_period_vs_random_positions', 'proposed.period_given_spacers': 'unit_period_given_interruption_lengths',
-             'proposed.orientation_binomial': 'spacer_orientation_coupled', 'levels.grammar_z': 'unit_grammar', 'levels.second_order_period': 'alternating_unit_types', 'levels.subtype_mb': 'multi_block_unit',
+             'arch.recurrent_spacer_flag': 'recurrent_spacer_flag', 'levels.unit_period': 'unit_period_vs_random_positions', 'arch.period_given_spacers': 'unit_period_given_interruption_lengths',
+             'arch.orientation_binomial': 'spacer_orientation_coupled', 'levels.grammar_z': 'unit_composition_similarity', 'levels.second_order_period': 'alternating_unit_types', 'levels.subtype_mb': 'multi_block_unit',
              'mfu.motif_period': 'multi_family_motif', 'assoc.edge_z_script': 'over_represented_adjacency', 'assoc.edge_BH_normal': 'over_represented_adjacency_BH', 'runpair.combined': 'adjacent_runs_one_array'}
 CRITERION = {'arch.same_sequence_share': 'n_units >= P_MIN_UNITS (4) and same_sequence_share >= P_MIN_SAME (0.5); containment >= SEQ_MIN_CONT (0.10) of forward 13-mers, same orientation',
              'arch.unit_regularity': 'n_units >= 4 and unit_regularity >= P_MIN_REG (0.7) at P_TOL 0.25', 'arch.P_criteria': 'the three class-P criteria (units, regularity, same sequence), class gates not applied',
              'arch.class_P': 'classify() returns P (G, R and relative span >= 0.80 are tested first)', 'arch.recurrent_spacer_flag': 'n_units >= 4, interruption-length regularity >= 0.7, same_sequence_share >= 0.5',
              'levels.unit_period': 'unit_period_strength_R >= PERIOD_MIN_R (0.5) and z >= 3 against random positions (array_levels.py, column periodic)',
-             'proposed.period_given_spacers': f'PROPOSED: CV of unit lengths below the broken-stick null given the interruption lengths, p <= {PGS_ALPHA}',
-             'proposed.orientation_binomial': f'PROPOSED: same orientation of >= {ORI_MIN_N} sharing interruptions against a 0.5 coin, p <= {ORI_ALPHA}',
+             'arch.period_given_spacers': f'CV of unit lengths below the broken-stick null given the interruption lengths, p <= {PGS_ALPHA}',
+             'arch.orientation_binomial': f'same orientation of >= {ORI_MIN_N} sharing interruptions against a 0.5 coin, p <= {ORI_ALPHA}',
              'levels.grammar_z': f'grammar_z <= {GRAMMAR_Z} (NOMINAL: array_levels.py reports z and holds no threshold); degenerate null = uninformative',
              'levels.second_order_period': f'second_order_period_units filled and second_order_p <= {P2_ALPHA}', 'levels.subtype_mb': 'subtype mb (>= 2 tandem families in a fixed order in >= MB_MIN 0.5 of >= 4 units)',
              'mfu.motif_period': 'motif_period_copies filled (best lag match >= MIN_LAG_MATCH 0.6, lags 2..12)', 'assoc.edge_z_script': 'observed >= 5 and z_order >= 3 (the script call, no correction)',
@@ -471,25 +472,29 @@ CRITERION = {'arch.same_sequence_share': 'n_units >= P_MIN_UNITS (4) and same_se
 ROLE = {
     'POS-composite-unit': dict.fromkeys(ARCH_METHODS, 'POS'),
     'POS-two-alternating-spacers': {'arch.same_sequence_share': 'INFO', 'arch.unit_regularity': 'POS', 'arch.P_criteria': 'INFO', 'arch.class_P': 'INFO', 'arch.recurrent_spacer_flag': 'INFO', 'levels.unit_period': 'POS',
-                                    'proposed.period_given_spacers': 'POS', 'proposed.orientation_binomial': 'INFO'},
+                                    'arch.period_given_spacers': 'POS', 'arch.orientation_binomial': 'INFO'},
     'NEG-unrelated-spacers-same-lengths': {'arch.same_sequence_share': 'NEG', 'arch.unit_regularity': 'INFO', 'arch.P_criteria': 'NEG', 'arch.class_P': 'NEG', 'arch.recurrent_spacer_flag': 'NEG', 'levels.unit_period': 'INFO',
-                                           'proposed.period_given_spacers': 'INFO', 'proposed.orientation_binomial': 'NEG'},
+                                           'arch.period_given_spacers': 'INFO', 'arch.orientation_binomial': 'NEG'},
     'NEG-same-spacer-irregular-positions': {'arch.same_sequence_share': 'INFO', 'arch.unit_regularity': 'NEG', 'arch.P_criteria': 'NEG', 'arch.class_P': 'NEG', 'arch.recurrent_spacer_flag': 'INFO', 'levels.unit_period': 'NEG',
-                                            'proposed.period_given_spacers': 'NEG', 'proposed.orientation_binomial': 'INFO'},
+                                            'arch.period_given_spacers': 'NEG', 'arch.orientation_binomial': 'INFO'},
     'NEG-one-array-TE-insertions': dict.fromkeys(ARCH_METHODS, 'NEG'),
 }
 ROLE['NEG-unrelated-spacers-satellite-edges'] = ROLE['NEG-unrelated-spacers-same-lengths']
+import arch_block_homology as BH   # decisions AR2 / AR3 (2026-11-29): adjacent whole-block homology and junction architecture, same control framework
+STRUCTURE.update(BH.ABH_STRUCTURE); CRITERION.update(BH.ABH_CRITERION); ROLE.update(BH.ABH_ROLE)
+import module_order as MO          # decisions AR4 / AR5 (2026-11-29): the one ordered-token engine, same control framework
+STRUCTURE[MO.METHOD] = MO.STRUCTURE; CRITERION[MO.METHOD] = MO.CRITERION; ROLE.update(MO.ORDER_ROLE)
 
 
 def arch_record(loc, case, cell, rng, prng, T=AA.TH):
     m = arch_measure(loc, T); u = m['_units']; n = m['n_units']; pr = period_measure(loc, prng); ok4 = n >= T['P_MIN_UNITS']
     pg = period_given_spacers([x['sat_bp'] for x in u], [x['interruption_bp'] for x in u], rng, 400) if u else None; op = orientation_p(u, T)
     val = {'arch.same_sequence_share': m['same_sequence_share'], 'arch.unit_regularity': m['unit_regularity'], 'arch.P_criteria': m['P_criteria'], 'arch.class_P': int(m['arch_class'] == 'P'),
-           'arch.recurrent_spacer_flag': m['recurrent_spacer'], 'levels.unit_period': pr['z'] if pr else float('nan'), 'proposed.period_given_spacers': pg['p'] if pg else float('nan'),
-           'proposed.orientation_binomial': op['p'] if op else float('nan')}
+           'arch.recurrent_spacer_flag': m['recurrent_spacer'], 'levels.unit_period': pr['z'] if pr else float('nan'), 'arch.period_given_spacers': pg['p'] if pg else float('nan'),
+           'arch.orientation_binomial': op['p'] if op else float('nan')}
     call = {'arch.same_sequence_share': int(ok4 and m['same_sequence_share'] >= T['P_MIN_SAME']), 'arch.unit_regularity': int(ok4 and m['unit_regularity'] >= T['P_MIN_REG']), 'arch.P_criteria': m['P_criteria'],
             'arch.class_P': int(m['arch_class'] == 'P'), 'arch.recurrent_spacer_flag': m['recurrent_spacer'], 'levels.unit_period': int(bool(pr) and pr['R'] >= AL.TH['PERIOD_MIN_R'] and pr['z'] >= PERIOD_Z),
-            'proposed.period_given_spacers': int(bool(pg) and pg['p'] <= PGS_ALPHA), 'proposed.orientation_binomial': int(bool(op) and op['p'] <= ORI_ALPHA)}
+            'arch.period_given_spacers': int(bool(pg) and pg['p'] <= PGS_ALPHA), 'arch.orientation_binomial': int(bool(op) and op['p'] <= ORI_ALPHA)}
     return dict(case=case, cell=cell, val=val, call=call, arch_class=m['arch_class'], containment=m['seq_containment_median'])
 
 
@@ -596,6 +601,10 @@ def run_controls(reps=20, seed=1, quick=False, log=None):
         say(f'run-pair cases: {time.time() - t0:.0f} s')
     except Exception as e:                                             # reported, never hidden
         say('run-pair cases NOT RUN:', repr(e)); REC.append(dict(case='RUN-PAIR-NOT-RUN', cell=cellkey(variant=repr(e)[:200]), val={}, call={}))
+    # ---- F adjacent whole-block homology and junction architecture (arch_block_homology.py; one continuous array per planted locus)
+    REC += BH.control_records(reps, quick, seed); say(f'block-homology cases: {time.time() - t0:.0f} s')
+    # ---- G order recurrence of the token string (module_order.py): copied block order against the same composition in random order and one-family insertions
+    REC += MO.control_records(reps, quick, seed); say(f'order-recurrence cases: {time.time() - t0:.0f} s')
     return REC, power_table(REC), controls_table(REC, AS), AS
 
 
@@ -624,11 +633,40 @@ def in_design(cell):
     return (u == '' or (isinstance(u, int) and u >= DESIGN['units_min'])) and (dv == '' or dv <= DESIGN['div_max']) and (jt == '' or jt <= DESIGN['jit_max'])
 
 
+NEGCAT_COLS = ['method', 'structure', 'size', 'neg_case', 'variant', 'spacer_bp', 'n', 'called', 'call_rate', 'call_rate_lo95', 'call_rate_hi95', 'max_false', 'within_limit']
+_NEGROWS = []
+
+
+def wilson(k, n, z=1.959964):
+    """Wilson 95 % interval of a proportion k / n: (low, high), '' when n = 0"""
+    if not n: return '', ''
+    p = k / n; d = 1 + z * z / n; c = (p + z * z / (2 * n)) / d; h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return round(max(0.0, c - h), 4), round(min(1.0, c + h), 4)
+
+
+def neg_category_table(REC, AS=()):
+    """decision AR1: one row per method, size and NEG- category (case x variant x spacer length) with its call rate and Wilson 95 %
+    interval: the table arch_evidence_neg_categories.tsv (the controls table keeps the worst category and the text list)"""
+    controls_table(REC, AS); return [dict(r) for r in _NEGROWS]
+
+
+def claim_control_inventory():
+    """decision AR1: which planted cases stand behind each structure: {structure: {method, POS: [cases], NEG: [cases], INFO: [cases]}} from ROLE"""
+    inv = {}
+    for case, roles in sorted(ROLE.items()):
+        for mth, ro in roles.items():
+            d = inv.setdefault(STRUCTURE.get(mth, mth), dict(method=mth, POS=[], NEG=[], INFO=[]))
+            if case not in d[ro]: d[ro].append(case)
+    return inv
+
+
 def controls_table(REC, AS=()):
     """per method and per SIZE (planted number of units / copies / loci carrying the pair; 'all' = every size of the design range
     pooled): POS- recovery inside the design range (pooled, and the weakest cell) and the NEG- case with the highest call rate.
     A method is validated at a size only when the pooled POS- recovery is >= MIN_POWER and EVERY NEG- case of that size is
-    <= MAX_FALSE (evidence_status.method_validation() on those counts)."""
+    <= MAX_FALSE.
+    CHANGED 2026-11-29 (author: per-cell rule everywhere, decision AR1): EVERY POS- cell of the design range must reach MIN_POWER on
+    its own (evidence_status.validate_cells); the pooled recovery is still written, for reading only."""
     pos = collections.defaultdict(lambda: collections.defaultdict(list)); neg = collections.defaultdict(lambda: collections.defaultdict(list)); keys = set()
     for r in REC:
         for mth, c in r['call'].items():
@@ -637,15 +675,16 @@ def controls_table(REC, AS=()):
                 if size == '': continue
                 keys.add((mth, size))
                 if ro == 'POS' and ok: pos[(mth, size)][(r['case'],) + r['cell']].append(c)
-                if ro == 'NEG' and (size != 'all' or r['cell'][0] == '' or r['cell'][0] >= DESIGN['units_min']): neg[(mth, size)][(r['case'], r['cell'][4])].append(c)
+                if ro == 'NEG' and (size != 'all' or r['cell'][0] == '' or r['cell'][0] >= DESIGN['units_min']): neg[(mth, size)][(r['case'], r['cell'][4], r['cell'][3])].append(c)   # decision AR1: a NEG- category = case x variant x spacer length
     for a in AS:                                                       # association graph: NEG- unit = a tested edge of a genome without the planted pair
         if a['kind'] == 'NEG-composition-matched-random-order':
             neg[(a['method'], 'all')][(a['kind'], 'per tested edge')].extend([1] * a['called'] + [0] * (a['tested'] - a['called'])); keys.add((a['method'], 'all'))
-    out = []
+    out = []; _NEGROWS.clear()
     for mth, size in sorted(keys, key=lambda z: (z[0], -1 if z[1] == 'all' else z[1])):
         P = pos.get((mth, size), {}); N = neg.get((mth, size), {}); pn = sum(len(v) for v in P.values()); pr = sum(sum(v) for v in P.values())
         weak = min(P.items(), key=lambda z: sum(z[1]) / len(z[1])) if P else None; worst = max(N.items(), key=lambda z: sum(z[1]) / len(z[1])) if N else None
-        nn = len(worst[1]) if worst else 0; nc = sum(worst[1]) if worst else 0; val = ES.method_validation(pr, pn, nc, nn)
+        nn = len(worst[1]) if worst else 0; nc = sum(worst[1]) if worst else 0
+        V = ES.validate_cells([(' | '.join(str(x) for x in k), sum(v), len(v)) for k, v in P.items()], [(' | '.join(str(x) for x in k), sum(v), len(v)) for k, v in N.items()]); val = V['validation']   # per cell (AR1), never pooled
         note = ''
         if mth.startswith('assoc.'):
             ca = [a for a in AS if a['method'] == mth and a['kind'] == 'NEG-composition-matched-random-order']; tot = sum(a['called'] for a in ca)
@@ -656,17 +695,22 @@ def controls_table(REC, AS=()):
         if mth == 'mfu.motif_period': note = 'size = confident copies in the run; design range = <= 10 % of copies lost'
         out.append(dict(method=mth, structure=STRUCTURE.get(mth, mth), size=size, criterion=CRITERION.get(mth, ''), design_range=f"units >= {DESIGN['units_min']}; divergence <= {DESIGN['div_max']} %; unit-length jitter <= {DESIGN['jit_max']} %",
                         pos_n=pn, pos_recovered=pr, sensitivity=round(pr / pn, 4) if pn else '', weakest_pos_cell=(' | '.join(str(x) for x in weak[0] if x != '') if weak else ''),
-                        weakest_pos_cell_rate=round(sum(weak[1]) / len(weak[1]), 4) if weak else '', neg_cases=len(N), neg_n_all=sum(len(v) for v in N.values()), neg_called_all=sum(sum(v) for v in N.values()),
+                        weakest_pos_cell_rate=round(sum(weak[1]) / len(weak[1]), 4) if weak else '', weakest_pos_cell_n=len(weak[1]) if weak else 0, weakest_pos_cell_recovered=sum(weak[1]) if weak else 0, pos_cells=len(P),
+                        validation_rule='per cell: every POS- cell >= MIN_POWER and every NEG- case <= MAX_FALSE', failing_cells='; '.join(V['failing']) if val == 'FAILED_VALIDATION' else '', neg_cases=len(N), neg_n_all=sum(len(v) for v in N.values()), neg_called_all=sum(sum(v) for v in N.values()),
                         worst_neg_case=(' | '.join(str(x) for x in worst[0] if x != '') if worst else ''), worst_neg_n=nn, worst_neg_called=nc, worst_neg_call_rate=round(nc / nn, 4) if nn else '',
                         neg_case_rates='; '.join(f"{' | '.join(str(x) for x in k if x != '')}: {sum(v)}/{len(v)}" for k, v in sorted(N.items(), key=lambda z: -sum(z[1]) / len(z[1]))),
+                        sensitivity_lo95=wilson(pr, pn)[0], sensitivity_hi95=wilson(pr, pn)[1], weakest_pos_cell_rate_lo95=wilson(sum(weak[1]), len(weak[1]))[0] if weak else '', worst_neg_call_rate_hi95=wilson(nc, nn)[1],
                         min_power=ES.MIN_POWER, max_false=ES.MAX_FALSE, method_validation=val, note=note))
+        for k, v in sorted(N.items(), key=lambda z: str(z[0])):
+            _NEGROWS.append(dict(method=mth, structure=STRUCTURE.get(mth, mth), size=size, neg_case=k[0], variant=k[1], spacer_bp=k[2] if len(k) > 2 else '', n=len(v), called=sum(v), call_rate=round(sum(v) / len(v), 4),
+                                 call_rate_lo95=wilson(sum(v), len(v))[0], call_rate_hi95=wilson(sum(v), len(v))[1], max_false=ES.MAX_FALSE, within_limit='yes' if sum(v) / len(v) <= ES.MAX_FALSE else 'no'))
     return out + missing_control_rows(out)
 
 
 def missing_control_rows(CT):
     """a part of a method that no planted case covers is a MISSING control set: the method cannot be better than PROVISIONAL"""
     if any(r['method'] == 'runpair.combined' for r in CT) and not any(str(r['size']).startswith('MISSING-CONTROL') and r['method'] == 'runpair.combined' for r in CT):
-        return [dict(method='runpair.combined', structure=STRUCTURE['runpair.combined'], size='MISSING-CONTROL:S5-profile-windows', criterion=CRITERION['runpair.combined'], design_range='', pos_n=0, pos_recovered=0, sensitivity='',
+        return [dict(method='runpair.combined', structure=STRUCTURE['runpair.combined'], size='MISSING-CONTROL:S5-profile-windows', criterion=CRITERION['runpair.combined'], design_range='', pos_n=0, pos_recovered=0, sensitivity='', weakest_pos_cell_n=0, weakest_pos_cell_recovered=0, pos_cells=0,
                      neg_cases=0, worst_neg_n=0, worst_neg_called=0, worst_neg_call_rate='', min_power=ES.MIN_POWER, max_false=ES.MAX_FALSE, method_validation=ES.method_validation(0, 0, 0, 0),
                      note='signature S5 (label-free profile windows of a real locus) has no planted POS- / NEG- case; the combined call of the lane uses S1-S5, so its controls are incomplete')]
     return []
@@ -697,7 +741,8 @@ def fingerprint():
     """md5 of every threshold a call depends on: controls computed under another fingerprint are not the controls of this run"""
     import hashlib, json
     d = dict(AA={k: AA.TH[k] for k in sorted(AA.TH)}, AL={k: AL.TH[k] for k in sorted(AL.TH)}, DESIGN=DESIGN, const=[PERIOD_Z, GRAMMAR_Z, P2_ALPHA, PGS_ALPHA, ORI_ALPHA, ORI_MIN_N], MIN_POWER=ES.MIN_POWER, MAX_FALSE=ES.MAX_FALSE,
-             grid=[UNIT_BINS, DIVS, JITS, SPACERS, BLOCK_BP, MONO])
+             grid=[UNIT_BINS, DIVS, JITS, SPACERS, BLOCK_BP, MONO], ABH=dict(TH={k: BH.TH[k] for k in sorted(BH.TH)}, grid={k: list(v) for k, v in sorted(BH.GRID.items())}, method=BH.METHOD),
+             ORDER=dict(TH={k: MO.TH[k] for k in sorted(MO.TH)}, grid={k: list(v) for k, v in sorted(MO.GRID.items())}, design=MO.DESIGN, method=MO.METHOD))
     return hashlib.md5(json.dumps(d, sort_keys=True).encode()).hexdigest()
 
 
@@ -728,6 +773,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); ap.add_argument('out'); ap.add_argument('--reps', type=int, default=20); ap.add_argument('--seed', type=int, default=1); ap.add_argument('--quick', action='store_true')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
     REC, PW, CT, AS = run_controls(a.reps, a.seed, a.quick, log=lambda *x: print(time.strftime('%H:%M:%S'), *x, flush=True))
+    wr(os.path.join(a.out, 'arch_evidence_neg_categories.tsv'), neg_category_table(REC, AS), NEGCAT_COLS)
     wr(os.path.join(a.out, 'arch_evidence_power.tsv'), PW); wr(os.path.join(a.out, 'arch_evidence_controls.tsv'), CT); wr(os.path.join(a.out, 'arch_evidence_assoc_null_genomes.tsv'), AS)
     import json
     json.dump(dict(fingerprint=fingerprint(), reps=a.reps, seed=a.seed, quick=a.quick, planted_loci=len(REC), written=time.strftime('%Y-%m-%d %H:%M:%S')), open(os.path.join(a.out, 'arch_evidence_controls_manifest.json'), 'w'), indent=1)

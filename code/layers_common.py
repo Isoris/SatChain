@@ -22,6 +22,44 @@ TAB = '\t'
 KEY = ['genome', 'set', 'array_id', 'monomer_class', 'chrom', 'start0', 'end']          # key columns shared by every table of the fork (spec section 4)
 LABELS = ('motif_tract', 'compound_module', 'monomer_satellite', 'unresolved')          # evidence labels of the spec (section 3)
 NOT_COMPUTED = 'not_computed'
+# round F1c (2026-11-29): evidence labels that rest on a method with control cells (same keys as satlib_labels.LABEL_CHECK and gates_layers.LABEL_METHODS; gate
+# gpromote compares the three). A reader that carries the PROMOTED label takes it from satlib_labels (class_labels.tsv / families_labelled.tsv, column
+# evidence_label_promoted, gated); where that table has no row for the class, promoted_label_fallback() gives the label itself when it needs no check and a
+# not_promoted text otherwise, so an unchecked label is never shown as promoted.
+PROMOTION_CHECKED_LABELS = ('compound_module',)
+
+
+def promoted_label_fallback(label):
+    """promoted view of an evidence label for a class WITHOUT a row in satlib_labels/class_labels.tsv"""
+    if label in PROMOTION_CHECKED_LABELS: return f'not_promoted ({label}: no promoted label for this class in satlib_labels/class_labels.tsv)'
+    return label or ''
+
+
+# round F1d (2026-11-29): the fitted exponential tail P (mc_tail) is NOT conservative on skewed bounded nulls (recurrence verifier: 0.2 x the exact P at exact
+# P 1e-4), so a call that holds only through a tail P is never more than SUPPORTED_PROVISIONAL and is never promoted. The P that is computed and written is
+# unchanged; these two functions only say whether the tail decided, and cap the status. Used by c4_calib_summary.py / c4_catalogue.py; gate gpromote has its own reading.
+TAIL_KIND = 'exp_tail'
+
+
+def tail_decides(passed, kind, p_emp, cut_emp):
+    """passed = the call of record (P <= cut, P possibly a tail P); kind = how that P was read (empirical | exp_tail(...) | empirical_unresolved | '');
+    p_emp = the empirical permutation P of the same test; cut_emp = the cut recomputed on empirical P only.
+    -> (call under the empirical P alone: 'yes' | 'no' | '' when it cannot be computed, tail decides: 'no' | 'yes' | 'unknown').
+    'yes' = the two calls differ; 'unknown' = no test kind or no empirical P for a test that has a P (treated as tail-decided by every reader)."""
+    if kind in ('', None) or p_emp in ('', None) or cut_emp in ('', None): return '', 'unknown'
+    pe = float(p_emp) <= float(cut_emp)
+    return ('yes' if pe else 'no'), ('yes' if pe != bool(passed) else 'no')
+
+
+def cap_tail(status, decides, axis_validation_empirical='VALIDATED'):
+    """status of one test axis after the tail rule: SUPPORTED stays only when the tail does not decide the call AND the axis validates on empirical P alone.
+    -> (status, reason added or '')"""
+    if status != 'SUPPORTED': return status, ''
+    if decides != 'no': return 'SUPPORTED_PROVISIONAL', ('the call holds only through the fitted tail P (the empirical permutation P alone does not pass)' if decides == 'yes' else 'no empirical P / test kind for this call: it cannot be shown that the tail P does not decide') + ': capped, never promoted'
+    if axis_validation_empirical != 'VALIDATED': return 'SUPPORTED_PROVISIONAL', f'the control cells of the axis read on empirical P alone are {axis_validation_empirical}: the validation of record rests on tail P: capped, never promoted'
+    return status, ''
+
+
 # the two libraries (satDNA families: satlib_labels.py; E: e_library.py) are parallel in form: same first columns, same manifest
 LIB_KEY = ['library_id', 'entry_type', 'genome', 'sequence', 'length_bp', 'copies', 'evidence_label', 'size_bin_legacy_v49', 'size_bin_design', 'status', 'source_table']
 MANIFEST_COLS = ['file', 'rows', 'md5', 'source_stage', 'library', 'version']
@@ -180,6 +218,45 @@ class Index:
         hi = bisect.bisect_left(self.st[chrom], b); lo = bisect.bisect_left(self.mx[chrom], a + 1); return [x for x in v[lo:hi] if x[1] > a and x[0] < b]
 
 
+PARENT_COLS = ['genome', 'feature_kind', 'feature_id', 'chrom', 'feature_start0', 'feature_end', 'set', 'array_id', 'monomer_id', 'monomer_class', 'copy_start0', 'copy_end', 'copy_strand', 'copy_unit_bp',
+               'overlap_bp', 'feature_inside_copy', 'feature_start_offset_in_copy', 'feature_end_offset_in_copy']
+
+
+def parent_copy_links(genome, kind, features, set_dirs, out_path, comments=()):
+    """COPY-LEVEL PARENTS of nested features (request of lane F5, decision CR5; 2026-11-29): one row per (feature, step-03 monomer copy) that
+    overlap by >= 1 bp, with the copy id of step 03 (monomer_id), so an exact tract or an E copy can name its parent copy and run.
+    features = [(chrom, start0, end, feature_id)]; set_dirs = [(set name, folder with 03_monomer_copies.tsv)] (a folder without the table is
+    skipped and counted). The copies table is streamed (never held in memory); the features are indexed. Offsets are counted on the genome
+    strand from the copy start (0-based; may be negative or beyond the copy when the feature is not inside it). A feature without a copy has
+    no row. Returns dict(features, features_with_parent, links, sets_read, sets_absent)."""
+    idx = Index()
+    for ch, s, e, fid in features: idx.add(ch, int(s), int(e), fid)
+    idx.finish(); seen = set(); n = 0; read = []; absent = []
+    os.makedirs(os.path.dirname(out_path) or '.', exist_ok=True)
+    with open(out_path, 'w', encoding='utf-8', newline='\n') as out:
+        for c in comments: out.write('# ' + c + '\n')
+        out.write(TAB.join(PARENT_COLS) + '\n')
+        for sname, d in set_dirs:
+            p = os.path.join(d, '03_monomer_copies.tsv')
+            if not os.path.exists(p): absent.append(sname); continue
+            read.append(sname)
+            with open(p, encoding='utf-8') as fh:
+                h = fh.readline().rstrip('\n').split(TAB); ix = {k: i for i, k in enumerate(h)}
+                need = ('array_id', 'chrom', 'genomic_start_0based', 'genomic_end', 'monomer_class')
+                if any(k not in ix for k in need): absent.append(f'{sname} (columns missing)'); read.pop(); continue
+                g = lambda f, k: f[ix[k]] if k in ix and ix[k] < len(f) else ''
+                cut = max(ix.get(k, 0) for k in need + ('monomer_id', 'strand', 'expected_period_bp')) + 1
+                for line in fh:
+                    f = line.rstrip('\n').split(TAB, cut); ch = f[ix['chrom']]
+                    if ch not in idx.d: continue
+                    cs, ce = int(f[ix['genomic_start_0based']]), int(f[ix['genomic_end']])
+                    for fs, fe_, fid in idx.q(ch, cs, ce):
+                        seen.add((ch, fs, fe_, fid)); n += 1
+                        out.write(TAB.join(str(x) for x in (genome, kind, fid, ch, fs, fe_, sname, g(f, 'array_id'), g(f, 'monomer_id'), g(f, 'monomer_class'), cs, ce, g(f, 'strand'), g(f, 'expected_period_bp') or ce - cs,
+                                                            min(ce, fe_) - max(cs, fs), 'yes' if fs >= cs and fe_ <= ce else 'no', fs - cs, fe_ - cs)) + '\n')
+    return dict(features=len(features), features_with_parent=len(seen), links=n, sets_read=read, sets_absent=absent)
+
+
 def union_bp(iv):
     """bp covered by a list of (start, end)"""
     n = 0; end = -1
@@ -277,3 +354,31 @@ def load_evidence(fork_dir, G, src=None, scope=None):
         src.add(G, 'route_classes (fallback for evidence_classes)', pk, rows_in_file=len(C), state='fallback', note=f'evidence_label = {NOT_COMPUTED}')
         src.add(G, 'route_segments (fallback for evidence_segments)', pr, rows_in_file=len(S), state='fallback', note=f'evidence_label = {NOT_COMPUTED}; a segment = consecutive copies of one SIZE class, class = its dominant class')
     return 'fallback', C, S
+
+
+# ------------------------------------------------------------------ validation cells (2026-11-29; promotion gate gpromote of gates_layers.py)
+# ONE table form for every planted control grid of the E way: one row per control cell, never pooled. The gate recomputes the validation of a
+# method from the columns kind / cell / called / n (its own arithmetic); the column method_validation is what the stage wrote, never what the gate reads.
+CELL_COLS = ['method', 'method_key', 'genome', 'kind', 'cell', 'counted', 'called', 'n', 'rate', 'limit', 'within_limit', 'method_validation']
+
+
+def cell_rows(method, key, genome, cells, counted=''):
+    """cells = [(kind = POS | NEG | REPORTED, cell label, called, n)] -> rows of CELL_COLS. Validation by the per-cell rule of
+    evidence_status.validate_cells: every POS cell alone, every NEG category alone (rows of one NEG label are added); REPORTED rows do not count."""
+    import evidence_status as ES
+    v = ES.validate_cells([(c, k, n) for kd, c, k, n in cells if kd == 'POS'], [(c, k, n) for kd, c, k, n in cells if kd == 'NEG'])['validation']; out = []
+    for kd, c, k, n in cells:
+        rate = k / n if n else None
+        wl = '' if kd == 'REPORTED' or rate is None else 'yes' if (rate >= ES.MIN_POWER if kd == 'POS' else rate <= ES.MAX_FALSE) else 'no'
+        out.append(dict(method=method, method_key=key, genome=genome, kind=kd, cell=c, counted=counted, called=k, n=n, rate='' if rate is None else f'{rate:.4f}',
+                        limit='' if kd == 'REPORTED' else f'>= {ES.MIN_POWER}' if kd == 'POS' else f'<= {ES.MAX_FALSE}', within_limit=wl, method_validation=v))
+    return out
+
+
+def cells_validation(rows):
+    """{(method, method_key): VALIDATED | PROVISIONAL | FAILED_VALIDATION} of rows in the CELL_COLS form (the stages' own reading; the gate has its own)"""
+    import evidence_status as ES
+    by = {}
+    for r in rows: by.setdefault((r['method'], r.get('method_key', '')), []).append(r)
+    return {k: ES.validate_cells([(r['cell'], float(r['called'] or 0), int(float(r['n'] or 0))) for r in v if r['kind'] == 'POS'],
+                                 [(r['cell'], float(r['called'] or 0), int(float(r['n'] or 0))) for r in v if r['kind'] == 'NEG'])['validation'] for k, v in by.items()}

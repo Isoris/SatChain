@@ -89,7 +89,7 @@ def main():
         assert S[('SYN_L0003', 'regular_unit_length')]['observed'] == 'yes' and S[('SYN_L0004', 'regular_unit_length')]['test_passed'] in ('yes', 'no')
         assert S[('SYN_L0001', 'unit_period_given_interruption_lengths')]['test_passed'] == 'yes' and S[('SYN_L0004', 'unit_period_given_interruption_lengths')]['test_passed'] == 'no'
         assert S[('SYN_L0001', 'spacer_orientation_coupled')]['test_passed'] == 'yes'
-        assert all(S[('SYN_L0005', s)]['evidence_status'] == 'NOT_TESTED' for s in ('recurrent_spacer_sequence', 'regular_unit_length', 'recurrent_composite_unit', 'unit_grammar'))            # 3 units: never an absence
+        assert all(S[('SYN_L0005', s)]['evidence_status'] == 'NOT_TESTED' for s in ('recurrent_spacer_sequence', 'regular_unit_length', 'recurrent_composite_unit', 'unit_composition_similarity'))            # 3 units: never an absence
         assert S[('SYN_L0005', 'recurrent_spacer_sequence')]['observed'] == 'yes'                                                                    # the observation is kept
         assert S[('SYN_L0006', 'multi_block_unit')]['test_passed'] == 'yes' and S[('SYN_L0001', 'multi_family_motif')]['evidence_status'] == 'NOT_TESTED'
         for x in R:                                                                # no absence without a validated method and power

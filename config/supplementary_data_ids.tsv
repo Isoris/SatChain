@@ -1,0 +1,5 @@
+# Supplementary Data ids of the exports of the report lane (read by code/export_package.py). One row per export: export_id = <set>/<file>
+# as in EXPORT_MANIFEST.tsv (a trailing * matches several files), supplementary_data_id = the id ALREADY given in the SI inventories.
+# The ids are kept as they are: this file is filled by the author / coordinator from the SI inventories, never by code, and never renumbered.
+# An export without a row here is written as UNASSIGNED. Header only on 2026-11-29: no id has been entered yet.
+export_id	supplementary_data_id

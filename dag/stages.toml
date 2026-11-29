@@ -37,6 +37,19 @@ cmds = [["{py}", "{code}/stage_tools.py", "sizes", "--fasta", "{g.fasta}", "--ou
 source = "new in v5.0 (the old drivers assumed the files)"
 
 [[stage]]
+id = "genome_denominators"
+group = "0 genome inputs"
+title = "Assembly denominators of the genome: assembly bp, non-N bp (masked intervals are N), non-N bp outside the excluded intervals; per chromosome and genome (counts; decision PR5 item 3)"
+scope = "genome"
+state = "wired"
+after = ["genome"]
+inputs = ["{g.fasta}", "{g.fasta}.fai", "{g.gaps}", "{s.assembly_exclude_bed}"]
+outputs = ["{run}/genome/{g}.denominators.tsv", "{run}/genome/{g}.denominators_by_chrom.tsv"]
+cmds = [["{py}", "{code}/genome_denominators.py", "--genome", "{g}", "--fai", "{g.fasta}.fai", "--gaps", "{g.gaps}", "--exclude-bed", "{s.assembly_exclude_bed}", "--count-n-from-fasta", "{g.fasta}", "--assembly={g.assembly|}",
+         "--out", "{run}/genome/{g}.denominators.tsv"]]
+source = "NEW 2026-11-30 (lane WIRING; recheck S7: the genome-context denominators of the divergence landscape had no producer, so the rerun would have written NOT_TESTED rows). Read by stage sat_profiles (--denominators). The N of the FASTA are recounted and must equal the gap BED on every sequence, else the stage STOPS; it also stops on an absent input. The annotated-repeat denominator (PR5 item 3 a) is NOT here: it is the union coverage of satdna_report, which runs later. tests/test_genome_denominators.py (synthetic). Projected: one binary read of the FASTA, about 0.94 GB per genome at the 78 MB/s measured on D: by the freeze lane = about 12 s per genome plus line counting (not measured on the real FASTA)"
+
+[[stage]]
 id = "annotation"
 group = "0 genome inputs"
 title = "Annotation layers the catalogue reads are present (TE, TRF, genes, ncRNA overlays); never used to mask"
@@ -199,6 +212,19 @@ source = "v4.8 fresh run (57 > 58 > 58b > 58c), kept as input of record"
 
 # =====================================================================================================================  2 step 03 (FROZEN)
 [[stage]]
+id = "seeds_rekey"
+group = "1 candidate arrays"
+title = "Step-03 seed units of an earlier run, attached to the arrays of THIS run by coordinate (de novo runs)"
+scope = "genome"
+state = "wired"
+genomes = "with:seeds_source"
+after = ["up02_arrays", "pin_arrays_sat", "new58c", "pin_arrays_new"]
+inputs = ["{g.seeds_source}", "{out}/02_satellite_arrays.tsv", "{new}/02_satellite_arrays.tsv"]
+outputs = ["{run}/seeds/{g}/seeds_rekeyed.tsv"]
+cmds = [["{py}", "{code}/stage_tools.py", "rekeyseeds", "--seeds", "{g.seeds_source}", "--arrays", "{out}/02_satellite_arrays.tsv", "{new}/02_satellite_arrays.tsv", "--out", "{run}/seeds/{g}/seeds_rekeyed.tsv"]]
+source = "NEW 2026-11-29: the seed table is keyed by array_id, and a de novo run numbers its arrays again; without this stage a seed would be given to whichever array now carries its old id. A genome that sets seeds_source (and seeds = the output of this stage) gets its seeds by the stretch coordinates; a seed outside every array of the run is dropped and listed."
+
+[[stage]]
 id = "s03_sat"
 steps = [
   "1 seed | 03_monomer_copies.py | approximate period of the 02 table as a prior; detector seed units (seeds_v2, SATCHAIN_SEED_UNITS) enter as extra classes D01..",
@@ -215,7 +241,7 @@ title = "03 monomer copies + 03c, main set (WSL; frozen code, md5-checked)"
 scope = "genome"
 state = "wired"
 runner = "wsl"
-after = ["up02_arrays", "pin_arrays_sat"]
+after = ["up02_arrays", "pin_arrays_sat", "seeds_rekey"]
 inputs = ["{g.fasta}", "{out}/02_satellite_arrays.tsv", "?{g.seeds|}", "{code}/step03_freeze/FROZEN_MD5_v50.txt"]
 outputs = ["{run}/s03_pristine/{g}/existing/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/existing/03_array_consensus.tsv", "{run}/s03_pristine/{g}/existing/03_array_status.tsv",
            "{run}/s03_pristine/{g}/existing/03_architecture.tsv", "{run}/s03_pristine/{g}/existing/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/existing/SWITCHES_v50.txt"]
@@ -239,7 +265,7 @@ title = "03 monomer copies + 03c, new set (WSL)"
 scope = "genome"
 state = "wired"
 runner = "wsl"
-after = ["new58c", "pin_arrays_new", "s03_sat"]
+after = ["new58c", "pin_arrays_new", "s03_sat", "seeds_rekey"]
 inputs = ["{g.fasta}", "{new}/02_satellite_arrays.tsv", "?{g.seeds|}", "{code}/step03_freeze/FROZEN_MD5_v50.txt"]
 outputs = ["{run}/s03_pristine/{g}/new/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/new/03_array_consensus.tsv", "{run}/s03_pristine/{g}/new/03_array_status.tsv",
            "{run}/s03_pristine/{g}/new/03_architecture.tsv", "{run}/s03_pristine/{g}/new/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/new/SWITCHES_v50.txt"]
@@ -306,9 +332,15 @@ inputs = ["{code}/checkpoint.py", "{run}/s03_pristine/{g}/existing/03_monomer_co
           "?{run}/s03_pristine/{g}/existing/03_unit_reduction.tsv", "{run}/s03_pristine/{g}/new/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/new/03_array_consensus.tsv",
           "{run}/s03_pristine/{g}/new/02_satellite_arrays.tsv", "{g.fasta}"]
 outputs = ["{run}/fork/{g}/evidence_classes.tsv", "{run}/fork/{g}/evidence_segments.tsv", "{run}/fork/{g}/evidence_controls.tsv", "{run}/fork/{g}/evidence_summary.tsv",
-           "{run}/fork/{g}/evidence_validation.tsv", "{run}/fork/{g}/evidence_disagreement.tsv"]
+           "{run}/fork/{g}/evidence_validation.tsv", "{run}/fork/{g}/evidence_disagreement.tsv", "{run}/fork/{g}/evidence_validation_cells.tsv", "{run}/fork/{g}/evidence_strand_controls.tsv"]
+# 2026-11-29 (decision FE3): --baseline-classes / --pos-families are an OPTIONAL regression report against an older table (skipped when the genome config names none, as config/genomes_v101.toml);
+# --neg-classes = a curated list of independently characterised primitive-motif classes; no family-name rule by default. Validation of record = the planted controls, per cell.
+# Genome key evidence_neg_classes (optional, in config/genomes*.toml under [genome.<G>]): path of a TSV with a header; columns chrom, start0, end (0-based half-open; a class is matched when >= 90 % of its span
+# lies in the interval) and / or array_id, monomer_class (ids of THIS run only); optional set, note. Rows = classes expected motif_tract or compound_module (validation_set NEG-curated-motif of evidence_validation.tsv).
+# Absent key = that set is skipped and said in evidence_summary.tsv. evidence_validation_cells.tsv: rule and columns in fork_evidence.check_validation_cells (fixtures: tests/fixtures/evidence_validation_cells_*.tsv).
 cmds = [["{py}", "{code}/fork_evidence.py", "--genome", "{g}", "--set", "existing={run}/s03_pristine/{g}/existing", "--set", "new={run}/s03_pristine/{g}/new",
-         "--fasta", "{g.fasta}", "--dest", "{run}/fork/{g}", "--workers", "2", "--controls-cache", "{run}/fork/evidence_controls_cache.pkl", "--baseline-classes={g.evidence_baseline_classes|}", "--pos-families={g.evidence_pos_families|}"]]
+         "--fasta", "{g.fasta}", "--dest", "{run}/fork/{g}", "--workers", "2", "--controls-cache", "{run}/fork/evidence_controls_cache.pkl", "--baseline-classes={g.evidence_baseline_classes|}", "--pos-families={g.evidence_pos_families|}",
+         "--neg-classes={g.evidence_neg_classes|}"]]
 env = { SATCHAIN_SIZE_RULE = "{s.size_rule}" }
 memcap = 6000
 steps = [
@@ -363,7 +395,7 @@ scope = "joint"
 state = "wired"
 gate = true
 after = ["fork_split", "fork_evidence"]
-inputs = ["@each:{run}/fork/{g}/lane_summary.tsv", "@each:{run}/fork/{g}/route_segments.tsv", "@each:{run}/fork/{g}/evidence_classes.tsv", "@each:{run}/fork/{g}/evidence_summary.tsv"]
+inputs = ["@each:{run}/fork/{g}/lane_summary.tsv", "@each:{run}/fork/{g}/route_segments.tsv", "@each:{run}/fork/{g}/evidence_classes.tsv", "@each:{run}/fork/{g}/evidence_summary.tsv", "@each:{run}/fork/{g}/evidence_validation_cells.tsv"]
 outputs = ["{run}/logs/gate_gsplit.json"]
 cmds = [["{py}", "{code}/gates_v50.py", "gsplit", "--tree", "{run}"]]
 source = "NEW (2026-11-26): the checks of gfork again, plus the lane sums written by fork_split"
@@ -390,8 +422,8 @@ state = "wired"
 after = ["pin_inputs"]
 inputs = ["@each:{out}/04_satellite_family_consensuses.fa.v45"]
 outputs = ["{run}/satlib/satlib.fa"]
-cmds = [["{py}", "{code}/stage_tools.py", "satlib", "--out", "{run}/satlib/satlib.fa", "--lib", "@each:{g}={out}/04_satellite_family_consensuses.fa"]]
-source = "sed loop of run_all_v49.sh / wsl_famnew.sh. Names only (famcirc); a joint input by construction: decision D8 (keep the v4.5 names or move to the global ids of the cross-species library)"
+cmds = [["{py}", "{code}/stage_tools.py", "satlib", "--out", "{run}/satlib/satlib.fa", "--lib", "@each:{g}={out}/04_satellite_family_consensuses.fa.v45"]]
+source = "FIXED 2026-11-29 (F0 inventory item 7): the command read 04_satellite_family_consensuses.fa, which defs5_apply overwrites with the v5 representatives, so a second run in the same tree named the families from the wrong library; it now reads the pinned .v45 file it declares. sed loop of run_all_v49.sh / wsl_famnew.sh. Names only (famcirc); a joint input by construction: decision D8 (keep the v4.5 names or move to the global ids of the cross-species library)"
 
 [[stage]]
 id = "famcirc"
@@ -473,13 +505,13 @@ scope = "joint"
 state = "wired"
 genomes = "with:names_prev"
 after = ["defs3_final"]
-inputs = ["@each:{s.defs_final}/{g}/families.tsv", "{s.names_prev}", "{s.hand_decisions}"]
+inputs = ["@each:{s.defs_final}/{g}/families.tsv", "?{s.names_prev}", "?{s.hand_decisions}"]
 outputs = ["{s.hand_decisions_mapped}", "@each:{s.defs_final}/{g}/name_crosswalk.tsv", "@each:{s.defs_final}/{g}/name_crosswalk_v48.tsv"]
 updates = ["@each:{s.defs_final}/{g}/families.tsv", "@each:{s.defs_final}/{g}/subfamilies.tsv", "@each:{s.defs_final}/{g}/letters.tsv", "@each:{s.defs_final}/{g}/classes_families.tsv",
            "@each:{s.defs_final}/{g}/family_representatives.fa", "@each:{s.defs_final}/{g}/letters_book.fa", "@each:{s.defs_final}/{g}/sampled_copies.tsv", "@each:{s.defs_final}/{g}/support.tsv"]
 cmds = [["{py}", "{code}/stable_names.py", "--defs", "{s.defs_final}", "--root", "{run}", "--prev", "{s.names_prev}", "--hand", "{s.hand_decisions}", "--hand-out", "{s.hand_decisions_mapped}"]]
 memcap = 3000
-source = "run_definitions.sh step 3b. Renames the definition tables in place (originals kept in <G>/prerename/). Genomes without earlier names keep the names of defs 3"
+source = "run_definitions.sh step 3b. Renames the definition tables in place (originals kept in <G>/prerename/). Genomes without earlier names keep the names of defs 3. CHANGED 2026-11-29 (F-C01 lane F9): an older class is found by its SEQUENCE among all classes of this run (--match sequence, default; --match array = the old lookup by array id, valid only when both runs share the step-03 arrays); the older definitions and the hand decisions are OPTIONAL inputs: absent = the names of this run are kept and name_crosswalk.tsv says so"
 
 [[stage]]
 id = "hand_decisions"
@@ -590,7 +622,24 @@ inputs = ["@each:{run}/xsp/genomes/{g}/units.tsv"]
 outputs = ["{run}/xsp/library/global_ids.tsv", "{run}/xsp/library/edges.tsv", "{run}/xsp/library/family_x_species.tsv", "{run}/xsp/library/sweep.tsv", "{run}/xsp/library/bridges.tsv", "{run}/xsp/library/xsp_method_validation.tsv"]
 cmds = [["{py}", "{code}/xsp_library.py", "update", "--lib", "{run}/xsp/library", "--genomes-dir", "{run}/xsp/genomes", "--rebuild-if-changed", "--add", "@each:{g}"]]
 memcap = 4000
-source = "NEW. A genome already in the library is not recomputed; local names never change. The library folder can live outside the run root (settings) when it must outlive a run"
+source = "NEW. A genome already in the library is not recomputed; local names never change. The library folder can live outside the run root (settings) when it must outlive a run. ADDED 2026-11-29 (F-C01 lane F9; edge_type and the global ids of the default reading unchanged): species and comparison scope per edge (two assemblies of one species = within_species), crosswalk relation and relation_status, observed phase offset, shared k-mer profile, both groupings side by side (global_id_if_standard / _if_collinear), family_review.tsv, family_x_species_by_species.tsv, xsp_metric_definitions.tsv; after a rebuild successors_from_previous_library.tsv links old and new global ids by sequence"
+
+[[stage]]
+id = "xsp_evidence"
+group = "5 CROSS-SPECIES: joint library and crosswalks (after the per-genome definitions)"
+title = "Evidence beside the library: copy-consensus comparison of every edge, held-out copy controls of the readings, evidence ledger, sparse copy links (no id changes)"
+scope = "joint"
+state = "wired"
+after = ["xsp_update", "sat_profiles"]
+inputs = ["{run}/xsp/library/edges.tsv", "{run}/xsp/library/global_ids.tsv", "@each:{run}/sat_profiles/sat_profiles_consensus_{g}.fa", "@each:{run}/sat_profiles/sat_profiles_heldout_{g}.tsv.gz",
+          "@each:{run}/sat_profiles/sat_profiles_units_{g}.tsv", "@each:{run}/sat_profiles/sat_profiles_copies_{g}.tsv.gz"]
+outputs = ["{run}/xsp/library/edges_consensus.tsv", "{run}/xsp/library/xsp_method_validation_heldout.tsv", "{run}/xsp/library/evidence_ledger.tsv", "{run}/xsp/library/copy_links.tsv"]
+cmds = [["{py}", "{code}/xsp_library.py", "consensus", "--lib", "{run}/xsp/library", "--genomes-dir", "{run}/xsp/genomes", "--fasta", "@each:{g}={run}/sat_profiles/sat_profiles_consensus_{g}.fa"],
+        ["{py}", "{code}/xsp_library.py", "validate", "--lib", "{run}/xsp/library", "--heldout", "@each:{run}/sat_profiles/sat_profiles_heldout_{g}.tsv.gz"],
+        ["{py}", "{code}/xsp_library.py", "ledger", "--lib", "{run}/xsp/library", "--profiles", "{run}/sat_profiles"],
+        ["{py}", "{code}/xsp_library.py", "copy-links", "--lib", "{run}/xsp/library", "--profiles", "{run}/sat_profiles", "--between-only"]]
+memcap = 4000
+source = "NEW STAGE 2026-11-29 (F-C01 lane F9; decisions PR1 / XS2 both representations, XS6 held-out copy controls, XS3 copy links, cross-species evidence spec). Writes tables next to the library; units, edges and global ids are not touched. Not timed on real data"
 
 [[stage]]
 id = "gxsp"
@@ -610,9 +659,12 @@ id = "xsp_te_link"
 group = "5 CROSS-SPECIES: joint library and crosswalks (after the per-genome definitions)"
 title = "TE library link: satellite families against the joint TE library (mapping table only)"
 scope = "joint"
-state = "decision"
+state = "optional"
 after = ["xsp_update"]
-reason = "specified, not implemented: the joint TE library exists (D:/TE_joint_library_2026-11-23, cluster_te_libs.py: not rotation-aware, four libraries hard-coded). A satellite family is never absorbed into a TE family; the stage would only write a mapping table. Decision D11"
+inputs = ["{run}/xsp/library/units.tsv", "{run}/xsp/library/global_ids.tsv", "{run}/xsp/library/edges.tsv"]
+outputs = ["{run}/xsp/joint/JOINT_REPEAT_FAMILY_CROSSWALK.tsv", "{run}/xsp/joint/JOINT_REPEAT_FAMILY_MATRIX.tsv", "{run}/xsp/joint/JOINT_REPEAT_LIBRARY.fa", "{run}/xsp/joint/JOINT_REPEAT_ALIAS_PARENT.tsv", "{run}/xsp/joint/SOURCE_MANIFEST.tsv"]
+cmds = [["{py}", "{code}/xsp_library.py", "joint", "--lib", "{run}/xsp/library", "--out", "{run}/xsp/joint"]]
+reason = "IMPLEMENTED 2026-11-29 (F-C01 lane F9, JOINT_REPEAT_CROSSWALK_v1) as the command 'xsp_library.py joint': a TYPED, SEPARATE crosswalk (satellite families, E modules, TE families; own id namespace and own rule per class) and a mapping table between classes (JOINT_CLASS_LINKS.tsv). A satellite family is never absorbed into a TE family and no stage upstream needs a TE label. This stage runs the satellite part alone; the E-module and TE unit tables (--entities), the source inventory (--sources) and the gene-array list (--gene-arrays) are added to the command when lane F1 and the TE library provide them (contract: xsp_library.read_entities). Decision D11 (wire in the default chain or not) stays with the author"
 
 # =====================================================================================================================  6 small-repeat / E path
 [[stage]]
@@ -625,9 +677,13 @@ after = ["gfork", "fork_evidence"]
 inputs = ["{run}/s03_pristine/{g}/existing/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/existing/03_array_consensus.tsv", "{run}/s03_pristine/{g}/existing/03_architecture.tsv",
           "{run}/s03_pristine/{g}/new/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/new/03_array_consensus.tsv", "{run}/fork/{g}/route_segments.tsv", "{run}/fork/{g}/route_classes.tsv",
           "{run}/fork/{g}/evidence_segments.tsv", "{run}/fork/{g}/evidence_classes.tsv", "{g.fasta}"]
-outputs = ["{run}/fork/{g}/e_seeds.tsv", "{run}/fork/{g}/e_tracts.tsv", "{run}/fork/{g}/e_seed_classes.tsv", "{run}/fork/{g}/e_seed_inputs.tsv", "{run}/fork/{g}/e_seeds_summary.tsv", "{run}/fork/{g}/e_seeds_sources.tsv"]
+outputs = ["{run}/fork/{g}/e_seeds.tsv", "{run}/fork/{g}/e_tracts.tsv", "{run}/fork/{g}/e_seed_classes.tsv", "{run}/fork/{g}/e_seed_inputs.tsv", "{run}/fork/{g}/e_seeds_summary.tsv", "{run}/fork/{g}/e_seeds_sources.tsv",
+           "{run}/fork/{g}/e_tracts_not_validated.tsv", "{run}/fork/{g}/e_tracts_imperfect.tsv", "{run}/fork/{g}/e_tracts_imperfect_controls.tsv",
+           "{run}/fork/{g}/e_tract_parent_copies.tsv"]      # 2026-11-29 (lane F5, CR5): tract x step-03 monomer copy links (monomer_id), read from <set>/03_monomer_copies.tsv of both sets when present
 cmds = [["{py}", "{code}/e_seed_tracts.py", "--genome", "{g}", "--set", "existing={run}/s03_pristine/{g}/existing", "--set", "new={run}/s03_pristine/{g}/new", "--fork", "{run}/fork/{g}", "--dest", "{run}/fork/{g}"]]
-env = { SATCHAIN_SIZE_RULE = "{s.size_rule}" }
+# 2026-11-29 (EW1): the motif limit of the E way is ONE knob (sizerule.e_motif_max = settings e_motif_max_bp) for this stage, e_scan and gate gseeds; 7-9 bp tracts -> e_tracts_not_validated.tsv.
+# (EW2): e_tracts_imperfect.tsv = period-aware candidates with their planted controls; they are seeds only when settings e_imperfect_seeds = 1.
+env = { SATCHAIN_SIZE_RULE = "{s.size_rule}", SATCHAIN_E_MOTIF_MAX_BP = "{s.e_motif_max_bp}", SATCHAIN_E_IMPERFECT_SEEDS = "{s.e_imperfect_seeds}" }
 memcap = 6000
 source = "NEW (docs/SPEC_fork_evidence_layers_v5.0.md section 4). No selection by unit length. Without the evidence tables the fall-back is said aloud (evidence_label = not_computed)"
 steps = [
@@ -655,11 +711,51 @@ state = "wired"
 after = ["e_seeds"]
 inputs = ["{run}/fork/{g}/e_seeds.tsv", "{g.fasta}"]
 outputs = ["{run}/epath/compounds/{g}_compounds.tsv", "{run}/epath/compounds/{g}_elements.tsv", "{run}/epath/compounds/{g}_tests.tsv", "{run}/epath/compounds/{g}_regions.tsv",
-           "{run}/epath/compounds/{g}_cluster_members.tsv", "{run}/epath/compounds/{g}_seeds_not_scanned.tsv", "{run}/epath/compounds/{g}_element_copies.tsv", "{run}/epath/compounds/{g}_long_breaks_rejected.tsv"]
+           "{run}/epath/compounds/{g}_cluster_members.tsv", "{run}/epath/compounds/{g}_seeds_not_scanned.tsv", "{run}/epath/compounds/{g}_element_copies.tsv", "{run}/epath/compounds/{g}_long_breaks_rejected.tsv",
+           "{run}/epath/compounds/{g}_interruptions.tsv", "{run}/epath/compounds/{g}_controls.tsv", "{run}/epath/compounds/{g}_module_boundaries.tsv", "{run}/epath/compounds/{g}_element_members.tsv",
+           "{run}/epath/compounds/{g}_long_breaks_over_cap.tsv"]      # 2026-11-29 (round F1c, review SAT.EW1.I011): breaks longer than MAXJ = 200 bp (PROPOSAL) listed, one row each, UNRESOLVED; block rule and the other tables unchanged
+# 2026-11-29: the four tables above were written but not declared (stages cmc_run, e_calibrate, e_library read them). Order and variant tests draw at most 499 shuffles + a fitted tail
+# (SATCHAIN_E_DRAWS=exhaustive = the schedules before); the motif limit is sizerule.e_motif_max (same value: SATCHAIN_E_MOTIF_MAX_BP).
 cmds = [["{py}", "{code}/e_compound_scan.py", "{g}"]]
-env = { SATCHAIN_E_MOTIF_MAX_BP = "{s.e_motif_max_bp}" }
+env = { SATCHAIN_E_MOTIF_MAX_BP = "{s.e_motif_max_bp}", SATCHAIN_E_MOTIF_EXT_MAX_BP = "{s.e_motif_ext_max_bp}" }      # extension 0 = off (baseline tables byte-identical); 9 = also <G>_ext79_<table>.tsv
 memcap = 4000
 source = "compound_scan_v4.py (hand-run lane), seeded from e_seeds.tsv (every tract, also inside large arrays), not from catalogue family names and not from the small units only. It needs no catalogue, so it runs in parallel with the definitions. Every seed not scanned is one row of <G>_seeds_not_scanned.tsv with its reason (motif above e_motif_max_bp: decision D2). CHANGED statistics (2026-11-26): module guard MODULE_GUARD_MIN_TRACT_TO_BREAK = 1.0 (a recurring long break is a module boundary only when the module it closes holds at least as much tract as the break; without it a monomer with one tract per copy was read as a module: 3,337 false boundaries in one GarSat04 locus); rejected breaks are listed; NEG- synthetic monomer arrays added to the controls; one random stream per motif. SATCHAIN_E_MODULE_GUARD=off gives the v4.9 rule Checkpointed per unit (code/checkpoint.py, 2026-11-27): a stopped run resumes; --fresh / SATCHAIN_FRESH=1 restarts."
+
+[[stage]]
+id = "cmc_run"
+group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
+title = "Compound-module conservation: composition, order, adjacency, spacing, sequence and multiplicity between homologous modules (spec v1.0)"
+scope = "joint"
+state = "wired"
+after = ["e_scan"]
+inputs = ["@each:{run}/epath/compounds/{g}_compounds.tsv", "@each:{run}/epath/compounds/{g}_elements.tsv", "@each:{run}/epath/compounds/{g}_element_copies.tsv", "@each:{run}/epath/compounds/{g}_tests.tsv", "{code}/cmc_metrics.py", "{code}/checkpoint.py", "{s.assembly_exclude_bed}"]
+outputs = ["{run}/epath/module_conservation/module_inventory.tsv", "{run}/epath/module_conservation/element_homology.tsv", "{run}/epath/module_conservation/module_homology_groups.tsv", "{run}/epath/module_conservation/module_pair_conservation.tsv", "{run}/epath/module_conservation/conservation_summary.tsv"]
+cmds = [["{py}", "{code}/cmc_run.py", "--genomes", "@each:{g}", "--compounds", "{run}/epath/compounds", "--out", "{run}/epath/module_conservation", "--exclude-bed", "{s.assembly_exclude_bed}"]]
+source = "NEW STAGE 2026-11-29 (compound-module conservation spec v1.0; cmc_run.py + cmc_metrics.py, tests/test_cmc_metrics.py). Homology of modules is decided independently of order; order is the primary metric; checkpoint per homology group."
+
+[[stage]]
+id = "cmc_validate"
+group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
+title = "Compound-module conservation: POS- / NEG- controls, sensitivity sweep, order against distance"
+scope = "joint"
+state = "wired"
+after = ["cmc_run"]
+inputs = ["@each:{run}/epath/compounds/{g}_compounds.tsv", "{run}/epath/module_conservation/module_pair_conservation.tsv", "{s.assembly_exclude_bed}"]
+outputs = ["{run}/epath/module_conservation_validation/cmc_controls.tsv", "{run}/epath/module_conservation_validation/cmc_sweep.tsv", "{run}/epath/module_conservation_validation/cmc_order_by_distance.tsv"]
+cmds = [["{py}", "{code}/cmc_validate.py", "--genomes", "@each:{g}", "--compounds", "{run}/epath/compounds", "--out", "{run}/epath/module_conservation_validation", "--exclude-bed", "{s.assembly_exclude_bed}"]]
+source = "NEW STAGE 2026-11-29: controls POS-exact / loss20 / div5 / swap, NEG-shuffled / reversed / unrelated / labels; the label-shuffle null shows whether the pairing rule alone demonstrates homology."
+
+[[stage]]
+id = "cmc_terminal"
+group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
+title = "Compound modules: terminal enrichment against the callable genome and against matched arrays"
+scope = "joint"
+state = "wired"
+after = ["cmc_run"]
+inputs = ["{run}/epath/module_conservation/module_inventory.tsv", "@each:{g.fasta}.fai", "@each:{g.gaps}", "{s.assembly_exclude_bed}"]
+outputs = ["{run}/epath/module_conservation/cmc_terminal_profile.tsv", "{run}/epath/module_conservation/cmc_terminal_summary.tsv"]
+cmds = [["{py}", "{code}/cmc_terminal.py", "--genomes", "@each:{g}", "--compounds", "{run}/epath/compounds", "--out", "{run}/epath/module_conservation", "--exclude-bed", "{s.assembly_exclude_bed}"]]
+source = "NEW STAGE 2026-11-29: terminal concentration with a Mantel-Haenszel odds ratio and a matched-array permutation; a terminal excess is reported against both backgrounds."
 
 [[stage]]
 id = "gseeds"
@@ -710,7 +806,7 @@ scope = "genome"
 state = "wired"
 after = ["e_scan"]
 inputs = ["{run}/epath/compounds/{g}_tests.tsv", "{run}/epath/compounds/{g}_cluster_members.tsv"]
-outputs = ["{run}/epath/compounds/calibration/neg_tests_{g}.tsv"]
+outputs = ["{run}/epath/compounds/calibration/neg_tests_{g}.tsv", "{run}/epath/compounds/calibration/neg_tests_{g}.tsv.provenance.json"]      # 2026-11-29 (EW6): seeds, generator, schedule, code and inputs of the table
 cmds = [["{py}", "{code}/c4_calibrate.py", "{g}"]]
 env = { C4_WORKERS = "{s.e_calib_workers}" }
 memcap = 4000
@@ -738,7 +834,10 @@ scope = "joint"
 state = "wired"
 after = ["e_calibrate", "e_calibrate_pos", "e_sweep", "e_guided"]
 inputs = ["@each:{run}/epath/compounds/calibration/neg_tests_{g}.tsv", "{run}/epath/compounds/sweep/block_stability.tsv", "{run}/epath/compounds/guided/summary.tsv"]
-outputs = ["{run}/epath/compounds/calibration/real_calibrated.tsv", "{run}/epath/compounds/catalogue/catalogue_all.tsv"]
+outputs = ["{run}/epath/compounds/calibration/real_calibrated.tsv", "{run}/epath/compounds/catalogue/catalogue_all.tsv",
+           "{run}/epath/compounds/calibration/neg_files_used.tsv", "{run}/epath/compounds/calibration/axis_validation.tsv", "{run}/epath/compounds/calibration/rule_comparison.tsv", "{run}/epath/compounds/catalogue/axis_counts.tsv"]
+# 2026-11-29 (EW6): only NEG- tables whose provenance matches the current inputs are pooled (neg_files_used.tsv). (EW7): order and variant position are separate axes, each validated alone per cell
+# (axis_validation.tsv) and written as its own status column of the catalogue; the class rule is unchanged; rule_comparison.tsv puts the candidate rules side by side.
 cmds = [["{py}", "{code}/c4_calib_summary.py"], ["{py}", "{code}/c4_catalogue.py"]]
 memcap = 3000
 source = "c4_calib_summary.py > c4_catalogue.py. CONFIRMED uses calibrated RAW P cuts, not adjusted q: say so wherever the classes are reported (POST_CHAIN_CHECKS no. 2)"
@@ -752,7 +851,9 @@ state = "wired"
 after = ["e_catalogue", "gseeds"]
 inputs = ["@each:{run}/epath/compounds/{g}_elements.tsv", "@each:{run}/epath/compounds/{g}_element_copies.tsv", "@each:{run}/epath/compounds/{g}_compounds.tsv", "@each:{run}/fork/{g}/e_seeds.tsv", "@each:{run}/fork/{g}/e_tracts.tsv",
           "?{run}/epath/compounds/catalogue/catalogue_all.tsv", "@each:{g.fasta}"]
-outputs = ["{run}/epath/library/E_library.tsv", "{run}/epath/library/E_library.fa", "{run}/epath/library/E_modules_tested.tsv", "{run}/epath/library/MANIFEST.tsv"]
+outputs = ["{run}/epath/library/E_library.tsv", "{run}/epath/library/E_library.fa", "{run}/epath/library/E_modules_tested.tsv", "{run}/epath/library/MANIFEST.tsv",
+           "{run}/epath/library/E_units.tsv", "{run}/epath/library/E_copy_parent_copies.tsv",      # 2026-11-29: typed E units for the joint repeat crosswalk (lanes F2 + F9); E copy x step-03 monomer copy links (lane F5; reads {run}/s03_pristine/<G>/<set>/03_monomer_copies.tsv when present)
+           "{run}/epath/library/E_junction_candidates.tsv", "{run}/epath/library/E_junction_groups.tsv"]      # 2026-11-29 (EW5): recurring junctions kept, identified and grouped as candidates BESIDE the library (read from <G>_module_boundaries.tsv and <G>_long_breaks_rejected.tsv of stage e_scan); never library entries
 cmds = [["{py}", "{code}/e_library.py", "--genomes", "@each:{g}"]]
 memcap = 3000
 source = "NEW (spec section 5). Needs no definitions and no catalogue of runs. Module test per block x element (module_test of epm_modules), BH per genome Checkpointed per unit (code/checkpoint.py, 2026-11-27): a stopped run resumes; --fresh / SATCHAIN_FRESH=1 restarts."
@@ -766,8 +867,12 @@ state = "wired"
 after = ["e_library"]
 inputs = ["{run}/epath/library/E_library.tsv", "{run}/epath/library/E_modules_tested.tsv", "@each:{run}/epath/compounds/{g}_element_copies.tsv", "@each:{run}/epath/compounds/{g}_compounds.tsv",
           "{code}/evidence_status.py", "{code}/checkpoint.py"]
-updates = ["{run}/epath/library/E_library.tsv", "{run}/epath/library/E_modules_tested.tsv", "{run}/epath/library/MANIFEST.tsv"]
-outputs = ["{run}/epath/library/E_measures_family.tsv", "{run}/epath/library/E_measures_block.tsv", "{run}/epath/library/E_modrec_controls.tsv", "{run}/epath/library/E_modrec_power.tsv"]
+updates = ["{run}/epath/library/E_library.tsv", "{run}/epath/library/E_modules_tested.tsv", "{run}/epath/library/MANIFEST.tsv",
+           "{run}/epath/library/E_library.fa"]      # 2026-11-29 (round F1e): the FASTA headers get promotion_state= and evidence_label_promoted= beside the observed status (sequences untouched); E_library.tsv gets evidence_label_promoted
+outputs = ["{run}/epath/library/E_measures_family.tsv", "{run}/epath/library/E_measures_block.tsv", "{run}/epath/library/E_modrec_controls.tsv", "{run}/epath/library/E_modrec_power.tsv", "{run}/epath/library/E_promoted.tsv",
+           "{run}/epath/library/E_module_axes.tsv", "{run}/epath/library/E_axes_validation.tsv", "{run}/epath/library/E_periodicity_grid.tsv", "{run}/epath/library/E_periodicity_validation.tsv"]
+# 2026-11-29 (F1 follow-up): E_module_axes.tsv = one row per module with five evidence axes apart (EW7); E_periodicity_grid.tsv = per-cell sensitivity / specificity of the regular-spacing test and of module recurrence (EW8;
+# sampled grid, about 11.5 min at 20 arrays per cell; --grid-reps 0 = no grid table: E_MODREC_v1 and E_MODPER_v1 at most PROVISIONAL, no module promoted (round F1c)); order-axis control cells about 3 min (--axes-reps 0 = none); E_promoted.tsv = the only rows a final catalogue may copy.
 cmds = [["{py}", "{code}/e_measures.py", "--genomes", "@each:{g}"]]
 memcap = 1500
 steps = [
@@ -775,7 +880,7 @@ steps = [
   "module recurrence | e_measures.py (E_MODREC_v1) | E-to-next-E distances concentrated against a null that keeps the interruptions and the tract bp but shuffles their order and splits the tract at random; tract length free; folded for missing copies",
   "module periodicity | module_test.py (unchanged) | regular spacing, given a status only where module recurrence is SUPPORTED; raw result kept in periodic_* columns",
 ]
-source = "NEW 2026-11-27 (author: E-element recurrence, module recurrence and periodicity are three measurements; a negative periodicity result never erases recurrent E elements). Controls: E_MODREC_v1 VALIDATED (299 of 300 reference cells, NEG- 4 of 500); finds 342 Gar / 392 Mac module units the regular-spacing test misses. Checkpointed"
+source = "NEW 2026-11-27 (author: E-element recurrence, module recurrence and periodicity are three measurements; a negative periodicity result never erases recurrent E elements). Controls 2026-11-29: with the statistic-level grid in force E_MODREC_v1 and E_MODPER_v1 FAIL validation outside motifs of 2-6 bp with tracts of 16-40 units (stated ranges = open author decision); the earlier text 'VALIDATED (299 of 300 reference cells)' held for the sequence-level cells only. Counts of an older run are not quoted here. Checkpointed"
 
 [[stage]]
 id = "gmeasures"
@@ -791,12 +896,38 @@ cmds = [["{py}", "{code}/gates_layers.py", "gmeasures", "--tree", "{run}"]]
 source = "NEW 2026-11-27"
 
 [[stage]]
+id = "e_ext79_controls"
+group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
+title = "OPTIONAL: planted control cells of the separately controlled 7-9 bp extension of the compound scan (per motif length 7 / 8 / 9), through the real scan on a synthetic genome"
+scope = "joint"
+state = "optional"
+after = []
+inputs = ["{code}/e_compound_scan.py", "{code}/evidence_status.py"]
+outputs = ["{run}/epath/compounds/ext79_validation.tsv", "{run}/epath/compounds/ext79_controls.tsv"]
+cmds = [["{py}", "{code}/c4_ext79_controls.py"]]
+source = "NEW 2026-11-29 (decision EW1, author follow-up: retain the calibrated 1-6 bp baseline, implement the separately controlled 7-9 bp extension). Statistical step: 432 planted motifs, 570 s measured (1.3 s per motif). Needed only when settings e_motif_ext_max_bp > 0. Fixture result of 2026-11-29: 7, 8 and 9 bp FAILED_VALIDATION (E copies at 10 % divergence; at 9 bp also 12-bp E parts at 4-6 unit tracts), every NEG- category 0 of 12: nothing of 7-9 bp is promoted. Test: tests/test_e_ext79.py"
+
+[[stage]]
+id = "gpromote"
+group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
+title = "GATE gpromote: nothing that is not SUPPORTED by a method VALIDATED per cell in this run is in a promoted table, in the E library of record or in a promoted catalogue label"
+scope = "joint"
+state = "wired"
+gate = true
+after = ["gmeasures", "satlib_labels"]
+inputs = ["{run}/epath/library/E_promoted.tsv", "{run}/epath/library/E_library.tsv", "{run}/epath/library/E_measures_family.tsv", "{run}/epath/library/E_modrec_controls.tsv",
+          "@each:{run}/fork/{g}/evidence_validation_cells.tsv", "@each:{run}/epath/compounds/{g}_controls.tsv", "@each:{run}/satlib_labels/{g}/class_labels.tsv"]
+outputs = ["{run}/logs/gate_gpromote.json"]
+cmds = [["{py}", "{code}/gates_layers.py", "gpromote", "--tree", "{run}"]]
+source = "NEW 2026-11-29 (author follow-up F1: do not promote failed or unvalidated evidence into the authoritative catalogue). The gate recomputes every method validation from the control cells of the run (fork checks, motif controls of the scan, module-recurrence controls, periodicity grid, 7-9 bp extension cells, axis cells) and compares stored flags with it. E_promoted.tsv may be empty: nothing promoted is a valid result. Rows of the FE1 module test and of the FE2 rescue lane cannot pass while their cells fail. Test: tests/test_e_promotion.py (12 checks, damaged copies)"
+
+[[stage]]
 id = "e_hosts"
 group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
 title = "Element catalogue joined to its host runs BY COORDINATE (after the catalogue)"
 scope = "joint"
 state = "wired"
-after = ["e_catalogue", "D_apply"]
+after = ["e_catalogue", "D_apply", "gpromote"]      # gpromote added 2026-11-29 (round F1c): E_GENOME_TABLE carries block_promoted_class of the catalogue beside block_class
 inputs = ["{run}/epath/compounds/catalogue/catalogue_all.tsv", "@each:{run}/run/cat59/59_catalogue_{g}.tsv"]
 outputs = ["{run}/epath/hosts/E_GENOME_TABLE_2026-11-22.tsv"]
 cmds = [["{py}", "{code}/eg_build.py"]]
@@ -1138,7 +1269,7 @@ scope = "joint"
 state = "wired"
 after = ["gprod"]
 inputs = ["@each:{run}/run/cat59/59_catalogue_{g}.tsv", "@each:{run}/run/cat59/59e_interruptions_{g}.tsv", "@each:{s.defs_final}/{g}/families.tsv", "@each:{g.gaps}", "{s.rte_hits}", "{s.v46_index}"]
-outputs = ["{s.arch}/loci.tsv", "{s.arch}/features.tsv", "{s.arch}/level5_loci.tsv"]
+outputs = ["{s.arch}/loci.tsv", "{s.arch}/features.tsv", "{s.arch}/level5_loci.tsv", "{s.arch}/composite_units.tsv", "{s.arch}/level1_runs.tsv", "{s.arch}/level4_type_order.tsv", "{s.arch}/unit_period.tsv", "{s.arch}/profile_windows.tsv.gz", "{s.arch}/deviation_features.tsv"]
 cmds = [["{py}", "{code}/array_architecture.py", "{run}/run", "{s.arch}", "--defs", "{s.defs_final}", "--root", "{run}", "--func", "{s.func_root}", "--overlays", "{s.overlays_root}", "--rte-hits", "{s.rte_hits}",
          "--insert-hits", "{s.insert_hits}", "--v46-index", "{s.v46_index}", "--v46-types", "{s.v46_types}", "--genomes", "@each:{g}"],
         ["{py}", "{code}/array_profiles.py", "{s.arch}", "--func", "{s.func_root}", "--genomes", "@each:{g}"],
@@ -1154,7 +1285,7 @@ scope = "joint"
 state = "wired"
 after = ["arch_tables"]
 inputs = ["{s.arch}/loci.tsv", "{s.arch}/level5_loci.tsv"]
-outputs = ["{s.arch}/axes_loci.tsv", "{s.arch}/assoc_edges_fine.tsv", "{s.arch}/multi_family_units.tsv"]
+outputs = ["{s.arch}/axes_loci.tsv", "{s.arch}/assoc_edges_fine.tsv", "{s.arch}/multi_family_units.tsv", "{s.arch}/detector_multi_family_units.tsv", "{s.arch}/assoc_edges_per_locus_fine.tsv"]
 cmds = [["{py}", "{code}/multi_family_units.py", "{s.arch}", "--root", "{run}", "--defs", "{s.defs_final}"],
         ["{py}", "{code}/array_axes.py", "{s.arch}", "--defs", "{s.defs_final}", "--func", "{s.func_root}"],
         ["{py}", "{code}/array_variability.py", "{s.arch}", "--func", "{s.func_root}"],
@@ -1189,17 +1320,54 @@ reason = "visual products (about 1 h). Enable when the architecture tables are a
 
 # =====================================================================================================================  9 merge, matrices, comparison
 [[stage]]
+id = "abh_controls"
+group = "8 architecture layer"
+title = "Adjacent block homology: planted control grid of the composite-unit claim (decisions AR1-AR3)"
+scope = "global"
+state = "wired"
+after = ["gprod"]
+inputs = ["{code}/arch_block_homology.py", "{code}/evidence_status.py"]
+outputs = ["{s.arch}/abh_controls/abh_controls.tsv", "{s.arch}/abh_controls/abh_validation.txt"]
+cmds = [["{py}", "{code}/arch_block_homology.py", "--controls", "--reps", "20", "--out", "{s.arch}/abh_controls"]]
+source = "NEW STAGE 2026-11-29: the control grid the C / P class reads; per-cell validation (every POS- cell >= 0.80, every NEG- category <= 0.05)."
+
+[[stage]]
+id = "arch_cp_class"
+group = "8 architecture layer"
+title = "Manuscript class of an array locus: gene array / P (composite-periodic) / mixed / C (continuous) / uncertain, from the composite-unit claim and its evidence status"
+scope = "joint"
+state = "wired"
+after = ["arch_evidence", "abh_controls"]
+inputs = ["{s.arch}/loci.tsv", "{s.arch}/features.tsv", "{s.arch}/evidence/arch_evidence_loci.tsv", "{s.arch}/abh_controls/abh_controls.tsv", "@each:{g.fasta}", "{s.assembly_exclude_bed}"]
+outputs = ["{s.arch}/cp_class/cp_loci.tsv", "{s.arch}/cp_class/cp_evidence_matrix.tsv", "{s.arch}/cp_class/cp_family_by_class.tsv", "{s.arch}/cp_class/cp_source_by_class.tsv", "{s.arch}/cp_class/cp_REPORT.txt"]
+cmds = [["{py}", "{code}/arch_cp_class.py", "--arch", "{s.arch}", "--out", "{s.arch}/cp_class", "--genomes", "@each:{g}", "--controls", "{s.arch}/abh_controls", "--evidence", "{s.arch}/evidence/arch_evidence_loci.tsv", "--exclude-bed", "{s.assembly_exclude_bed}"]]
+source = "NEW STAGE 2026-11-29 (arch_cp_class.py, tests/test_arch_cp_class.py): P is read from the claim 'same interruption end to end AND shared junction architecture' with its evidence status; a locus of the same element inserted independently is flagged same_element_not_same_unit and is not P."
+
+[[stage]]
+id = "runpair"
+group = "8 architecture layer"
+title = "Run-pair concordance: are two runs of one family in one locus one interrupted array or two arrays? (five signatures, pooled NEG- pairs)"
+scope = "joint"
+state = "wired"
+after = ["arch_axes"]
+inputs = ["{s.arch}/level1_runs.tsv", "{s.arch}/loci.tsv", "{s.arch}/profile_windows.tsv.gz", "@each:{s.defs_final}/{g}/classes_families.tsv", "@each:{s.defs_final}/{g}/families.tsv", "@each:{out}/03_monomer_copies.tsv", "@each:{g.fasta}"]
+outputs = ["{s.arch}/runpair/RESULTS/RUN_PAIR_CONCORDANCE_ALL.tsv"]
+cmds = [["{py}", "{code}/runpair_concordance.py", "{s.arch}/runpair", "--all", "--arch", "{s.arch}", "--defs", "{s.defs_final}", "--genomes", "@each:{g}"]]
+memcap = 2000
+source = "NEW STAGE 2026-11-29 (decision AR8): runpair_concordance.py was a lane script on the v4.9 tree that no stage ran, so the structure adjacent_runs_one_array was NOT_TESTED for every locus. It now reads the architecture folder, the definitions and the copies of the run. Runs under 1,500 bp stay NOT_TESTED (the short-pair method of AR8 item 4 is not built)."
+
+[[stage]]
 id = "arch_evidence"
 group = "8 architecture layer"
 title = "Architecture evidence: planted POS- / NEG- controls and an evidence status per locus and structure type (new tables; classes unchanged)"
 scope = "joint"
 state = "wired"
-after = ["arch_axes"]
-inputs = ["{s.arch}/loci.tsv", "{s.arch}/features.tsv", "?{s.arch}/composite_units.tsv", "?{s.arch}/level5_loci.tsv", "?{s.arch}/unit_period.tsv", "?{s.arch}/level4_type_order.tsv", "?{s.arch}/level1_runs.tsv",
+after = ["arch_axes", "runpair"]
+inputs = ["{s.arch}/loci.tsv", "{s.arch}/features.tsv", "?{s.arch}/runpair/RESULTS/RUN_PAIR_CONCORDANCE_ALL.tsv", "?{s.arch}/composite_units.tsv", "?{s.arch}/level5_loci.tsv", "?{s.arch}/unit_period.tsv", "?{s.arch}/level4_type_order.tsv", "?{s.arch}/level1_runs.tsv",
           "?{s.arch}/multi_family_units.tsv", "?{s.arch}/assoc_edges_fine.tsv", "?{s.arch}/assoc_edges_per_locus_fine.tsv"]
 outputs = ["{s.arch}/evidence/arch_evidence_loci.tsv", "{s.arch}/evidence/arch_evidence_controls.tsv", "{s.arch}/evidence/arch_evidence_power.tsv", "{s.arch}/evidence/arch_evidence_confusion.tsv",
            "{s.arch}/evidence/arch_evidence_promoted.tsv", "{s.arch}/evidence/arch_evidence_edges.tsv", "{s.arch}/evidence/arch_evidence_MANIFEST.json"]
-cmds = [["{py}", "{code}/arch_evidence.py", "--arch", "{s.arch}", "--out", "{s.arch}/evidence", "--reps", "20", "--seed", "1", "--assoc-null", "3", "--fasta-check", "40"]]
+cmds = [["{py}", "{code}/arch_evidence.py", "--arch", "{s.arch}", "--out", "{s.arch}/evidence", "--reps", "20", "--seed", "1", "--assoc-null", "3", "--fasta-check", "40", "--runpair", "{s.arch}/runpair/RESULTS/RUN_PAIR_CONCORDANCE_ALL.tsv"]]
 memcap = 1500
 steps = [
   "planted loci | arch_planted.py | POS- composite units (spacer divergence, unit-length jitter), two alternating spacers, multi-family units, planted adjacency; NEG- unrelated spacers, same spacer at irregular positions, one element family inserted at random, shuffled order",
@@ -1231,10 +1399,38 @@ scope = "global"
 state = "wired"
 after = []
 inputs = ["{code}/sat_profiles.py", "{code}/evidence_status.py", "{code}/checkpoint.py"]
-outputs = ["{run}/sat_profiles/sat_profiles_controls.tsv"]
+outputs = ["{run}/sat_profiles/sat_profiles_controls.tsv", "{run}/sat_profiles/sat_profiles_validation_cells.tsv"]
 cmds = [["{py}", "{code}/sat_profiles.py", "controls", "--dest", "{run}/sat_profiles"]]
 memcap = 1500
-source = "NEW 2026-11-27. Test: 13 of 13 controls pass (planted blocks recovered at Jaccard 0.97, planted 6-bp insertion hotspot at its column; NEG- shuffled columns give a block in 1 of 50)"
+source = "NEW 2026-11-27. CHANGED 2026-11-29 (F-C01 lane F2): 21 named controls (PR1 representative lacking 12 bp, PR3 short units and anchors added) are a smoke test; method validation = the per-cell rule on sat_profiles_validation_cells.tsv (unit length x copies x feature, 10 planted families per cell; NEG- categories alone), overall and per feature group (blocks, hotspots, consensus). About 1 min"
+
+[[stage]]
+id = "profile_anchors_controls"
+group = "4 definitions (per genome: family > subfamily > letter)"
+title = "PROFILE ANCHORS, planted controls (decision PR3 item 8): units of 10-49 bp, exact / imperfect copies on both strands, (AT)n and (CA)n units, shiftable junction, palindromic unit, duplicated tract, moved tract: anchor precision, correct phase, false certainty per cell"
+scope = "global"
+state = "wired"
+after = []
+inputs = ["{code}/profile_anchors.py", "{code}/sat_profiles.py", "{code}/evidence_status.py"]
+outputs = ["{run}/sat_profiles/anchors/profile_anchors_controls.tsv", "{run}/sat_profiles/anchors/profile_anchors_validation.tsv"]
+cmds = [["{py}", "{code}/profile_anchors.py", "controls", "--dest", "{run}/sat_profiles/anchors"]]
+memcap = 1500
+source = "NEW 2026-11-30 (lane WIRING; recheck S7 MISSING 1: no anchor precision / correct phase / false certainty measurement). 48 cells (8 conditions x unit 10, 12, 16, 24, 36, 49 bp), 30 planted units x 12 copies each, through the consumer's own orient_all + anchored_phase; per-cell validation overall and per unit length. SYNTHETIC: no real array and no held-out real array. Measured on the fixture: 22 s. Result of 2026-11-30: unit 16-49 bp VALIDATED on the planted cells, 10 and 12 bp PROVISIONAL (almost no copy can hold the tract with its two flanks)"
+
+[[stage]]
+id = "profile_anchors"
+group = "4 definitions (per genome: family > subfamily > letter)"
+title = "PROFILE ANCHORS (decision PR3): junction anchors of short-unit copies from the exact motif tracts of the E way: both ends of a tract inside a copy paired with the one tract of that motif in the family representative (a PROPOSED rule; every link without an anchor listed with its reason)"
+scope = "genome"
+state = "wired"
+after = ["e_seeds", "defs5_apply", "profile_anchors_controls"]
+inputs = ["{run}/fork/{g}/e_tract_parent_copies.tsv", "{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv", "{s.defs_final}/{g}/classes_families.tsv", "{s.defs_final}/{g}/family_representatives.fa",
+          "{run}/sat_profiles/anchors/profile_anchors_validation.tsv"]
+outputs = ["{run}/sat_profiles/anchors/profile_anchors_{g}.tsv", "{run}/sat_profiles/anchors/profile_anchors_{g}_rejected.tsv", "{run}/sat_profiles/anchors/profile_anchors_{g}_summary.tsv"]
+cmds = [["{py}", "{code}/profile_anchors.py", "build", "--genome", "{g}", "--links", "{run}/fork/{g}/e_tract_parent_copies.tsv", "--copies-files", "{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv",
+         "--defs", "{s.defs_final}/{g}", "--validation", "{run}/sat_profiles/anchors/profile_anchors_validation.tsv", "--out", "{run}/sat_profiles/anchors/profile_anchors_{g}.tsv"]]
+memcap = 3000
+source = "NEW 2026-11-30 (lane WIRING; recheck S7: the anchor table read by sat_profiles.py --anchors had no producer, so the junction pathway of PR3 would never have run on real data). Columns as sat_profiles.read_anchors defines them; anchor_type = junction; unit_col0 = column of the FAMILY representative (the profile step uses anchors at family level only). E-copy boundaries (E_boundary) and flank / interruption anchors are NOT built. STOPS when an input is absent; zero anchors is a stated row of the summary. tests/test_profile_anchors.py (synthetic). Projected, NOT measured on real data: one streamed read of the link table and of the two copy tables (Mac about 2.4 M copies), under 10 min per genome; the links in the 10-49 bp unit range are held in memory (count unknown before the run)"
 
 [[stage]]
 id = "sat_profiles"
@@ -1242,13 +1438,15 @@ group = "4 definitions (per genome: family > subfamily > letter)"
 title = "PROFILES: per-position variability, insertion hotspots and per-copy divergence for every family, subfamily (V) and letter (L), pooled per kind and genome; between vs within"
 scope = "genome"
 state = "wired"
-after = ["defs5_apply", "fork_evidence", "sat_profiles_controls"]
+after = ["defs5_apply", "fork_evidence", "sat_profiles_controls", "genome_denominators", "profile_anchors"]
 inputs = ["{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv", "{s.defs_final}/{g}/classes_families.tsv", "{s.defs_final}/{g}/family_representatives.fa",
-          "{run}/fork/{g}/evidence_classes.tsv", "{run}/sat_profiles/sat_profiles_controls.tsv", "{code}/checkpoint.py"]
+          "{run}/fork/{g}/evidence_classes.tsv", "{run}/sat_profiles/sat_profiles_controls.tsv", "{code}/checkpoint.py", "{run}/genome/{g}.denominators.tsv", "{run}/sat_profiles/anchors/profile_anchors_{g}.tsv"]
 outputs = ["{run}/sat_profiles/sat_profiles_units_{g}.tsv", "{run}/sat_profiles/sat_profiles_positions_{g}.tsv.gz", "{run}/sat_profiles/sat_profiles_copies_{g}.tsv.gz",
-           "{run}/sat_profiles/sat_profiles_partition_{g}.tsv", "{run}/sat_profiles/sat_profiles_siblings_{g}.tsv"]
+           "{run}/sat_profiles/sat_profiles_partition_{g}.tsv", "{run}/sat_profiles/sat_profiles_siblings_{g}.tsv",
+           "{run}/sat_profiles/sat_profiles_family_{g}.tsv", "{run}/sat_profiles/sat_profiles_blocks_{g}.tsv", "{run}/sat_profiles/sat_profiles_landscape_{g}.tsv", "{run}/sat_profiles/sat_profiles_consensus_{g}.fa",
+           "{run}/sat_profiles/sat_profiles_landscape_ext_{g}.tsv", "{run}/sat_profiles/sat_profiles_heldout_{g}.tsv.gz"]
 cmds = [["{py}", "{code}/sat_profiles.py", "genome", "--genome", "{g}", "--copies-files", "{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv", "--defs", "{s.defs_final}/{g}",
-         "--evidence", "{run}/fork/{g}/evidence_classes.tsv", "--dest", "{run}/sat_profiles", "--workers", "2"]]
+         "--evidence", "{run}/fork/{g}/evidence_classes.tsv", "--dest", "{run}/sat_profiles", "--workers", "2", "--denominators", "{run}/genome/{g}.denominators.tsv", "--anchors", "{run}/sat_profiles/anchors/profile_anchors_{g}.tsv"]]      # added 2026-11-30 (lane WIRING): --denominators (PR5 item 3, stage genome_denominators), --anchors (PR3, stage profile_anchors; family-level units only)
 memcap = 1500
 steps = [
   "sample | sat_profiles.py | up to 300 confident complete copies per unit, stratified by chromosome and array; units under 30 copies are NOT_TESTED, never dropped",
@@ -1280,10 +1478,37 @@ scope = "joint"
 state = "wired"
 gate = true
 after = ["sat_profiles_pairs"]
-inputs = ["{run}/sat_profiles/sat_profiles_pairs.tsv", "{run}/sat_profiles/sat_profiles_controls.tsv"]
+inputs = ["{run}/sat_profiles/sat_profiles_pairs.tsv", "{run}/sat_profiles/sat_profiles_controls.tsv", "{run}/sat_profiles/sat_profiles_validation_cells.tsv"]
 outputs = ["{run}/logs/gate_gprof.json"]
-cmds = [["{py}", "{code}/gates_profiles.py", "gprof", "--dest", "{run}/sat_profiles", "--tree", "{run}", "--defs-dirs", "@each:{s.defs_final}/{g}"]]
-source = "NEW 2026-11-27"
+cmds = [["{py}", "{code}/gates_profiles.py", "gprof", "--dest", "{run}/sat_profiles", "--tree", "{run}", "--genomes", "@each:{g}", "--defs-dirs", "@each:{s.defs_final}/{g}"]]
+source = "NEW 2026-11-27. FIXED 2026-11-29 (F-C01 lanes F2 / F9): the gate gets the genomes of the call (--genomes; it fell back on Gar Mac), reads the named pairs from settings.toml [profiles], recomputes the per-cell validation, and checks that SUPPORTED is written only for a VALIDATED method inside its validated range"
+
+[[stage]]
+id = "sat_profiles_robust"
+group = "4 definitions (per genome: family > subfamily > letter)"
+title = "PROFILES, sampling sensitivity (decision PR2): two disjoint samples per family at caps 30 / 50 / 100 / 200 / 300; threshold neighbourhoods"
+scope = "genome"
+state = "optional"
+after = ["sat_profiles"]
+inputs = ["{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv", "{s.defs_final}/{g}/classes_families.tsv", "{s.defs_final}/{g}/family_representatives.fa"]
+outputs = ["{run}/sat_profiles/sat_profiles_robust_{g}.tsv"]
+cmds = [["{py}", "{code}/sat_profiles.py", "robust", "--genome", "{g}", "--copies-files", "{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv", "--defs", "{s.defs_final}/{g}",
+         "--dest", "{run}/sat_profiles", "--top", "20", "--pool", "1000", "--caps", "30", "50", "100", "200", "300"]]
+memcap = 2000
+reason = "NEW 2026-11-29 (F-C01 lane F2). A sensitivity table for the author (the 20 families with most usable copies; --families chooses others); it changes no profile and no status. Not timed on real data: enable with --with sat_profiles_robust"
+
+[[stage]]
+id = "sat_profiles_scoring"
+group = "4 definitions (per genome: family > subfamily > letter)"
+title = "PROFILES, alignment scoring calibration (decision PR4): complete schemes 5/2, 16/1, 8/1 on planted families with a known alignment, raw and left-normalised"
+scope = "global"
+state = "optional"
+after = []
+inputs = ["{code}/sat_profiles_scoring.py", "{code}/sat_profiles.py"]
+outputs = ["{run}/sat_profiles/scoring/alignment_calibration_cells.tsv", "{run}/sat_profiles/scoring/alignment_calibration_summary.md"]
+cmds = [["{py}", "{code}/sat_profiles_scoring.py", "calibrate", "--dest", "{run}/sat_profiles/scoring"]]
+memcap = 1500
+reason = "NEW 2026-11-29 (F-C01 lane F2). Planted families only; selects no scheme (decision PR4: the choice follows the review). The per-family review on real copies (alignment_bulk_metrics.tsv, alignment_review_queue.tsv, diagnostics, receipts) is the command 'sat_profiles_scoring.py review', run by hand on chosen families"
 
 [[stage]]
 id = "satlib_labels"
@@ -1294,7 +1519,8 @@ state = "wired"
 after = ["defs5_apply", "gfork", "fork_evidence"]
 inputs = ["@each:{s.defs_final}/{g}/families.tsv", "@each:{s.defs_final}/{g}/classes_families.tsv", "@each:{s.defs_final}/{g}/family_representatives.fa", "@each:{run}/fork/{g}/evidence_classes.tsv",
           "@each:{run}/fork/{g}/route_classes.tsv"]
-outputs = ["{run}/satlib_labels/satDNA_library.tsv", "{run}/satlib_labels/satDNA_library.fa", "{run}/satlib_labels/MANIFEST.tsv"]
+outputs = ["{run}/satlib_labels/satDNA_library.tsv", "{run}/satlib_labels/satDNA_library.fa", "{run}/satlib_labels/MANIFEST.tsv",
+           "@each:{run}/satlib_labels/{g}/class_labels.tsv", "@each:{run}/satlib_labels/{g}/families_labelled.tsv"]      # written since the first version, declared 2026-11-29 (gate gpromote reads them; column evidence_label_promoted)
 cmds = [["{py}", "{code}/satlib_labels.py", "--genomes", "@each:{g}"]]
 memcap = 2000
 source = "NEW (spec section 5). A labelled COPY: families.tsv is not changed. The library is never cut by unit length"
@@ -1305,7 +1531,7 @@ group = "9 REJOIN of the two ways, matrices, numbers"
 title = "REJOIN: the two libraries + one coordinate table of feature layers (overlap kept: one interval, several descriptions)"
 scope = "joint"
 state = "wired"
-after = ["e_library", "gmeasures", "satlib_labels", "D_apply"]
+after = ["e_library", "gmeasures", "satlib_labels", "D_apply", "gpromote"]      # gpromote added 2026-11-29 (round F1c): the rejoin carries the promoted view (evidence_label_promoted, promotion_state), so it runs after the promotion gate
 inputs = ["@each:{run}/run/cat59/59_catalogue_{g}.tsv", "?@each:{run}/run/cat59/59e_interruptions_{g}.tsv", "@each:{run}/fork/{g}/e_tracts.tsv", "@each:{run}/fork/{g}/e_seeds.tsv", "@each:{run}/fork/{g}/evidence_segments.tsv", "@each:{run}/epath/compounds/{g}_element_copies.tsv",
           "@each:{run}/epath/compounds/{g}_compounds.tsv", "{run}/epath/library/MANIFEST.tsv", "{run}/satlib_labels/MANIFEST.tsv", "@each:{g.gaps}"]
 outputs = ["@each:{run}/rejoin/feature_layers_{g}.tsv", "@each:{run}/rejoin/interval_labels_{g}.tsv", "{run}/rejoin/library_manifest.tsv", "{run}/rejoin/sources.tsv"]
@@ -1369,12 +1595,13 @@ source = "NEW (author 2026-11-26: the chain runs on everything; a reader who wan
 [[stage]]
 id = "satdna_report"
 group = "9 REJOIN of the two ways, matrices, numbers"
-title = "FINAL satDNA composition, EDTA style: <G>.satDNA.out / .gff3 / .layers.gff3 / .bed, .sum (union and exclusive), families, chromosomes, size bins, overlaps, TE overlap; genomes compared"
+title = "FINAL satDNA composition, counts first: primary non-exclusive <G>.satDNA.features.gff3 / .bed and .counts.tsv; .sum (union; derived exclusive view <G>.satDNA.exclusive_view.out / .gff3 / .bed), families, chromosomes, size bins, overlaps, TE overlap; genomes compared"
 scope = "joint"
 state = "wired"
 after = ["merge", "satlib_labels", "grejoin"]
 inputs = ["@each:{run}/run/cat59/59_catalogue_{g}.tsv", "@each:{run}/rejoin/feature_layers_{g}.tsv", "{run}/rejoin/sources.tsv", "{run}/satlib_labels/satDNA_library.tsv", "@each:{g.gaps}"]
-outputs = ["@each:{run}/satdna_report/{g}.satDNA.out", "@each:{run}/satdna_report/{g}.satDNA.sum.tsv", "@each:{run}/satdna_report/{g}.satDNA.sum", "{run}/satdna_report/satDNA.sum.compare.tsv",
+outputs = ["@each:{run}/satdna_report/{g}.satDNA.features.gff3", "@each:{run}/satdna_report/{g}.satDNA.features.bed", "@each:{run}/satdna_report/{g}.satDNA.counts.tsv", "@each:{run}/satdna_report/{g}.satDNA.exclusive_view.out",
+           "@each:{run}/satdna_report/{g}.satDNA.sum.tsv", "@each:{run}/satdna_report/{g}.satDNA.sum", "{run}/satdna_report/satDNA.sum.compare.tsv",
            "{run}/satdna_report/sources.tsv", "{run}/satdna_report/satdna_report_params.json", "{run}/satdna_report/DONE.json"]
 cmds = [["{py}", "{code}/satdna_report.py", "--genomes", "@each:{g}"]]
 env = { SATCHAIN_SIZE_RULE = "{s.size_rule}" }
@@ -1382,16 +1609,17 @@ memcap = 1000
 steps = [
   "kinds | satdna_report.py | gene_array (catalogue element class), monomer_satellite, compound_module, motif_tract, unresolved (evidence labels of the class segments under a run, else the family majority); never from unit length; size bins are columns",
   "union table | satdna_report.py | bp covered by each kind on its own, % of the assembly and of non-N bp; lines do not add up",
-  "exclusive table | satdna_report.py | each base once by the priority report_priority; lines sum to the total satDNA bp; E elements are their own union line",
-  "annotation | satdna_report.py | RepeatMasker .out (class Satellite/<kind>), GFF3 of the exclusive view and of every layer, BED",
+  "counts first | satdna_report.py | <G>.satDNA.counts.tsv: registers of a kind with their counting unit and the bp they share, raw summed length beside union, non-N numerator (decisions CR1 stage 1, CR3, CR6); object type and category_cr4 beside the kind (CR4); sequence_origin and class_5S as labels; E copies and candidate module spans in registers of their own (CR2, CR7)",
+  "exclusive table | satdna_report.py | DERIVED view: each base once by the priority report_priority (a PROPOSAL, decision CR1 open); lines sum to the total satDNA bp; E elements are their own union line",
+  "annotation | satdna_report.py | PRIMARY: <G>.satDNA.features.gff3 / .bed, every category feature whole, overlap kept. DERIVED: RepeatMasker-layout .out (class Satellite/<kind>), GFF3 and BED of the exclusive view (<G>.satDNA.exclusive_view.*; --legacy-names writes the old names too); GFF3 of every layer",
   "context | satdna_report.py | per family, per chromosome, kind x size bin, overlaps between kinds, bp overlapping EDTA TEs (reported, never subtracted), Gar vs Mac",
 ]
-source = "NEW 2026-11-27 (author: processed together, separated only in the final report). Atomic outputs, DONE.json last; no checkpoint (minutes). Test on the v4.9 catalogue + three-locus E layers: total satDNA Gar 25.23 Mb (2.62 %), Mac 24.04 Mb (2.69 %); gene arrays equal the catalogue's"
+source = "NEW 2026-11-27 (author: processed together, separated only in the final report). Atomic outputs, DONE.json last; no checkpoint (minutes). Test of 2026-11-27 on the v4.9 catalogue + three-locus E layers (NOT a production result, old assembly, denominator = assembly bp with N): total satDNA Gar 25.23 Mb (2.62 %), Mac 24.04 Mb (2.69 %); gene arrays equal the catalogue's. 2026-11-29: counts first (CR1 stage 1), non-N numerator (CR3), category_cr4 (CR4), registers (CR6), optional --rdna5s label table; tests/test_satdna_report.py"
 
 [[stage]]
 id = "greport"
 group = "9 REJOIN of the two ways, matrices, numbers"
-title = "GATE greport: exclusive lines = union of all features; no base twice; every catalogue run reported or listed with a reason; percentages from bp and .fai; DONE.json complete"
+title = "GATE greport: exclusive lines = union of all features; no base twice; every catalogue run reported or listed with a reason; percentages from bp and .fai; counts (raw >= union, non-N numerator, registers, category_cr4) and the primary annotation recomputed; DONE.json complete"
 scope = "joint"
 state = "wired"
 gate = true
@@ -1399,7 +1627,77 @@ after = ["satdna_report"]
 inputs = ["{run}/satdna_report/satdna_report_params.json", "{run}/satdna_report/DONE.json"]
 outputs = ["{run}/logs/gate_greport.json"]
 cmds = [["{py}", "{code}/gates_report.py", "greport", "--tree", "{run}"]]
-source = "NEW 2026-11-27"
+source = "NEW 2026-11-27; items 9 (counts) and 10 (primary annotation) added 2026-11-29"
+
+[[stage]]
+id = "run_family"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "RUN x satDNA crosswalk, both directions: family across runs, composition inside each run, nested tracts / E copies / module spans; E composition per satDNA; every candidate module span"
+scope = "joint"
+state = "wired"
+after = ["grejoin"]
+inputs = ["@each:{run}/rejoin/feature_layers_{g}.tsv", "{run}/rejoin/sources.tsv", "?@each:{run}/fork/{g}/evidence_segments.tsv", "@each:{g.gaps}"]
+outputs = ["@each:{run}/run_family/{g}/run_satDNA_links.tsv", "@each:{run}/run_family/{g}/satDNA_by_run_summary.tsv", "@each:{run}/run_family/{g}/run_composition_summary.tsv", "@each:{run}/run_family/{g}/overlap_audit.tsv",
+           "@each:{run}/run_family/{g}/satDNA_E_composition_by_locus.tsv", "@each:{run}/run_family/{g}/candidate_module_spans.tsv", "@each:{run}/run_family/{g}/DONE.json",
+           # declared 2026-11-30 (lane WIRING, recheck S2): the 7 other tables run_family_tables.py always writes (its FILES list), so that the receipt and the freeze hash all 13
+           "@each:{run}/run_family/{g}/run_feature_profiles.tsv", "@each:{run}/run_family/{g}/satDNA_E_instances.tsv", "@each:{run}/run_family/{g}/satDNA_E_family_locus_counts.tsv", "@each:{run}/run_family/{g}/satDNA_E_composition_by_family.tsv",
+           "@each:{run}/run_family/{g}/satDNA_E_overlaps.tsv", "@each:{run}/run_family/{g}/satDNA_E_order_profiles.tsv", "@each:{run}/run_family/{g}/module_span_counts.tsv"]
+cmds = [["{py}", "{code}/run_family_tables.py", "--genomes", "@each:{g}"]]
+memcap = 3000
+source = "NEW 2026-11-29 (decisions CR2, CR5, CR6, CR7; addendum bidirectional run x satDNA composition). Counts only, no reporting priority (CR1 open). One pass over the rejoin table, one chromosome in memory; a genome whose DONE.json matches its inputs is skipped (--fresh redoes it). tests/test_run_family.py"
+
+[[stage]]
+id = "grunfam"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "GATE grunfam: links recomputed from the class segments; family rows = their links; runs once; each E copy once; every tested module span kept with its class"
+scope = "joint"
+state = "wired"
+gate = true
+after = ["run_family"]
+inputs = ["@each:{run}/run_family/{g}/DONE.json"]
+outputs = ["{run}/logs/gate_grunfam.json"]
+cmds = [["{py}", "{code}/gates_report.py", "grunfam", "--tree", "{run}"]]
+source = "NEW 2026-11-29"
+
+[[stage]]
+id = "run_family_loci"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "LOCUS IDS in the run x satDNA and E tables: the locus of the merge joined by object id (new tables; no table of run_family or merge is rewritten); distinct loci per family; per-locus E and module-span counts"
+scope = "joint"
+state = "wired"
+after = ["grunfam", "merge"]
+inputs = ["{run}/merge/locus_objects.tsv", "@each:{run}/run_family/{g}/DONE.json", "@each:{run}/run_family/{g}/run_satDNA_links.tsv", "@each:{run}/run_family/{g}/run_composition_summary.tsv", "@each:{run}/run_family/{g}/run_feature_profiles.tsv",
+          "@each:{run}/run_family/{g}/satDNA_E_family_locus_counts.tsv", "@each:{run}/run_family/{g}/satDNA_E_composition_by_locus.tsv", "@each:{run}/run_family/{g}/satDNA_E_order_profiles.tsv", "@each:{run}/run_family/{g}/satDNA_E_instances.tsv",
+          "@each:{run}/run_family/{g}/candidate_module_spans.tsv"]
+outputs = ["@each:{run}/run_family_loci/{g}/run_satDNA_links.locus.tsv", "@each:{run}/run_family_loci/{g}/run_composition_summary.locus.tsv", "@each:{run}/run_family_loci/{g}/run_feature_profiles.locus.tsv",
+           "@each:{run}/run_family_loci/{g}/satDNA_E_family_locus_counts.locus.tsv", "@each:{run}/run_family_loci/{g}/satDNA_E_composition_by_locus.locus.tsv", "@each:{run}/run_family_loci/{g}/satDNA_E_order_profiles.locus.tsv",
+           "@each:{run}/run_family_loci/{g}/satDNA_E_instances.locus.tsv", "@each:{run}/run_family_loci/{g}/candidate_module_spans.locus.tsv", "@each:{run}/run_family_loci/{g}/satDNA_by_locus_summary.tsv",
+           "@each:{run}/run_family_loci/{g}/locus_satDNA_E_summary.tsv", "@each:{run}/run_family_loci/{g}/locus_join_audit.tsv", "@each:{run}/run_family_loci/{g}/DONE.json"]
+cmds = [["{py}", "{code}/locus_join.py", "--run", "{run}", "--genomes", "@each:{g}"]]
+memcap = 2000
+source = "NEW 2026-11-30 (lane WIRING; recheck S2: no locus ids in the run x family and E tables, rows of CR1, CR2, CR5, CR7). Key = genome + layer + object id of merge/locus_objects.tsv (run_id = monomer_run, E_copy_id = E_element, span_id = compound_module); a row whose id is absent from the merge, has locus 'none' or has two loci keeps a blank or listed locus_id with the reason in locus_join. STOPS when an input is absent or when no run id of a genome is in the merge. tests/test_locus_join.py (synthetic fixture). Projected: one streamed read of locus_objects.tsv (about 1.8 M rows per genome in the 2026-11-27 test) + 8 small tables: under 2 min for two genomes (not measured on real data)"
+
+[[stage]]
+id = "figure_library"
+group = "10 optional stages, decisions, layers outside the chain"
+title = "Figure library (decisions DG2, DG3): exploratory real-data figures from the run tables, manifest, stable figure ids; nothing is selected for the manuscript"
+scope = "joint"
+state = "optional"
+after = ["greport", "grunfam"]
+inputs = ["@each:{run}/satdna_report/{g}.satDNA.counts.tsv"]
+cmds = [["{py}", "{code}/figure_library.py", "render", "--library", "{run}/FIGURE_LIBRARY_v50"]]
+reason = "NEW 2026-11-29; tested on synthetic tables only (tests/test_figure_library.py). Opt-in: figures are drawn after the run of record, on the author's selection files (config/figure_library/*.tsv; without them: the genomes of the config, the largest units). A missing input is SKIPPED_MISSING_INPUT, never a drawn figure"
+
+[[stage]]
+id = "export_package"
+group = "10 optional stages, decisions, layers outside the chain"
+title = "Export package of the report lane: every result table whole with checksums, data dictionary, figure source data linked to their result tables, numbers of the text; no deposit"
+scope = "joint"
+state = "optional"
+after = ["greport", "grunfam"]
+inputs = ["{run}/satdna_report/DONE.json", "@each:{run}/run_family/{g}/DONE.json"]
+cmds = [["{py}", "{code}/export_package.py", "--run", "{run}"]]
+reason = "NEW 2026-11-29 (author addendum on packaging); tested on synthetic tables only (tests/test_export_package.py). Opt-in: run once after the freeze. Supplementary Data ids come from config/supplementary_data_ids.tsv (not created here); a table changed since its DONE.json refuses the package"
 
 [[stage]]
 id = "numbers"
@@ -1438,10 +1736,11 @@ title = "GATE gfinal: numbers written; candidate-region verdicts and known pairs
 scope = "joint"
 state = "wired"
 gate = true
-after = ["compare", "merge", "ghor", "garch", "grec", "greport", "gprof"]
-inputs = ["{run}/run/NUMBERS_v50.tsv"]
+after = ["compare", "merge", "ghor", "garch", "grec", "greport", "gprof", "grunfam", "gpromote", "grejoin"]
+inputs = ["{run}/run/NUMBERS_v50.tsv", "{run}/logs/gate_gpromote.json"]
 outputs = ["{run}/logs/gate_gfinal.json"]
-cmds = [["{py}", "{code}/gates_v50.py", "gfinal", "--tree", "{run}"]]
+cmds = [["{py}", "{code}/gates_v50.py", "gfinal", "--tree", "{run}"],
+        ["{py}", "{code}/gates_layers.py", "gpromote", "--tree", "{run}"]]      # 2026-11-29 (round F1c): the promotion gate runs AGAIN at the end, now with the rejoin tables on disk (their promoted columns are checked against the gated sources); a FAIL stops gfinal
 source = "gates_v49b.py gfinal"
 
 # =====================================================================================================================  10 optional, decisions, external
@@ -1465,8 +1764,8 @@ state = "wired"
 after = []
 inputs = ["{code}/hor_detect_v50.py", "{code}/62_hor_detect.py", "{code}/65_hor_mining.py", "{code}/evidence_status.py", "{code}/checkpoint.py"]
 outputs = ["{run}/run/hor/hor_controls.tsv", "{run}/run/hor/hor_power.tsv", "{run}/run/hor/hor_controls_summary.tsv", "{run}/run/hor/hor_method.json"]
-cmds = [["{py}", "{code}/hor_detect_v50.py", "controls", "--dest", "{run}/run/hor", "--reps", "8", "--workers", "2"]]
-memcap = 1500
+cmds = [["{py}", "{code}/hor_detect_v50.py", "controls", "--dest", "{run}/run/hor", "--reps", "10", "--workers", "8"]]
+memcap = 2500
 source = "NEW 2026-11-26. Synthetic, fixed seeds, no pipeline input; about 80 min with 2 workers. Test: 5,352 arrays; POS- recovered 0.97 / 1.00 / 0.98 in the unit tiers 20-59 / 60-400 / 401-1,000 bp; NEG- (one variant, shuffled order, gradient, two domains, blocks) 0 of 1,100 called"
 
 [[stage]]
@@ -1477,13 +1776,14 @@ scope = "genome"
 state = "wired"
 after = ["F_o2", "arch_axes", "hor_controls"]
 inputs = ["{run}/run/cat59/59_catalogue_{g}.tsv", "{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv", "{g.fasta}", "{run}/run/hor/hor_method.json", "{run}/run/hor/hor_power.tsv",
-          "{run}/run/cat53/o2/53b_o2_runs.tsv", "{out}/03_unit_reduction.tsv", "?{new}/03_unit_reduction.tsv", "?{s.arch}/level1_runs.tsv", "?{s.arch}/multi_family_units.tsv", "{code}/checkpoint.py"]
-outputs = ["{run}/run/hor/hor_calls_{g}.tsv", "{run}/run/hor/hor_lags_{g}.tsv", "{run}/run/hor/hor_windows_{g}.tsv", "{run}/run/hor/hor_promoted_{g}.tsv", "{run}/run/hor/hor_summary_{g}.tsv"]
+          "{run}/run/cat53/o2/53b_o2_runs.tsv", "{out}/03_unit_reduction.tsv", "?{new}/03_unit_reduction.tsv", "?{s.arch}/level1_runs.tsv", "?{s.arch}/multi_family_units.tsv", "{code}/checkpoint.py", "{g.gaps}"]
+outputs = ["{run}/run/hor/hor_calls_{g}.tsv", "{run}/run/hor/hor_lags_{g}.tsv", "{run}/run/hor/hor_windows_{g}.tsv", "{run}/run/hor/hor_promoted_{g}.tsv", "{run}/run/hor/hor_summary_{g}.tsv",
+           "{run}/run/hor/hor_promoted_gene_arrays_{g}.tsv", "{run}/run/hor/hor_candidates_{g}.tsv", "{run}/run/hor/hor_slots_{g}.tsv", "{run}/run/hor/hor_mine65_{g}.tsv"]
 cmds = [["{py}", "{code}/hor_detect_v50.py", "run", "--genome", "{g}", "--catalogue", "{run}/run/cat59/59_catalogue_{g}.tsv",
          "--copies", "{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv", "--fasta", "{g.fasta}", "--dest", "{run}/run/hor",
          "--o2", "{run}/run/cat53/o2/53b_o2_runs.tsv", "--reduction", "{out}/03_unit_reduction.tsv", "{new}/03_unit_reduction.tsv",
-         "--level1", "{s.arch}/level1_runs.tsv", "--multi-family", "{s.arch}/multi_family_units.tsv", "--workers", "2"]]
-memcap = 1500
+         "--level1", "{s.arch}/level1_runs.tsv", "--multi-family", "{s.arch}/multi_family_units.tsv", "--workers", "4", "--gaps", "{g.gaps}"]]
+memcap = 3000
 steps = [
   "lag profile | hor_detect_v50.py (null draws and call_hor of 62_hor_detect.py reused) | identity of copy i to copy i+n for every lag with >= 8 pairs, up to lag 80, against random copy pairs",
   "order by support | hor_detect_v50.py | the smallest lag whose excess is comparable with the largest; weaker divisors are sub-periods; the first passing order of step 62 is kept as a column",
@@ -1503,7 +1803,8 @@ state = "wired"
 after = []
 inputs = ["{code}/hor_strand_v50.py", "{code}/evidence_status.py", "{code}/checkpoint.py"]
 outputs = ["{run}/run/hor/hor_strand_controls.tsv", "{run}/run/hor/hor_strand_power.tsv", "{run}/run/hor/hor_strand_cut_power.tsv", "{run}/run/hor/hor_strand_controls_summary.tsv", "{run}/run/hor/hor_strand_method.json",
-           "{run}/run/hor/hor_strand_array_controls.tsv", "{run}/run/hor/hor_strand_array_power.tsv", "{run}/run/hor/hor_strand_array_controls_summary.tsv", "{run}/run/hor/hor_strand_array_method.json"]
+           "{run}/run/hor/hor_strand_array_controls.tsv", "{run}/run/hor/hor_strand_array_power.tsv", "{run}/run/hor/hor_strand_array_controls_summary.tsv", "{run}/run/hor/hor_strand_array_method.json",
+           "{run}/run/hor/hor_strand_frame_controls.tsv", "{run}/run/hor/hor_strand_frame_power.tsv", "{run}/run/hor/hor_strand_frame_method.json"]
 cmds = [["{py}", "{code}/hor_strand_v50.py", "controls", "--dest", "{run}/run/hor", "--reps", "10"]]
 memcap = 1500
 source = "NEW 2026-11-27. Synthetic, fixed seeds, checkpointed per array; about 5 min. Test: orientation units VALIDATED in all unit tiers (POS- 0.93-0.95, NEG- 0 of 240); single-inversion cut found within 3 copies in 148 of 150, negatives called two_domains 0 of 1,920"
@@ -1516,9 +1817,9 @@ scope = "genome"
 state = "wired"
 after = ["hor", "hor_strand_controls"]
 inputs = ["{run}/run/cat59/59_catalogue_{g}.tsv", "{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv", "{out}/class_consensus.fa", "?{new}/class_consensus.fa",
-          "{run}/run/hor/hor_calls_{g}.tsv", "{run}/run/hor/hor_strand_method.json", "{run}/run/hor/hor_strand_array_method.json", "{run}/run/hor/hor_strand_array_power.tsv", "{g.gaps}", "?{run}/run/cat59/59e_interruptions_{g}.tsv"]
+          "{run}/run/hor/hor_calls_{g}.tsv", "{run}/run/hor/hor_strand_method.json", "{run}/run/hor/hor_strand_array_method.json", "{run}/run/hor/hor_strand_array_power.tsv", "{run}/run/hor/hor_strand_frame_method.json", "{g.gaps}", "?{run}/run/cat59/59e_interruptions_{g}.tsv"]
 outputs = ["{run}/run/hor/hor_strand_{g}.tsv", "{run}/run/hor/hor_strand_breakpoints_{g}.tsv", "{run}/run/hor/hor_strand_promoted_{g}.tsv", "{run}/run/hor/hor_strand_summary_{g}.tsv",
-           "{run}/run/hor/hor_strand_arrays_{g}.tsv", "{run}/run/hor/hor_strand_array_units_{g}.tsv"]
+           "{run}/run/hor/hor_strand_arrays_{g}.tsv", "{run}/run/hor/hor_strand_array_units_{g}.tsv", "{run}/run/hor/hor_strand_frame_{g}.tsv"]
 cmds = [["{py}", "{code}/hor_strand_v50.py", "run", "--genome", "{g}", "--catalogue", "{run}/run/cat59/59_catalogue_{g}.tsv", "--copies", "{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv",
          "--class-consensus", "{out}/class_consensus.fa", "{new}/class_consensus.fa", "--calls", "{run}/run/hor/hor_calls_{g}.tsv", "--dest", "{run}/run/hor",
          "--gaps", "{g.gaps}", "--interruptions", "{run}/run/cat59/59e_interruptions_{g}.tsv"]]
@@ -1537,11 +1838,58 @@ title = "GATE ghor: controls stored and recomputed; one row and one status per r
 scope = "joint"
 state = "wired"
 gate = true
-after = ["hor", "hor_strand"]
-inputs = ["@each:{run}/run/hor/hor_calls_{g}.tsv", "{run}/run/hor/hor_controls.tsv", "@each:{run}/run/hor/hor_strand_{g}.tsv", "@each:{run}/run/hor/hor_strand_arrays_{g}.tsv"]
+after = ["hor", "hor_strand", "hor_units", "hor_e_reconcile"]
+inputs = ["@each:{run}/run/hor/hor_calls_{g}.tsv", "{run}/run/hor/hor_controls.tsv", "@each:{run}/run/hor/hor_strand_{g}.tsv", "@each:{run}/run/hor/hor_strand_arrays_{g}.tsv",
+          "@each:{run}/run/hor/hor_units_summary_{g}.tsv", "@each:{run}/run/hor/hor_e_reconcile_{g}.tsv"]
 outputs = ["{run}/logs/gate_ghor.json"]
 cmds = [["{py}", "{code}/gates_hor.py", "ghor", "--tree", "{run}"]]
-source = "NEW 2026-11-26"
+source = "NEW 2026-11-26. 2026-11-29 (decisions HOR1-HOR12): also checks the slot test and its validation, the holds (tier S, slot evidence, copy range), satellite and gene-array promotion tables apart, gaps, the copy frame, the whole-unit comparison and the E reconciliation view"
+
+[[stage]]
+id = "hor_units_controls"
+group = "7 catalogue (runs, catalogue of record, products)"
+title = "HOR whole-unit comparison: planted forward, rotated and reverse-complemented units; false strand flips, palindromic units, unrelated blocks, a flip behind a gap"
+scope = "global"
+state = "wired"
+after = []
+inputs = ["{code}/hor_units_v50.py", "{code}/hor_strand_v50.py", "{code}/evidence_status.py", "{code}/checkpoint.py"]
+outputs = ["{run}/run/hor/hor_units_controls.tsv", "{run}/run/hor/hor_units_power.tsv", "{run}/run/hor/hor_units_controls_summary.tsv", "{run}/run/hor/hor_units_method.json"]
+cmds = [["{py}", "{code}/hor_units_v50.py", "controls", "--dest", "{run}/run/hor", "--reps", "10"]]
+memcap = 1500
+source = "NEW 2026-11-29 (decision HOR11 / ST1). Synthetic, fixed seeds, checkpointed per array; units of 0.3-2.4 kb and of 10-18 kb. Not yet run at 10 arrays per cell (fixture grids only)"
+
+[[stage]]
+id = "hor_units"
+group = "7 catalogue (runs, catalogue of record, products)"
+title = "HOR whole-unit comparison: complete units in the observed and the reverse-complement orientation (rotation recorded apart); class of every orientation change; no inversion call"
+scope = "genome"
+state = "wired"
+after = ["hor", "hor_strand", "hor_units_controls"]
+inputs = ["{run}/run/cat59/59_catalogue_{g}.tsv", "{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv", "{g.fasta}", "{g.gaps}", "{run}/run/hor/hor_calls_{g}.tsv", "{run}/run/hor/hor_strand_{g}.tsv",
+          "{run}/run/hor/hor_strand_array_units_{g}.tsv", "{run}/run/hor/hor_units_method.json", "{run}/run/hor/hor_units_power.tsv", "{code}/checkpoint.py"]
+outputs = ["{run}/run/hor/hor_units_{g}.tsv", "{run}/run/hor/hor_unit_pairs_{g}.tsv", "{run}/run/hor/hor_unit_blocks_{g}.tsv", "{run}/run/hor/hor_units_summary_{g}.tsv"]
+cmds = [["{py}", "{code}/hor_units_v50.py", "run", "--genome", "{g}", "--fasta", "{g.fasta}", "--catalogue", "{run}/run/cat59/59_catalogue_{g}.tsv", "--copies", "{out}/03_monomer_copies.tsv", "{new}/03_monomer_copies.tsv",
+         "--calls", "{run}/run/hor/hor_calls_{g}.tsv", "--strand", "{run}/run/hor/hor_strand_{g}.tsv", "--array-units", "{run}/run/hor/hor_strand_array_units_{g}.tsv", "--gaps", "{g.gaps}", "--dest", "{run}/run/hor"]]
+memcap = 1500
+steps = [
+  "units | hor_units_v50.py | units of every sequence call (order x tiles, untiled bp kept) and of every periodic array segment; a unit holding a gap or longer than 40 kb is listed, not compared",
+  "pairs | hor_units_v50.py + edlib | up to 16 units per parent, every pair: the shorter inside the doubled longer one, as it is and reverse-complemented; identities, rotation, in-phase identity, matches / mismatches / indels, coverage",
+  "orientation changes | hor_units_v50.py | the two spans next to every flip point: reversed block supported by sequence / labels flip but sequences do not / gap or contig boundary next to it / ambiguous; mechanism always unresolved",
+]
+source = "NEW 2026-11-29 (decision HOR11 / ST1). Reads the HOR and orientation tables, changes none of them; nothing is promoted. Checkpointed per parent. Never run on a genome"
+
+[[stage]]
+id = "hor_e_reconcile"
+group = "7 catalogue (runs, catalogue of record, products)"
+title = "HOR calls against the E layers: same structure / contained in / higher order of / overlaps / unresolved; non-redundant count of higher-order structures"
+scope = "genome"
+state = "wired"
+after = ["hor", "rejoin"]
+inputs = ["{run}/run/hor/hor_calls_{g}.tsv", "{run}/rejoin/feature_layers_{g}.tsv"]
+outputs = ["{run}/run/hor/hor_e_reconcile_{g}.tsv", "{run}/run/hor/hor_e_counts_{g}.tsv"]
+cmds = [["{py}", "{code}/hor_e_reconcile.py", "--genome", "{g}", "--calls", "{run}/run/hor/hor_calls_{g}.tsv", "--layers", "{run}/rejoin/feature_layers_{g}.tsv", "--dest", "{run}/run/hor"]]
+memcap = 1500
+source = "NEW 2026-11-29 (decision HOR5). A view: neither the HOR tables nor the E layers are changed. Limits are proposals; tested on planted relations only (tests/test_hor_e_reconcile.py). Never run on a genome"
 
 [[stage]]
 id = "chains"
@@ -1572,19 +1920,27 @@ state = "optional"
 after = ["merge"]
 reason = "lane code is in the tree (sm0*.py, sv0*.py) but reads about 30 v4.9 tables by absolute path and keys loci on v4.9 array ids; to be re-keyed on merge/locus_table.tsv. GT26 / RC01 stay limited because they depend on the recurrence lane"
 
+# 2026-11-30 (lane WIRING): `PYTHONHASHSEED = "0"` was REMOVED from the env of the eight rec_* stages. The driver sets PYTHONHASHSEED=0 for every stage itself and builds the
+# environment with dict(..., PYTHONHASHSEED='0', ..., **env): a stage env that names the same key stopped the driver with a TypeError before the stage started (found by
+# tests/test_wiring_rec.py G08 on a temporary run root; no rec_* stage had ever been started through the driver). Never put PYTHONHASHSEED, PYTHONIOENCODING,
+# PYTHONDONTWRITEBYTECODE, SATCHAIN_ROOT, SATCHAIN_CONFIG, SATCHAIN_SETTINGS or SATCHAIN_GENOMES in a stage env.
+# 2026-12-01 (lane DRIVERREQ): the driver now merges the stage env last with update() (satchain_v5.py stage_environment), so such a key no longer stops it: the stage value is used
+# and the driver prints which keys both sides set. The advice stands (one hash seed for every stage); tests/test_driver_requests.py D01.
 [[stage]]
 id = "rec_tokens"
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "RECURRENCE 1: token table of THIS run (md5) > token indices between loci (FCS, ROI, ASI, DSI, OSI) > sequential nulls > planted pair controls"
 scope = "joint"
 state = "wired"
+acceptance_exit = 4      # 2026-12-01 (lane DRIVERREQ): exit 4 of the FIRST command (the start gate) = NOT STARTED, acceptance absent. The driver then holds back only the stages downstream of this one in the DAG; rec_profile, rec_controls, rec_sequence, rec_long_global, rec_units and the nonb_* stages still run, and the run summary lists every stage not run with its reason
 after = ["arch_tables", "grejoin"]
-inputs = ["{s.arch}/loci.tsv", "{s.arch}/features.tsv"]
-outputs = ["{run}/recurrence/TOKENS.pkl", "{run}/recurrence/TOKENS_md5.txt", "@each:{run}/recurrence/MSSP_BETWEEN_TOKENS_v2_{g}_2026-11-26.tsv.gz", "{run}/recurrence/CONTROLS_POWER_tokens_2026-11-26.tsv", "{run}/recurrence/METHOD_VALIDATION_tokens_2026-11-26.tsv", "{run}/recurrence/TIMING_tokens_2026-11-26.tsv", "{run}/recurrence/_checkpoint/rec03_token_nulls.complete", "{run}/recurrence/_checkpoint/rec03_token_controls.complete"]
-cmds = [["{py}", "{code}/rec03_tokens.py", "--out", "{run}/recurrence", "--workers", "2"]]
-env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_FEATURES = "{s.arch}/features.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_FEATURES_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver", PYTHONHASHSEED = "0" }
+inputs = ["{s.arch}/loci.tsv", "{s.arch}/features.tsv", "?{s.rec_benchmark_acceptance}"]      # the acceptance file is checked by the first command (gate, exit 4), listed here so that the dry run shows whether it exists
+outputs = ["{run}/recurrence/TOKENS.pkl", "{run}/recurrence/TOKENS_md5.txt", "@each:{run}/recurrence/MSSP_BETWEEN_TOKENS_v2_{g}.tsv.gz", "{run}/recurrence/CONTROLS_POWER_tokens.tsv", "{run}/recurrence/METHOD_VALIDATION_tokens.tsv", "{run}/recurrence/TIMING_tokens.tsv", "{run}/recurrence/RUN_REPORT_tokens.tsv", "{run}/recurrence/RESOLUTION_tokens.tsv", "{run}/recurrence/LOCUS_MANIFEST.tsv", "{run}/recurrence/COVERAGE_recurrence_tokens.tsv", "{run}/recurrence/_checkpoint/rec03_token_nulls.complete", "{run}/recurrence/_checkpoint/rec03_token_controls.complete"]
+cmds = [["{py}", "{code}/rec_phase_tools.py", "gate", "--phase", "A", "--acceptance", "{s.rec_benchmark_acceptance}"],      # 2026-11-30 (lane WIRING; decision RC9, item SAT.RC9.I009): the token step does not start before the author accepted the benchmark
+        ["{py}", "{code}/rec03_tokens.py", "--out", "{run}/recurrence", "--workers", "6", "--level", "coarse", "--phase", "A", "--census", "{run}/merge/locus_table.tsv", "--schedule", "sequential_ci", "--max-seconds", "12600"]]
+env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_FEATURES = "{s.arch}/features.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_FEATURES_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver" }
 memcap = 1500
-source = "rec03_tokens.py; progressive saving: unit = locus pair x round of null draws (resumes inside a round), planted pair; BH after loading"
+source = "rec03_tokens.py; 2026-11-29 night: Monte-Carlo schedule sequential_ci (intervals + BH on the bounds, error bound seq_error per family, decided / undecided, undecided = UNRESOLVED; the tail P is a reported column; --schedule tail499 restores draws 99 / 499 + tail), wall-time budget 12600 s (PROPOSAL); 2026-11-29 (RC1, RC3, RC4, RC5, RC9): coarse token level, batched alignment, no SN null and no mp02 recomputation unless asked (--with-sn, --check-fast), --max-seconds for a wall-time budget; unit = work group of pairs x round (resumes inside a round), planted pair; BH after loading. Names carry no date (RUN_INFO_recurrence.tsv holds the run date). RC4: this stage is phase A; --census is optional here (the table is read when it exists, merge is not a dependency); phases B (--phase B on the wider locus table) and C (--cross Gar,Mac --crosswalk <xsp global_ids.tsv>) are listed in COVERAGE_recurrence_tokens.tsv until run. workers 6 is a PROPOSAL"
 
 [[stage]]
 id = "rec_profile"
@@ -1594,9 +1950,9 @@ scope = "joint"
 state = "wired"
 after = ["arch_tables", "grejoin"]
 inputs = ["{s.arch}/loci.tsv", "@each:{g.fasta}"]
-outputs = ["{run}/recurrence/RECURRENCE_PROFILE_v2_2026-11-26.tsv", "{run}/recurrence/TIMING_profile_2026-11-26.tsv", "{run}/recurrence/TIMING_profile_per_locus_2026-11-26.tsv", "{run}/recurrence/_checkpoint/rec01_profile.complete"]
-cmds = [["{py}", "{code}/rec01_profile.py", "--out", "{run}/recurrence", "--workers", "2"]]
-env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver", PYTHONHASHSEED = "0" }
+outputs = ["{run}/recurrence/RECURRENCE_PROFILE_v2.tsv", "{run}/recurrence/RECURRENCE_LOCAL_INTERVALS.tsv", "{run}/recurrence/TIMING_profile.tsv", "{run}/recurrence/TIMING_profile_per_locus.tsv", "{run}/recurrence/_checkpoint/rec01_profile.complete"]
+cmds = [["{py}", "{code}/rec01_profile.py", "--out", "{run}/recurrence", "--workers", "6"]]
+env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver" }
 memcap = 2000
 source = "rec01_profile.py; strand-aware LOCAL / GLOBAL as added columns (rec01.local_inverted_v1, rec01.global_inverted_v1); unit = locus at its draw caps; seconds / rss moved to TIMING_profile_per_locus"
 
@@ -1608,9 +1964,9 @@ scope = "joint"
 state = "wired"
 after = ["arch_tables"]
 inputs = ["{s.arch}/loci.tsv", "@each:{g.fasta}"]
-outputs = ["{run}/recurrence/CONTROLS_RAW_rec_v2_2026-11-26.tsv", "{run}/recurrence/CONTROLS_POWER_rec_v2_2026-11-26.tsv", "{run}/recurrence/METHOD_VALIDATION_rec_profile_2026-11-26.tsv", "{run}/recurrence/TIMING_controls_rec_v2_2026-11-26.tsv", "{run}/recurrence/_checkpoint/rec02_controls.complete"]
-cmds = [["{py}", "{code}/rec02_controls.py", "--out", "{run}/recurrence", "--workers", "2", "--n-cell", "10"]]
-env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver", PYTHONHASHSEED = "0" }
+outputs = ["{run}/recurrence/CONTROLS_RAW_rec_v2.tsv", "{run}/recurrence/CONTROLS_POWER_rec_v2.tsv", "{run}/recurrence/METHOD_VALIDATION_rec_profile.tsv", "{run}/recurrence/METHOD_VALIDATION_rec_profile_strata.tsv", "{run}/recurrence/TIMING_controls_rec_v2.tsv", "{run}/recurrence/_checkpoint/rec02_controls.complete"]
+cmds = [["{py}", "{code}/rec02_controls.py", "--out", "{run}/recurrence", "--workers", "6", "--n-cell", "10"]]
+env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver" }
 memcap = 1500
 source = "rec02_controls.py; strand-aware cells added (POS-inverted-tandem, POS-palindromic-unit, POS-global-inverted-array, CHAR- cells); unit = planted case"
 
@@ -1622,11 +1978,51 @@ scope = "joint"
 state = "wired"
 after = ["arch_tables", "grejoin"]
 inputs = ["{s.arch}/loci.tsv", "@each:{g.fasta}"]
-outputs = ["@each:{run}/recurrence/MSSP_BETWEEN_SEQ_v2_{g}_2026-11-26.tsv.gz", "{run}/recurrence/CONTROLS_POWER_seq_2026-11-26.tsv", "{run}/recurrence/METHOD_VALIDATION_seq_2026-11-26.tsv", "{run}/recurrence/TIMING_sequence_2026-11-26.tsv", "{run}/recurrence/_checkpoint/rec04_sequence_nulls.complete", "{run}/recurrence/_checkpoint/rec04_sequence_controls.complete"]
+outputs = ["@each:{run}/recurrence/MSSP_BETWEEN_SEQ_v2_{g}.tsv.gz", "{run}/recurrence/CONTROLS_POWER_seq.tsv", "{run}/recurrence/METHOD_VALIDATION_seq.tsv", "{run}/recurrence/TIMING_sequence.tsv", "{run}/recurrence/_checkpoint/rec04_sequence_nulls.complete", "{run}/recurrence/_checkpoint/rec04_sequence_controls.complete"]
 cmds = [["{py}", "{code}/rec04_sequence.py", "--out", "{run}/recurrence"]]
-env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver", PYTHONHASHSEED = "0" }
+env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver" }
 memcap = 2000
 source = "rec04_sequence.py; unit = pair x round (per-locus k-mer cache and null copies rebuilt from their seeds on a resume), planted pair"
+
+[[stage]]
+id = "rec_long_global"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "RECURRENCE 6 (RC2): long-unit GLOBAL per locus: tandem arrangement of a multi-kb unit (3 kb and above), fraction of the locus explained, segment-permutation null, planted variable-length units"
+scope = "joint"
+state = "wired"
+after = ["arch_tables", "grejoin"]
+inputs = ["{s.arch}/loci.tsv", "@each:{g.fasta}"]
+outputs = ["{run}/recurrence/RECURRENCE_LONG_GLOBAL.tsv", "{run}/recurrence/LONG_GLOBAL_UNITS.tsv", "{run}/recurrence/CONTROLS_POWER_long_global.tsv", "{run}/recurrence/METHOD_VALIDATION_long_global.tsv"]
+cmds = [["{py}", "{code}/rec06_long_global.py", "--out", "{run}/recurrence", "--workers", "6", "--n-cell", "6"]]
+env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver" }
+memcap = 2000
+source = "NEW 2026-11-29 rec06_long_global.py (decision RC2). A measure of its own (level global_long_structural, method rec06.global_long_v1) beside the 2-300 bp GLOBAL of rec01; the architecture class is not read. On the synthetic design its validation is FAILED_VALIDATION in two cells (3 copies, 20 % divergence, length jitter): rows stay SUPPORTED_PROVISIONAL / UNRESOLVED until the author decides the range"
+
+[[stage]]
+id = "rec_units"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "RECURRENCE 7, units of the within-locus stratum (RC5): the composite units of the architecture layer as locus_id, unit_id, start0, end (every unit row; none selected on a class or a status)"
+scope = "joint"
+state = "wired"
+after = ["arch_tables"]
+inputs = ["{s.arch}/composite_units.tsv"]
+outputs = ["{run}/recurrence/ORDER_GROUP_UNITS.tsv", "{run}/recurrence/ORDER_GROUP_UNITS_summary.tsv"]
+cmds = [["{py}", "{code}/rec_phase_tools.py", "units", "--composite-units", "{s.arch}/composite_units.tsv", "--out", "{run}/recurrence/ORDER_GROUP_UNITS.tsv"]]
+source = "NEW 2026-11-30 (lane WIRING; recheck S8: stage rec_order_groups passed no --units, so a run could never produce the within_locus stratum). Reads the composite-unit table written by array_architecture.py (stage arch_tables). STOPS when the table is absent or lacks a column; a table without a unit row is written with its header and said in the summary. Seconds (one small table). tests/test_wiring_rec.py (synthetic)"
+
+[[stage]]
+id = "rec_order_groups"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "RECURRENCE 7 (RC5): pooled order test of short structures (3-12 components): groups of loci by genome x dominant family, per-structure permutation null, group-level evidence only"
+scope = "joint"
+state = "wired"
+after = ["rec_tokens", "rec_units"]
+inputs = ["{run}/recurrence/TOKENS.pkl", "{s.arch}/loci.tsv", "{run}/recurrence/ORDER_GROUP_UNITS.tsv"]
+outputs = ["{run}/recurrence/EVIDENCE_order_groups.tsv", "{run}/recurrence/ORDER_GROUP_MEMBERS.tsv", "{run}/recurrence/CONTROLS_POWER_order_groups.tsv", "{run}/recurrence/METHOD_VALIDATION_order_groups.tsv"]
+cmds = [["{py}", "{code}/rec07_order_groups.py", "--out", "{run}/recurrence", "--workers", "6", "--n-cell", "8", "--units", "{run}/recurrence/ORDER_GROUP_UNITS.tsv"]]      # --units added 2026-11-30 (lane WIRING, recheck S8): the within_locus stratum, units from stage rec_units
+env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_BASELINE = "" }
+memcap = 1500
+source = "NEW 2026-11-29 rec07_order_groups.py (decision RC5, author revision: pooling). A supported group never upgrades a member locus (gate grec). The within-locus stratum needs --units (unit copies per locus: not passed here until the composite-unit table of the architecture layer is frozen). Null: order permuted inside the adjacency class of the structure (settings order_groups_null; PROPOSAL)"
 
 [[stage]]
 id = "rec_assemble"
@@ -1634,14 +2030,15 @@ group = "9 REJOIN of the two ways, matrices, numbers"
 title = "RECURRENCE 5: evidence status of every locus x level and pair x index, graph of supported relations, promoted table"
 scope = "joint"
 state = "wired"
-after = ["rec_tokens", "rec_profile", "rec_controls", "rec_sequence"]
-inputs = ["{run}/recurrence/RECURRENCE_PROFILE_v2_2026-11-26.tsv", "{run}/recurrence/CONTROLS_POWER_rec_v2_2026-11-26.tsv", "{run}/recurrence/METHOD_VALIDATION_rec_profile_2026-11-26.tsv",
-          "@each:{run}/recurrence/MSSP_BETWEEN_TOKENS_v2_{g}_2026-11-26.tsv.gz", "{run}/recurrence/CONTROLS_POWER_tokens_2026-11-26.tsv", "{run}/recurrence/METHOD_VALIDATION_tokens_2026-11-26.tsv",
-          "@each:{run}/recurrence/MSSP_BETWEEN_SEQ_v2_{g}_2026-11-26.tsv.gz", "{run}/recurrence/CONTROLS_POWER_seq_2026-11-26.tsv", "{run}/recurrence/METHOD_VALIDATION_seq_2026-11-26.tsv"]
-outputs = ["{run}/recurrence/EVIDENCE_recurrence_per_locus_2026-11-26.tsv", "{run}/recurrence/EVIDENCE_between_pairs_2026-11-26.tsv.gz", "{run}/recurrence/GRAPH_edges_v2_2026-11-26.tsv", "{run}/recurrence/GRAPH_nodes_v2_2026-11-26.tsv", "{run}/recurrence/GRAPH_components_v2_2026-11-26.tsv", "{run}/recurrence/PROMOTED_recurrence_2026-11-26.tsv", "{run}/recurrence/SUMMARY_method_validation_2026-11-26.tsv", "{run}/recurrence/SUMMARY_orientation_by_class_2026-11-26.tsv"]
+after = ["rec_tokens", "rec_profile", "rec_controls", "rec_sequence", "rec_long_global", "rec_order_groups"]
+inputs = ["{run}/recurrence/RECURRENCE_PROFILE_v2.tsv", "{run}/recurrence/CONTROLS_POWER_rec_v2.tsv", "{run}/recurrence/METHOD_VALIDATION_rec_profile.tsv",
+          "@each:{run}/recurrence/MSSP_BETWEEN_TOKENS_v2_{g}.tsv.gz", "{run}/recurrence/CONTROLS_POWER_tokens.tsv", "{run}/recurrence/METHOD_VALIDATION_tokens.tsv",
+          "@each:{run}/recurrence/MSSP_BETWEEN_SEQ_v2_{g}.tsv.gz", "{run}/recurrence/CONTROLS_POWER_seq.tsv", "{run}/recurrence/METHOD_VALIDATION_seq.tsv",
+          "{run}/recurrence/RECURRENCE_LONG_GLOBAL.tsv", "{run}/recurrence/METHOD_VALIDATION_long_global.tsv", "{run}/recurrence/EVIDENCE_order_groups.tsv"]
+outputs = ["{run}/recurrence/EVIDENCE_recurrence_per_locus.tsv", "{run}/recurrence/EVIDENCE_between_pairs.tsv.gz", "{run}/recurrence/GRAPH_edges_v2.tsv", "{run}/recurrence/GRAPH_nodes_v2.tsv", "{run}/recurrence/GRAPH_components_v2.tsv", "{run}/recurrence/GRAPH_undecided_pairs_v2.tsv", "{run}/recurrence/GRAPH_summary_v2.tsv", "{run}/recurrence/SUMMARY_resolution_families.tsv", "{run}/recurrence/PROMOTED_recurrence.tsv", "{run}/recurrence/SUMMARY_method_validation.tsv", "{run}/recurrence/SUMMARY_orientation_by_class.tsv"]
 cmds = [["{py}", "{code}/rec05_assemble.py", "--out", "{run}/recurrence"]]
 env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_BASELINE = "" }
-source = "rec05_assemble.py; five levels per locus (local, global, dispersed, local_inverted, global_inverted)"
+source = "rec05_assemble.py; levels per locus: local, global, dispersed, local_inverted, global_inverted, local_period_gt3 (RC1), global_long_structural (RC2); every row scale-typed; RC7 hold on global_inverted (settings [recurrence] global_inverted_hold); token validation per size cell (RC5); BSI_tc beside BSI (RC6)"
 
 [[stage]]
 id = "grec"
@@ -1651,11 +2048,254 @@ scope = "joint"
 state = "wired"
 gate = true
 after = ["rec_assemble"]
-inputs = ["{run}/recurrence/EVIDENCE_recurrence_per_locus_2026-11-26.tsv", "{run}/recurrence/EVIDENCE_between_pairs_2026-11-26.tsv.gz", "{run}/recurrence/PROMOTED_recurrence_2026-11-26.tsv",
+inputs = ["{run}/recurrence/EVIDENCE_recurrence_per_locus.tsv", "{run}/recurrence/EVIDENCE_between_pairs.tsv.gz", "{run}/recurrence/PROMOTED_recurrence.tsv",
           "{run}/recurrence/TOKENS.pkl", "{run}/recurrence/TOKENS_md5.txt"]
 outputs = ["{run}/logs/gate_grec.json"]
 cmds = [["{py}", "{code}/gates_rec.py", "grec", "--out", "{run}/recurrence", "--tree", "{run}"]]
 source = "NEW gates_rec.py (Gate class imported from gates_v50.py; that file is not edited). A measure that is not VALIDATED does not fail the gate: its rows are simply not promoted; the gate fails when a row is promoted without a validated method, or an absence is stated without power"
+# ===================================================================================================================== 9b NON-B lane (F6, added 2026-11-30)
+# Seven stages of lane F6 (spec E_MODULE_NONB_DNA_STRUCTURE_PREDICTION_SPEC_2026-11-28; decision CR2 addendum; RUN2 item 1). Read-only downstream of the
+# E way and of run_family: they update no file of another stage and NO other stage lists them in `after`, so they cannot block the chain. Claim tier of
+# the outputs: predicted sequence motif (nonb_scan, nonb_variants, nonb_compose), spatial association (nonb_ends), model-conditional thermodynamic
+# prediction (nonb_deep, optional), descriptive display (nonb_examples, optional). Every rule and threshold is a PROPOSAL (settings [nonb]).
+[[stage]]
+id = "nonb_scan"
+group = "9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"
+title = "NON-B FAST tier: representatives of E elements, modules and compounds; three views; junction windows; 16 tracks side by side; dedup + cache"
+scope = "joint"
+state = "wired"
+after = ["e_measures", "cmc_run"]
+inputs = ["{run}/epath/library/E_library.tsv", "@each:{run}/epath/compounds/{g}_element_copies.tsv", "@each:{run}/epath/compounds/{g}_compounds.tsv", "{run}/epath/module_conservation/module_inventory.tsv",
+          "@each:{g.fasta}", "@each:{g.fasta}.fai", "@each:{g.gaps}", "{code}/nonb_common.py", "{code}/nonb_detect.py", "{code}/nonb_controls.py", "{code}/evidence_status.py"]
+outputs = ["{run}/epath/nonb/E_module_nonB_representative_predictions.tsv", "{run}/epath/nonb/E_module_nonB_junction_candidates.tsv", "{run}/epath/nonb/nonB_occurrences.tsv", "{run}/epath/nonb/nonB_genomic_candidates.tsv",
+           "{run}/epath/nonb/nonB_analysed_intervals.tsv", "{run}/epath/nonb/nonB_tracks.tsv", "{run}/epath/nonb/nonB_validation_cells.tsv", "{run}/epath/nonb/nonB_scan_stats.tsv",
+           "{run}/epath/nonb/nonB_unit_features.tsv", "{run}/epath/nonb/nonB_manifest.json"]      # F6b: unit features (gnonb recomputes junction_spanning from them); manifest with the hash of the REQUIRED control-cell design. 20 tracks since F6b (two G-run readings, four STR readings, two triplex purity readings)
+cmds = [["{py}", "{code}/nonb_scan.py", "--genomes", "@each:{g}"]]
+memcap = 2000
+steps = [
+  "control cells | nonb_controls.py | planted POS- / NEG- sequences per track (fixtures): the per-cell validation of each track of this parameter set",
+  "representatives | nonb_scan.py | E library reference + lowest-divergence instance; library modules validated against the genome; module per homology group; compound per type",
+  "three views and junction windows | nonb_scan.py | element-only, whole module, windows of 50 / 100 / 200 bp clipped at gaps and contig ends; junction_spanning, bases split by feature",
+  "detectors | nonb_detect.py | G4Hunter (1.2, 1.5), G-run rule, C-tract rule, ZSeeker-style score, Z rule, inverted / mirror / direct repeats, STR, dyad density; never merged",
+]
+source = "NEW 2026-11-30 (lane F6). Every track is implemented from the published rule and NOT yet checked against its reference tool (tests/compare_nonb_reference.py is ready): no row above SUPPORTED_PROVISIONAL. Unique sequences are scanned once (sha1) and cached per parameter set and detector code (<out>/_cache): a stopped run resumes. Measured on fixtures: about 0.01-0.1 s per unique sequence of 100-2,000 bp; the control cells take 1.5-4 min cold. tests/test_nonb_detect.py, tests/test_nonb_scan.py"
+
+[[stage]]
+id = "nonb_variants"
+group = "9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"
+title = "NON-B VARIANT tier: reproducible stratified sample of real copies and module forms; share of usable copies retaining each predicted motif; profile states kept"
+scope = "joint"
+state = "wired"
+after = ["nonb_scan"]
+inputs = ["{run}/epath/nonb/nonB_validation_cells.tsv", "{run}/epath/library/E_library.tsv", "@each:{run}/epath/compounds/{g}_element_copies.tsv", "@each:{run}/epath/compounds/{g}_compounds.tsv",
+          "{run}/epath/module_conservation/module_inventory.tsv", "@each:{g.fasta}", "@each:{g.gaps}"]
+outputs = ["{run}/epath/nonb/E_module_nonB_variant_support.tsv", "{run}/epath/nonb/nonB_variant_sample.tsv", "{run}/epath/nonb/nonB_variant_genomic_candidates.tsv", "{run}/epath/nonb/nonB_variant_analysed_intervals.tsv"]
+cmds = [["{py}", "{code}/nonb_variants.py", "--genomes", "@each:{g}"]]
+memcap = 2000
+source = "NEW 2026-11-30 (lane F6; spec 2.5, 6). At most variant_sample_per_family copies per family (PROPOSAL 200): one per module arrangement, then round-robin over loci; order = sha1(seed | occurrence id). Class-level, motif-level (edlib alignment to the representative) and junction readings apart. tests/test_nonb_tiers.py"
+
+[[stage]]
+id = "nonb_compose"
+group = "9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"
+title = "NON-B composition per satellite locus and per satDNA family, joined to the E composition of CR2; raw counts, densities and overlaps apart"
+scope = "joint"
+state = "wired"
+after = ["nonb_variants", "run_family"]
+inputs = ["{run}/epath/nonb/nonB_genomic_candidates.tsv", "{run}/epath/nonb/nonB_analysed_intervals.tsv", "{run}/epath/nonb/nonB_variant_genomic_candidates.tsv", "{run}/epath/nonb/nonB_variant_analysed_intervals.tsv",
+          "{run}/epath/nonb/E_module_nonB_variant_support.tsv", "@each:{run}/run_family/{g}/satDNA_E_composition_by_locus.tsv", "{run}/epath/library/E_library.tsv", "@each:{g.fasta}.fai", "@each:{g.gaps}"]
+outputs = ["{run}/epath/nonb/satDNA_nonB_composition_by_locus.tsv", "{run}/epath/nonb/satDNA_nonB_composition_by_family.tsv"]
+cmds = [["{py}", "{code}/nonb_compose.py", "--genomes", "@each:{g}"]]
+memcap = 2000
+source = "NEW 2026-11-30 (lane F6; spec 4). Denominator = analysed bp (the observable DNA), never the locus length; slipped-strand tracks are not aggregated (saturation at array scale). Telomere distance only from a table of VALIDATED boundaries (config key telomere_boundaries per genome; present since 2026-11-30, lane L08). F6b: rows of a track whose fixture control cells fail are UNRESOLVED (counts kept). tests/test_nonb_tiers.py"
+
+[[stage]]
+id = "nonb_ends"
+group = "9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"
+title = "NON-B chromosome-end comparison: every analysed copy positioned; end-proximal against internal loci (spatial association of predicted motifs only)"
+scope = "joint"
+state = "wired"
+after = ["nonb_compose"]
+inputs = ["{run}/epath/nonb/nonB_genomic_candidates.tsv", "{run}/epath/nonb/nonB_analysed_intervals.tsv", "{run}/epath/nonb/nonB_validation_cells.tsv", "@each:{g.fasta}", "@each:{g.gaps}"]
+outputs = ["{run}/epath/nonb/nonB_chromosome_position_copies.tsv", "{run}/epath/nonb/nonB_chromosome_end_resolution.tsv", "{run}/epath/nonb/nonB_chromosome_end_association.tsv", "{run}/epath/nonb/nonB_chromosome_end_matched_windows.tsv"]
+cmds = [["{py}", "{code}/nonb_ends.py", "--genomes", "@each:{g}"]]
+memcap = 2000
+source = "NEW 2026-11-30 (lane F6; spec 5). Unit = locus x E family (copies are never replicates); telomeric repeat masked in the primary statistic; label permutation inside strata (at most 499 draws, counted P, no fitted tail), dinucleotide-preserving shuffles, same-size matched windows; resolution table written before the draws. WITHOUT a validated telomere boundary table the comparison is NOT RUN (copy positions are written, test rows NOT_TESTED, exit 0). F6b: the table exists (config keys telomere_boundaries and telomere_arrays of genomes_v102.toml, lane L08: 46 of 110 ends validated); the PRIMARY comparison uses only those ends, one labelled sensitivity run uses all assembly ends (never a call); the BH family holds only primary tracks that pass their fixture control cells (duplicates, nested thresholds, subsets and failing tracks are reported descriptively; composition in the table header); matched windows are descriptive. tests/test_nonb_ends.py, tests/test_nonb_ends_neg.py"
+
+[[stage]]
+id = "gnonb"
+group = "9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"
+title = "Check gnonb of the non-B lane: schema, coverage rows, no base twice, one parameter set, validation recomputed, nothing above SUPPORTED_PROVISIONAL"
+scope = "joint"
+state = "wired"
+after = ["nonb_ends"]
+inputs = ["{run}/epath/nonb/E_module_nonB_representative_predictions.tsv", "{run}/epath/nonb/E_module_nonB_junction_candidates.tsv", "{run}/epath/nonb/nonB_tracks.tsv", "{run}/epath/nonb/nonB_validation_cells.tsv",
+          "{run}/epath/nonb/satDNA_nonB_composition_by_locus.tsv", "{run}/epath/nonb/nonB_chromosome_end_association.tsv", "{run}/epath/nonb/nonB_unit_features.tsv", "{run}/epath/nonb/nonB_manifest.json",
+          "{code}/nonb_controls.py", "{code}/nonb_common.py"]
+outputs = ["{run}/logs/gate_gnonb.json"]
+cmds = [["{py}", "{code}/nonb_gates.py", "gnonb", "--tree", "{run}"]]
+source = "NEW 2026-11-30 nonb_gates.py (Gate class imported from gates_v50.py; that file is not edited). The lane's OWN check: it is deliberately NOT declared gate = true and no stage waits for it, so the non-B lane is not one of the mandatory classification gates of the chain (work order F6). A track that fails a fixture control cell does not fail the check (INFO): its rows must be UNRESOLVED (failed evidence is never promoted). F6b: it is a CONSISTENCY check of the run's own tables against code and settings (required control-cell design regenerated from the code, each cell judged alone, parameter-set id recomputed from the settings, junction_spanning recomputed from coordinates, chromosome-end BH and calls recomputed, matched windows checked), NOT a tamper-proof seal. WHAT A FAILURE STOPS: the driver stops a run at ANY stage that exits non-zero (gate = true is only a label), so a gnonb FAIL, or nonb_scan / nonb_compose / nonb_ends stopping on an absent input, ends the run there with a non-zero exit. No wired stage lists a non-B stage in `after`; the stages that come after gnonb in file order are of state decision / external / optional (v48_layers, step54, manuscript_reports, amb_*, abl_*, retired_*) plus nonb_deep and nonb_examples: an ENABLED optional stage placed after it would not run until gnonb passes. tests/test_nonb_gates.py (damaged copies, the verifier's defeats included)"
+
+[[stage]]
+id = "nonb_deep"
+group = "9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"
+title = "OPTIONAL NON-B DEEP tier: ViennaRNA MFE with DNA parameters for SELECTED candidates (model, temperature and sodium on every row)"
+scope = "joint"
+state = "optional"
+after = ["nonb_scan"]
+inputs = ["{run}/epath/nonb/E_module_nonB_junction_candidates.tsv", "{run}/epath/library/E_library.tsv"]
+outputs = ["{run}/epath/nonb/E_module_nonB_deep_thermodynamics.tsv"]
+cmds = [["{py}", "{code}/nonb_deep.py"]]
+source = "NEW 2026-11-30 (lane F6; spec 2.6). Opt-in: the candidates are named on the command line (--library-ids / --junction-ids / --sequences); run from the driver without a selection it writes a header-only table. ViennaRNA 2.7.2 params_load_DNA_Mathews2004; never the RNA default model, never the G-quadruplex option; conditions are PROPOSALS (37 C, sodium 1.021 M = the library default). If `import RNA` fails: NOT_IMPLEMENTED rows, nothing is installed"
+
+[[stage]]
+id = "nonb_examples"
+group = "9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"
+title = "OPTIONAL NON-B example figures for selected junction windows (PNG + SVG; descriptive, caption `predicted, not confirmed`)"
+scope = "joint"
+state = "optional"
+after = ["nonb_scan"]
+inputs = ["{run}/epath/nonb/E_module_nonB_junction_candidates.tsv"]
+outputs = ["{run}/epath/nonb/nonb_examples/nonB_examples_manifest.tsv"]
+cmds = [["{py}", "{code}/nonb_examples.py", "--auto", "12"]]
+source = "NEW 2026-11-30 (lane F6; spec 2.4, 4). Opt-in: by default the first 12 windows (by id) that hold a boundary-crossing candidate, or the ids given with --junction-ids. A figure is an interpretation aid, not evidence of folding; no parameter is tuned on figures (decision PR4)"
+
+# ===================================================================================================================== 9c RECURRENCE phases B and C (lane WIRING, added 2026-11-30)
+# Decision RC4: phases B (every eligible locus, within genome) and C (cross-genome pairs) are REQUIRED and were listed but never run by any stage (recheck S8).
+# They are wired here, AFTER every other wired stage of the chain, and each token step is GATED: it refuses to start (exit 4) until the author's
+# benchmark-acceptance file (settings rec_benchmark_acceptance) lists its phase (decision RC9). A default run therefore ends at the first phase that is not
+# accepted, with the reason, instead of leaving it out quietly. Each phase writes into its OWN folder: the phase-A tables in {run}/recurrence are never touched.
+# The schedule is the one of record (sequential_ci) with its resolution table; no power option of AUTHOR_F8_POWER_OPTIONS_2026-11-29.md is chosen here.
+# 2026-12-01 (lane DRIVERREQ): (a) "ends at the first phase that is not accepted" no longer holds: a token stage that is NOT STARTED (exit 4 of its start gate, stage key
+# acceptance_exit) holds back only the stages DOWNSTREAM of it in the DAG; the driver goes on with every other stage and lists each stage not run with its reason
+# (run summary and logs/receipts/RUN_RECEIPT_<id>_not_run.tsv). (b) rec05_assemble.py and gate grec now run on the phase folders: stages rec_assemble_B, grec_B,
+# rec_assemble_C, grec_C below. Each phase keeps its OWN tables in its own folder, every row with phase and scope; the BH families are those of the folder
+# (scope x test): no family and no table pools two phases (RC4 names own families for phase C; for phase B the decision is silent, so they are kept per phase).
+[[stage]]
+id = "rec_loci_B"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "RECURRENCE phase B, locus table: loci and features of EVERY locus that holds a run (the architecture step with its 10-kb floor lowered to settings rec_phase_b_min_locus_bp), in its own folder"
+scope = "joint"
+state = "wired"
+after = ["arch_tables", "grec"]
+inputs = ["@each:{run}/run/cat59/59_catalogue_{g}.tsv", "@each:{run}/run/cat59/59e_interruptions_{g}.tsv", "@each:{s.defs_final}/{g}/families.tsv", "@each:{g.gaps}", "{s.rte_hits}", "{s.v46_index}", "{s.arch}/loci.tsv"]
+outputs = ["{s.arch_phase_b}/loci.tsv", "{s.arch_phase_b}/features.tsv", "{s.arch_phase_b}/composite_units.tsv", "{s.arch_phase_b}/thresholds.tsv"]
+cmds = [["{py}", "{code}/array_architecture.py", "{run}/run", "{s.arch_phase_b}", "--defs", "{s.defs_final}", "--root", "{run}", "--func", "{s.func_root}", "--overlays", "{s.overlays_root}", "--rte-hits", "{s.rte_hits}",
+         "--insert-hits", "{s.insert_hits}", "--v46-index", "{s.v46_index}", "--v46-types", "{s.v46_types}", "--min-locus-bp", "{s.rec_phase_b_min_locus_bp}", "--genomes", "@each:{g}"]]
+memcap = 4000
+source = "NEW 2026-11-30 (lane WIRING; RC4 item B1: enumerate all eligible loci; receipt F8: 'phase B needs a locus table wider than {s.arch}/loci.tsv'). The same script and arguments as the first command of stage arch_tables, with --min-locus-bp (new argument; default = the 10,000 bp of the table of record) and another output folder; the architecture folder of record is not written. NOT gated (it starts no permutation): its row count is the phase-B locus count the author needs BEFORE accepting phase B. NOT measured on real data: the 2026-11 architecture step took minutes on about 425 loci; the number of loci without the floor is not known before the run (assumed 600 or 1,500 per genome in receipt F8)"
+
+[[stage]]
+id = "rec_tokens_B"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "RECURRENCE phase B (REQUIRED by RC4; GATED by the author's acceptance): token indices between ALL eligible loci within each genome, schedule of record, wall-time budget, own folder. PROJECTED about 25 h for two genomes at 1,500 loci each"
+scope = "joint"
+state = "wired"
+acceptance_exit = 4      # 2026-12-01 (lane DRIVERREQ): as in rec_tokens: NOT STARTED holds back only the downstream stages (rec_assemble_B, grec_B)
+after = ["rec_loci_B", "rec_tokens", "merge"]
+inputs = ["{s.arch_phase_b}/loci.tsv", "{s.arch_phase_b}/features.tsv", "{run}/merge/locus_table.tsv", "?{s.rec_benchmark_acceptance}"]
+outputs = ["{run}/recurrence_phaseB/TOKENS.pkl", "{run}/recurrence_phaseB/TOKENS_md5.txt", "@each:{run}/recurrence_phaseB/MSSP_BETWEEN_TOKENS_v2_{g}.tsv.gz", "{run}/recurrence_phaseB/CONTROLS_POWER_tokens.tsv", "{run}/recurrence_phaseB/METHOD_VALIDATION_tokens.tsv",
+           "{run}/recurrence_phaseB/TIMING_tokens.tsv", "{run}/recurrence_phaseB/RUN_REPORT_tokens.tsv", "{run}/recurrence_phaseB/RESOLUTION_tokens.tsv", "{run}/recurrence_phaseB/LOCUS_MANIFEST.tsv", "{run}/recurrence_phaseB/LOCUS_CENSUS.tsv",
+           "{run}/recurrence_phaseB/COVERAGE_recurrence_tokens.tsv", "{run}/recurrence_phaseB/_checkpoint/rec03_token_nulls.complete", "{run}/recurrence_phaseB/_checkpoint/rec03_token_controls.complete"]
+cmds = [["{py}", "{code}/rec_phase_tools.py", "gate", "--phase", "B", "--acceptance", "{s.rec_benchmark_acceptance}", "--need", "{s.arch_phase_b}/loci.tsv", "{s.arch_phase_b}/features.tsv"],
+        ["{py}", "{code}/rec03_tokens.py", "--out", "{run}/recurrence_phaseB", "--workers", "6", "--level", "coarse", "--phase", "B", "--census", "{run}/merge/locus_table.tsv", "--schedule", "sequential_ci", "--max-seconds", "{s.rec_phase_b_max_seconds}"]]
+env = { SATCHAIN_REC_LOCI = "{s.arch_phase_b}/loci.tsv", SATCHAIN_REC_FEATURES = "{s.arch_phase_b}/features.tsv", SATCHAIN_REC_OUT = "{run}/recurrence_phaseB", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_FEATURES_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver" }
+memcap = 3000
+source = "NEW 2026-11-30 (lane WIRING; RC4 items B2, B3; RC9 item 9). rec03_tokens.py --phase B on the locus table of stage rec_loci_B. PROJECTION (receipt F8, A2.6: synthetic loci, 0.192 CPU s per pair under sequential_ci, 6 workers at 0.8): 1,500 loci per genome = 2 x 1,124,250 = 2,248,500 pairs x 0.192 s = 432,500 CPU s / 4.8 = 25 h; 600 per genome = 359,400 pairs = 4.0 h; the real locus count is the row count of {s.arch_phase_b}/loci.tsv. The stage stops cleanly at --max-seconds (settings rec_phase_b_max_seconds = 14400 s, PROPOSAL): pairs not finished are budget_censored = UNRESOLVED / NOT_TESTED, never an absence, and the step resumes from its checkpoint when run again (code/checkpoint.py, unit = work group of pairs x look). OPEN, the author's: the power procedure for a BH family of this size (AUTHOR_F8_POWER_OPTIONS_2026-11-29.md: under sequential_ci strong pairs that are few in a large family stay UNRESOLVED), and whether a budget stop is acceptable. Memory of the token step at this size is not measured (memcap 3000 is a PROPOSAL)"
+
+[[stage]]
+id = "rec_crosswalk_C"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "RECURRENCE phase C, crosswalk: local family -> global family of the cross-species library for the two genomes of the pair (family level, status assigned or new; everything left out is listed)"
+scope = "pair"
+state = "wired"
+after = ["gxsp", "grec"]
+inputs = ["{run}/xsp/library/global_ids.tsv"]
+outputs = ["{run}/recurrence_phaseC/{a}_{b}/CROSSWALK_family.tsv", "{run}/recurrence_phaseC/{a}_{b}/CROSSWALK_family_excluded.tsv"]
+cmds = [["{py}", "{code}/rec_phase_tools.py", "crosswalk", "--global-ids", "{run}/xsp/library/global_ids.tsv", "--genomes", "{a}", "{b}", "--out", "{run}/recurrence_phaseC/{a}_{b}/CROSSWALK_family.tsv"]]
+source = "NEW 2026-11-30 (lane WIRING; RC4 item C1 as far as a table goes: 'a real crosswalk table does not exist yet', recheck S8). Pairs = config [pairs] rearrangement. STOPS when the library table is absent, a genome has no usable row, or no global family has members in both genomes. The library status is carried as it stands: a global id is an assignment of the library, not a validated homology (contract v1, C5: HOLD). Seconds"
+
+[[stage]]
+id = "rec_tokens_C"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "RECURRENCE phase C (REQUIRED by RC4; GATED by the author's acceptance): token indices between the loci of two genomes through the family crosswalk; own BH families and planted cross-genome pairs; own folder"
+scope = "pair"
+state = "wired"
+acceptance_exit = 4      # 2026-12-01 (lane DRIVERREQ): as in rec_tokens: NOT STARTED holds back only the downstream stages (rec_assemble_C, grec_C)
+after = ["rec_crosswalk_C", "rec_tokens"]
+inputs = ["{s.arch}/loci.tsv", "{s.arch}/features.tsv", "{run}/recurrence_phaseC/{a}_{b}/CROSSWALK_family.tsv", "?{s.rec_benchmark_acceptance}"]
+outputs = ["{run}/recurrence_phaseC/{a}_{b}/TOKENS.pkl", "{run}/recurrence_phaseC/{a}_{b}/TOKENS_md5.txt", "{run}/recurrence_phaseC/{a}_{b}/MSSP_BETWEEN_TOKENS_v2_{a}+{b}.tsv.gz", "{run}/recurrence_phaseC/{a}_{b}/CONTROLS_POWER_tokens.tsv",
+           "{run}/recurrence_phaseC/{a}_{b}/METHOD_VALIDATION_tokens.tsv", "{run}/recurrence_phaseC/{a}_{b}/CONTROLS_POWER_tokens_cross.tsv", "{run}/recurrence_phaseC/{a}_{b}/METHOD_VALIDATION_tokens_cross.tsv", "{run}/recurrence_phaseC/{a}_{b}/TIMING_tokens.tsv",
+           "{run}/recurrence_phaseC/{a}_{b}/RUN_REPORT_tokens.tsv", "{run}/recurrence_phaseC/{a}_{b}/RESOLUTION_tokens.tsv", "{run}/recurrence_phaseC/{a}_{b}/LOCUS_MANIFEST.tsv", "{run}/recurrence_phaseC/{a}_{b}/COVERAGE_recurrence_tokens.tsv",
+           "{run}/recurrence_phaseC/{a}_{b}/_checkpoint/rec03_token_nulls.complete", "{run}/recurrence_phaseC/{a}_{b}/_checkpoint/rec03_token_controls.complete"]
+cmds = [["{py}", "{code}/rec_phase_tools.py", "gate", "--phase", "C", "--acceptance", "{s.rec_benchmark_acceptance}", "--need", "{run}/recurrence_phaseC/{a}_{b}/CROSSWALK_family.tsv"],
+        ["{py}", "{code}/rec03_tokens.py", "--out", "{run}/recurrence_phaseC/{a}_{b}", "--workers", "6", "--level", "coarse", "--phase", "A", "--cross", "{a},{b}", "--crosswalk", "{run}/recurrence_phaseC/{a}_{b}/CROSSWALK_family.tsv",
+         "--schedule", "sequential_ci", "--max-seconds", "{s.rec_phase_c_max_seconds}"]]
+env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_FEATURES = "{s.arch}/features.tsv", SATCHAIN_REC_OUT = "{run}/recurrence_phaseC/{a}_{b}", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_FEATURES_FIX = "", SATCHAIN_REC_BASELINE = "", SATCHAIN_REC_GENOMES = "@driver" }
+memcap = 2000
+source = "NEW 2026-11-30 (lane WIRING; RC4 items C2, C3). rec03_tokens.py --cross X,Y --crosswalk on the loci of the architecture table of record (the phase-A loci; column phase = C for the cross-genome scope X+Y). The gate needs the crosswalk on disk: rec03 alone would print BLOCKED and go on without the cross scope. rec03 also recomputes the within-genome pairs of phase A in this folder (its tables there are a copy of the phase-A computation, not a second result). PROJECTION (receipt F8, A2.6, synthetic loci): C 199 x 226 = 44,974 pairs = 30 min + the phase-A pairs again 30 min = about 1 h at 6 workers; budget settings rec_phase_c_max_seconds. Validation of the cross-genome scope stays PROVISIONAL until cross-genome controls are accepted (rec03 coverage note)"
+
+# ---- 2026-12-01 (lane DRIVERREQ; request 4 of receipt WIRING): evidence step and gate of each phase, on the folder of that phase only
+[[stage]]
+id = "rec_assemble_B"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "RECURRENCE phase B, evidence: status of every pair x index of the phase-B folder, graph, undecided pairs, resolution of its BH families, promoted table (every row with phase B and its scope; nothing pooled with phase A or C)"
+scope = "joint"
+state = "wired"
+after = ["rec_tokens_B"]
+inputs = ["@each:{run}/recurrence_phaseB/MSSP_BETWEEN_TOKENS_v2_{g}.tsv.gz", "{run}/recurrence_phaseB/CONTROLS_POWER_tokens.tsv", "{run}/recurrence_phaseB/METHOD_VALIDATION_tokens.tsv", "{s.arch_phase_b}/loci.tsv"]
+outputs = ["{run}/recurrence_phaseB/EVIDENCE_between_pairs.tsv.gz", "{run}/recurrence_phaseB/GRAPH_edges_v2.tsv", "{run}/recurrence_phaseB/GRAPH_nodes_v2.tsv", "{run}/recurrence_phaseB/GRAPH_components_v2.tsv", "{run}/recurrence_phaseB/GRAPH_undecided_pairs_v2.tsv",
+           "{run}/recurrence_phaseB/GRAPH_summary_v2.tsv", "{run}/recurrence_phaseB/SUMMARY_resolution_families.tsv", "{run}/recurrence_phaseB/PROMOTED_recurrence.tsv", "{run}/recurrence_phaseB/SUMMARY_method_validation.tsv", "{run}/recurrence_phaseB/SUMMARY_pair_status_by_index.tsv"]
+cmds = [["{py}", "{code}/rec05_assemble.py", "--out", "{run}/recurrence_phaseB", "--phase", "B"]]
+env = { SATCHAIN_REC_LOCI = "{s.arch_phase_b}/loci.tsv", SATCHAIN_REC_FEATURES = "{s.arch_phase_b}/features.tsv", SATCHAIN_REC_OUT = "{run}/recurrence_phaseB", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_FEATURES_FIX = "", SATCHAIN_REC_BASELINE = "" }
+memcap = 6000
+source = "NEW 2026-12-01 (lane DRIVERREQ). rec05_assemble.py --phase B: reads ONLY the token pair tables and the planted-pair tables of {run}/recurrence_phaseB and writes its tables there; the phase-A tables in {run}/recurrence are not read or written. Rows carry phase and scope; BH families = scope x test of this folder as rec03 made them (RC4 is silent on pooling B with A: kept per phase). No locus-level table, no sequence index: BSI (rec04) is not computed in phase B, so the edge rule has 3 of its 4 indices here (column edge_rule_indices_computed of GRAPH_summary_v2). STOPS (exit 2, nothing written) when the folder, the pair table or the control tables are absent, or when a row is not of phase B. NOT RUN on real data. Cost: 6 evidence rows per pair, built in memory. MEASURED on synthetic rows (2,000 and 10,000 pairs, loaded machine, 2026-12-01): status rows 0.64-0.79 ms per pair, graph + resolution 3.3-5.3 ms per pair, memory growth 12 kB per pair. PROJECTION: 600 loci per genome = 359,400 pairs = 5 min + 20-32 min and 4.3 GB; 1,500 loci per genome = 2,248,500 pairs = 30 min + 2.1-3.3 h and 27 GB, which this machine does not have. With memcap 6000 (PROPOSAL) the step holds about 450,000 pairs (about 670 loci per genome); above that it fails with the memguard message, grec_B is listed as not run, and nothing else is affected. A streamed (per-chunk) writer is NOT coded: needed before phase B is accepted if the phase-B locus table is larger. tests/test_rec_phases.py (synthetic)"
+
+[[stage]]
+id = "grec_B"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "GATE grec, phase B: token controls recomputed per size cell; decisions recomputed; decision state on every row; no absence without power; only SUPPORTED rows promoted; token md5; every row of phase B, no family pooled across phases"
+scope = "joint"
+state = "wired"
+gate = true
+after = ["rec_assemble_B"]
+inputs = ["{run}/recurrence_phaseB/EVIDENCE_between_pairs.tsv.gz", "{run}/recurrence_phaseB/PROMOTED_recurrence.tsv", "{run}/recurrence_phaseB/GRAPH_edges_v2.tsv", "{run}/recurrence_phaseB/TOKENS.pkl", "{run}/recurrence_phaseB/TOKENS_md5.txt"]
+outputs = ["{run}/logs/gate_grec_B.json"]
+cmds = [["{py}", "{code}/gates_rec.py", "grec", "--out", "{run}/recurrence_phaseB", "--tree", "{run}", "--phase", "B"]]
+env = { SATCHAIN_REC_LOCI = "{s.arch_phase_b}/loci.tsv", SATCHAIN_REC_OUT = "{run}/recurrence_phaseB" }
+memcap = 6000
+source = "NEW 2026-12-01 (lane DRIVERREQ). gates_rec.py grec --phase B: the pair-level items of gate grec on the phase-B folder + item grec_phase_scope_rows (every row phase B with its scope; a scope holds one phase; no table reaches outside the scopes of the folder) + grec_phase_no_sequence_index. The items on locus levels, sequence indices and order groups are phase-A items and are stated as not checked. Own log logs/gate_grec_B.txt / .json: the phase-A log gate_grec is not written. tests/test_rec_phases.py P03, P06 (damaged copies FAIL)"
+
+[[stage]]
+id = "rec_assemble_C"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "RECURRENCE phase C, evidence: status of every cross-genome pair x index (scope X+Y) of the phase-C folder, graph, undecided pairs, resolution of its own BH families, promoted table (every row with phase C and its scope)"
+scope = "pair"
+state = "wired"
+after = ["rec_tokens_C"]
+inputs = ["{run}/recurrence_phaseC/{a}_{b}/MSSP_BETWEEN_TOKENS_v2_{a}+{b}.tsv.gz", "{run}/recurrence_phaseC/{a}_{b}/CONTROLS_POWER_tokens_cross.tsv", "{run}/recurrence_phaseC/{a}_{b}/METHOD_VALIDATION_tokens_cross.tsv", "{s.arch}/loci.tsv"]
+outputs = ["{run}/recurrence_phaseC/{a}_{b}/EVIDENCE_between_pairs.tsv.gz", "{run}/recurrence_phaseC/{a}_{b}/GRAPH_edges_v2.tsv", "{run}/recurrence_phaseC/{a}_{b}/GRAPH_nodes_v2.tsv", "{run}/recurrence_phaseC/{a}_{b}/GRAPH_components_v2.tsv",
+           "{run}/recurrence_phaseC/{a}_{b}/GRAPH_undecided_pairs_v2.tsv", "{run}/recurrence_phaseC/{a}_{b}/GRAPH_summary_v2.tsv", "{run}/recurrence_phaseC/{a}_{b}/SUMMARY_resolution_families.tsv", "{run}/recurrence_phaseC/{a}_{b}/PROMOTED_recurrence.tsv",
+           "{run}/recurrence_phaseC/{a}_{b}/SUMMARY_method_validation.tsv", "{run}/recurrence_phaseC/{a}_{b}/SUMMARY_pair_status_by_index.tsv"]
+cmds = [["{py}", "{code}/rec05_assemble.py", "--out", "{run}/recurrence_phaseC/{a}_{b}", "--phase", "C"]]
+env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_FEATURES = "{s.arch}/features.tsv", SATCHAIN_REC_OUT = "{run}/recurrence_phaseC/{a}_{b}", SATCHAIN_REC_LOCI_FIX = "", SATCHAIN_REC_FEATURES_FIX = "", SATCHAIN_REC_BASELINE = "" }
+memcap = 3000
+source = "NEW 2026-12-01 (lane DRIVERREQ). rec05_assemble.py --phase C: only the cross-genome scope X+Y of the folder enters (own BH families, decision RC4); the within-genome rows that rec03 recomputes there are a copy of phase A and are left out and counted in the log. Method validation = the cross-genome planted pairs of that folder (PROVISIONAL / FAILED_VALIDATION rows are never promoted). BSI is not computed in phase C (edge rule: 3 of 4 indices, stated in GRAPH_summary_v2). STOPS (exit 2) on an absent folder / pair table / cross-genome control table, or when the folder holds no cross-genome scope. NOT RUN on real data; 44,974 cross pairs x 6 rows projected (receipt DRIVERREQ). tests/test_rec_phases.py P04, P05"
+
+[[stage]]
+id = "grec_C"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "GATE grec, phase C: cross-genome control cells recomputed; decisions recomputed; decision state on every row; no absence without power; only SUPPORTED rows promoted; token md5; every row of phase C in a cross-genome scope"
+scope = "pair"
+state = "wired"
+gate = true
+after = ["rec_assemble_C"]
+inputs = ["{run}/recurrence_phaseC/{a}_{b}/EVIDENCE_between_pairs.tsv.gz", "{run}/recurrence_phaseC/{a}_{b}/PROMOTED_recurrence.tsv", "{run}/recurrence_phaseC/{a}_{b}/GRAPH_edges_v2.tsv", "{run}/recurrence_phaseC/{a}_{b}/TOKENS.pkl", "{run}/recurrence_phaseC/{a}_{b}/TOKENS_md5.txt"]
+outputs = ["{run}/logs/gate_grec_C_{a}_{b}.json"]
+cmds = [["{py}", "{code}/gates_rec.py", "grec", "--out", "{run}/recurrence_phaseC/{a}_{b}", "--tree", "{run}", "--phase", "C", "--gate-name", "grec_C_{a}_{b}"]]
+env = { SATCHAIN_REC_LOCI = "{s.arch}/loci.tsv", SATCHAIN_REC_OUT = "{run}/recurrence_phaseC/{a}_{b}" }
+memcap = 3000
+source = "NEW 2026-12-01 (lane DRIVERREQ). gates_rec.py grec --phase C on the folder of the pair: as grec_B, with the cross-genome control cells (CONTROLS_POWER_tokens_cross) recomputed per index and size cell and the check that no within-genome row is in a phase-C table. One log per pair (logs/gate_grec_C_<X>_<Y>). tests/test_rec_phases.py P04, P06"
+
 [[stage]]
 id = "v48_layers"
 group = "10 optional stages, decisions, layers outside the chain"
@@ -1664,6 +2304,19 @@ scope = "joint"
 state = "decision"
 after = ["arch_axes"]
 reason = "no v4.9 / v4.9b output exists; dated folder names are constants in their *_common.py. Manuscript v153 rests on P3 (spacer backbone), which reads architecture_2026-11-17/loci.tsv and fixed family names. Code is in the tree (p1_* ... p9_*, family_versions.py, letter_trees.py, loss_*.py, ed_levels_figures.py, build_levels_table.py). Which become stages = decision D14"
+
+[[stage]]
+id = "rdna5s_classify"
+group = "10 optional stages, decisions, layers outside the chain"
+title = "5S: class of every 5S-bearing family, array and 5S segment (5S rDNA array with canonical / divergent gene, satellite with a 5S fragment, 5S gene in part of the copies, counted only); a label layer, no copy or family changed"
+scope = "joint"
+state = "decision"
+after = ["gdefs"]
+inputs = ["{s.rdna5s_l02}/T02_consensus_5S_scan.tsv", "{s.rdna5s_l02}/T04_consensus_identity_matrix.tsv", "@each:{s.rdna5s_l02}/T03_family_copy_scan_{g}.tsv", "@each:{s.rdna5s_l02}/T03_5S_segments_{g}.tsv"]
+outputs = ["{run}/rdna5s/rdna5s_family_classes.tsv", "{run}/rdna5s/rdna5s_array_classes.tsv", "@each:{run}/rdna5s/rdna5s_segment_classes_{g}.tsv.gz", "{run}/rdna5s/rdna5s_totals.tsv", "{run}/rdna5s/rdna5s_sweep.tsv",
+           "{run}/rdna5s/rdna5s_input_manifest.tsv", "{run}/rdna5s/rdna5s_REPORT.txt"]
+cmds = [["{py}", "{code}/rdna5s_classify.py", "--selftest"], ["{py}", "{code}/rdna5s_classify.py", "--l02", "{s.rdna5s_l02}", "--out", "{run}/rdna5s", "--genomes", "@each:{g}"]]
+reason = "NEW STAGE BLOCK 2026-11-30 (lane WIRING; recheck A1: 'no stage for rdna5s_classify'). The rules are those of code/rdna5s_classify.py as they stand (TH: N_MIN 50, CARRIER 90, SHARE 0.75, CANON 0.95, LINEAGE 0.90; report L04_5S_classification of 2026-11-29); nothing was changed. OFF (state decision) because its inputs are the per-copy 5S tables of the 5S lane (settings rdna5s_l02), computed by lane scripts outside the chain on the families of the v4.9 run: after a de novo run the family names and copies differ, so the scan (T02, T03, T04) has to be made again on the new run before this stage may run; no stage does that yet. Enable with --with rdna5s_classify once those tables are of this run; the driver stops on an absent input. satdna_report.py --rdna5s (the class as a label column) is not wired either"
 
 [[stage]]
 id = "step54"

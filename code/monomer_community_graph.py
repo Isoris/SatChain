@@ -36,7 +36,8 @@ def main():
     a = ap.parse_args(); G = a.genome; os.makedirs(a.out, exist_ok=True)
     ORI = AA.class_orientation(G, a)
     E = collections.Counter(); N = collections.Counter(); NB = collections.Counter(); NA = collections.defaultdict(set); nread = 0
-    for p in (os.path.join(a.root, 'out', f'fClaHyb_{G}_satellites', '03_monomer_copies.tsv'), os.path.join(a.root, f'new03_{G}', '03_monomer_copies.tsv')):
+    RT = a.root.replace(chr(92), '/')      # 2026-11-29: the step-03 folders from the genome config (prefix), not a fixed 'fClaHyb_<G>'
+    for p in (os.path.join(sc5.out_dir(G, RT), '03_monomer_copies.tsv'), os.path.join(sc5.new_dir(G, RT), '03_monomer_copies.tsv')):
         if not os.path.exists(p): continue
         with open(p, newline='') as fh:
             h = fh.readline().rstrip('\n').split('\t'); ix = {k: i for i, k in enumerate(h)}

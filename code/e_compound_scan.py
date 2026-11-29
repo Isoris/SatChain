@@ -13,6 +13,15 @@
 # v5.0 layers round 3: no longer depend on the seeds of another. (3) a region end is clipped to the chromosome length.
 # v5.0 checkpoint (2026-11-27): progressive saving per motif (code/checkpoint.py; <OUT>/_checkpoint/scan_<G>.jsonl); a restart skips finished motifs;
 # v5.0 checkpoint: same draws and same bytes as before (proof: D:/satchain_v5.0_tests_2026-11-25/e_checkpoint_equiv/EQUIVALENCE_2026-11-27.txt; tests/test_layers.py T10b). --fresh = ignore the checkpoint.
+# v5.0 closure (2026-11-29; decisions EW1, EW4, EW5 and the author's rule on permutations):
+# v5.0 closure (follow-up 2026-11-29): EW1  the separately controlled 7-9 bp extension: sizerule.e_motif_ext_max() (settings e_motif_ext_max_bp, 0 = off), tables <G>_ext79_<table>.tsv; see the block 'EW1 follow-up' in the genome loop.
+# v5.0 closure: EW1  the motif limit is sizerule.e_motif_max() (one knob with the seed stage and gate gseeds; same value as before: SATCHAIN_E_MOTIF_MAX_BP > settings e_motif_max_bp > size rule).
+# v5.0 closure: EW4  the module guard is UNCHANGED (left module, cut 1.0). ADDED columns in <G>_module_boundaries.tsv and <G>_long_breaks_rejected.tsv: the tract bp and the ratio of the module on the
+# v5.0 closure:      RIGHT of the break, three two-sided rules as comparison flags (never read by build_blocks), bridge_status. Added control columns in <G>_controls.tsv.
+# v5.0 closure: EW5  junction_candidate_id = <G>_J_<motif>_<sha1 of the junction sequence, strand-free>[:10]: a stable id beside the ordinal junction_group (kept). Both tables carry it.
+# v5.0 closure: PERMUTATIONS (THIS CHANGES STATISTICS): the order and variant tests draw at most N_CAP = 499 shuffles; a P the draws cannot resolve is read from an exponential tail fitted to the largest
+# v5.0 closure:      null values (code/mc_tail.py tail_p, the module rec_common.py uses). Before: up to 10,000 (joint order) and 5,000 (per-element order, variant) draws. SATCHAIN_E_DRAWS=exhaustive gives the old
+# v5.0 closure:      schedules. New columns P_*_how at the end of <G>_tests.tsv. The calibrated cuts are recomputed by c4_calibrate.py with the same schedule, so they follow.
 """compound_scan_v4.py (2026-11-21 v4; copy of compound_scan_v3.py with one fix, see 'v4 change' at the end of this docstring; v3 text kept).
 compound_scan_v3.py (2026-11-20 v3; copy of compound_scan.py with two fixes, see 'v3 changes' below). Genome-wide version of
 sequence_interruptions.py + compound_elements.py + element_collinearity.py + element_variants.py, for ANY simple-sequence motif (motif)n.
@@ -77,7 +86,7 @@ v4 change (2026-11-21, v3 caveat 'a merged cluster keeps the FIRST cluster's ref
 Outputs extras/compounds_v4/<G>_*.tsv (same tables as v3 + the two above).
 usage: compound_scan_v4.py [Gar|Mac|both|test]   (no other arguments; paths auto-resolved; test = Mac_SAT01513 span only, written to
 extras/compounds_v4/test_Mac_SAT01513; validate with c4_validate.py)"""
-import sys, os, csv, re, math, random, collections, time
+import sys, os, csv, re, math, random, collections, time, hashlib
 import numpy as np, edlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from satutils import io, seq as sq
@@ -89,6 +98,12 @@ GEN = [] if TEST else sc5.genomes() if MODE == 'both' else [MODE]
 MERGE, PAD, LONG, MATCH, NEST, MINCOPY, MINTOK, NSHUF, FL = 2000, 500, 40, 80.0, 90.0, 3, 12, 200, 15
 NPOOL, NREP, LBINS = 4000, 3, (5, 9, 13, 21, 41)   # chance threshold (2026-11-20 c): largest cluster the whole clustering makes on shuffled interruptions (NREP replicates of up to NPOOL, scaled), per reference-length bin
 MAXJ, JID, JLR, WIN, SIMPLE = 200, 90.0, 0.8, 5000, 0.70   # v3 fix 1: module boundary = long break <= MAXJ bp, not simple sequence (periodicity < SIMPLE), recurring within WIN bp at >= JID % (length ratio >= JLR)
+# PROPOSAL (not approved; round F1c 2026-11-29, review finding SAT.EW1.I011): MAXJ = 200 bp is a cap of the SEARCH for recurring junctions, kept from v3 (the sweep of
+# c4_sweep.py varies it); it is not a biological maximum of an interruption (decision EW1 section 3: no maximum inferred from motif / tract / monomer lengths; an
+# unsupported long segment keeps its sequence and coordinates and is UNRESOLVED). The block rule is UNCHANGED: a break longer than MAXJ is never tested as a module
+# boundary and ends the block. What is new: every such break between two tracts of one scanned region is LISTED in <G>_long_breaks_over_cap.tsv (coordinates,
+# length, the two flanking blocks, both tract-to-break ratios, sequence; bridge_status UNRESOLVED), so it is no longer dropped without a row. Not listed there:
+# breaks of LONG < n <= MAXJ bp that do not recur or are simple sequence (counted per motif in <G>_controls.tsv, as before).
 NMAXJ, HSTOP = 10000, 20                            # v3 fix 2: sequential Monte-Carlo P for the joint order test
 rng = random.Random(20261120)   # v5.0: one genome per call, so every genome starts from this seed (v4 mode 'both' shared one generator: review G5 no. 8)
 
@@ -264,20 +279,60 @@ def block_thresholds(ints, reps=2):
     return thr
 
 
+# ---- v5.0 closure (2026-11-29, author: the permutations of a run take minutes; no schedule above 499 draws without a stated reason).
+# DRAWS_MODE 'capped' (default): at most N_CAP draws per test; a P with fewer than HSTOP null values at or above the observed one is read from
+# an exponential tail of the largest null values when a fit is possible (tail_p), else it stays the empirical P (floor 1 / (N_CAP + 1) = 0.002).
+# 'exhaustive' (SATCHAIN_E_DRAWS=exhaustive) = the schedules of the code before (NMAXJ = 10,000 sequential draws, 5,000 adaptive draws): the way back.
+# The calibrated raw-P cuts of c4_calib_summary.py lie at 0.015-0.03 (v4.9 / v5.0 test tree), far above the floor of 499 draws.
+DRAWS_MODE = os.environ.get('SATCHAIN_E_DRAWS', 'capped'); N_CAP = 499
+if DRAWS_MODE not in ('capped', 'exhaustive'): sys.exit(f'SATCHAIN_E_DRAWS = {DRAWS_MODE}: capped or exhaustive')
+import mc_tail                                   # the ONE copy of the tail approximation (side-effect free; rec_common.py reads the same module). Before 2026-11-29 evening a copy stood here.
+TAIL_EXC = mc_tail.TAIL_EXC
+P_INFO = {}      # how the last P of adaptive_P / seq_P was read: dict(emp = empirical P, how = empirical | exp_tail(n_exc=50) | empirical_unresolved, draws)
+
+
+def tail_p(obs, vals):
+    """P(null >= obs) from the tail of the null values (mc_tail.tail_p on all draws), or None when no fit is possible (too few draws, a
+    discrete or degenerate tail, a tail heavier than an exponential, obs below the tail threshold)"""
+    r = mc_tail.tail_p(obs, vals, len(vals))
+    return None if r is None else r[0]
+
+
+def _read_P(stat, vals, ge, h=HSTOP):
+    """P of a finished schedule in capped mode: empirical when resolved (>= h null values at or above the observed), else the tail when it fits"""
+    pe = (1 + ge) / (len(vals) + 1); P = pe; how = 'empirical'
+    if ge < h:
+        tp = tail_p(stat, vals)
+        if tp is not None: P, how = min(pe, tp), f'exp_tail(n_exc={TAIL_EXC})'
+        else: how = 'empirical_unresolved'
+    P_INFO.clear(); P_INFO.update(emp=pe, how=how, draws=len(vals))
+    return P
+
+
 def adaptive_P(stat, draw, n0=NSHUF, nmax=5000):
-    """empirical P with more draws when it is small (P <= 0.02 after n0 -> up to nmax), so that multiple-testing correction is possible"""
+    """empirical P with more draws when it is small (P <= 0.02 after n0 -> up to nmax), so that multiple-testing correction is possible.
+    Capped mode (default since 2026-11-29): up to N_CAP draws, then the tail (see DRAWS_MODE)."""
     null = [draw() for _ in range(n0)]
+    if DRAWS_MODE == 'capped':
+        if (1 + sum(v >= stat for v in null)) / (len(null) + 1) <= 0.02: null += [draw() for _ in range(max(0, N_CAP - n0))]
+        return _read_P(stat, null, sum(v >= stat for v in null)), float(np.median(null))
     if (1 + sum(v >= stat for v in null)) / (len(null) + 1) <= 0.02: null += [draw() for _ in range(nmax - n0)]
+    P_INFO.clear(); P_INFO.update(emp=(1 + sum(v >= stat for v in null)) / (len(null) + 1), how='empirical', draws=len(null))
     return (1 + sum(v >= stat for v in null)) / (len(null) + 1), float(np.median(null))
 
 
 def seq_P(stat, draw, n0=NSHUF, nmax=NMAXJ, h=HSTOP):
     """v3: sequential Monte-Carlo P (Besag & Clifford 1991): draw until h null scores >= stat (P = h / draws) or nmax draws
-    (P = (1 + hits) / (draws + 1), resolution 1/nmax for BH); at least h draws. Returns P, null median, draws. (n0 kept for the signature.)"""
+    (P = (1 + hits) / (draws + 1), resolution 1/nmax for BH); at least h draws. Returns P, null median, draws. (n0 kept for the signature.)
+    Capped mode (default since 2026-11-29): nmax = N_CAP; a P not resolved at the cap is read from the tail (see DRAWS_MODE)."""
+    if DRAWS_MODE == 'capped': nmax = min(nmax, N_CAP)
     vals = []; ge = 0
     while len(vals) < nmax:
         v = draw(); vals.append(v); ge += v >= stat
-        if ge >= h: return ge / len(vals), float(np.median(vals)), len(vals)
+        if ge >= h:
+            P_INFO.clear(); P_INFO.update(emp=ge / len(vals), how='empirical', draws=len(vals)); return ge / len(vals), float(np.median(vals)), len(vals)
+    if DRAWS_MODE == 'capped': return _read_P(stat, vals, ge, h), float(np.median(vals)), len(vals)
+    P_INFO.clear(); P_INFO.update(emp=(1 + ge) / (len(vals) + 1), how='empirical', draws=len(vals))
     return (1 + ge) / (len(vals) + 1), float(np.median(vals)), len(vals)
 
 
@@ -332,6 +387,25 @@ def long_breaks(tr, s=None):
     return [c for c in out if s is None or periodicity(s[c[1]:c[2]]) < SIMPLE]
 
 
+OVER_CAP_COLS = ['genome', 'motif', 'region', 'chrom', 'start0', 'end', 'break_bp', 'cap_bp', 'block_left', 'block_left_start0', 'block_left_end', 'block_right', 'block_right_start0', 'block_right_end',
+                 'tract_bp_left_module', 'tract_to_break_ratio_left', 'tract_bp_right_module', 'tract_to_break_ratio_right', 'left_tract_strand', 'right_tract_strand', 'tested_as_module_boundary', 'bridge_status', 'bridge_reason', 'sequence']
+
+
+def breaks_over_cap(tr, bl, s, block0=0, offset=0):
+    """round F1c (review SAT.EW1.I011): the breaks between two consecutive tracts of one region that are longer than MAXJ. tr = tracts of the region, bl = its
+    blocks (build_blocks), s = the region sequence, block0 = number of the region's first block, offset = genome coordinate of s[0].
+    -> rows of OVER_CAP_COLS without the first four columns (genome, motif, region, chrom). Reads nothing random and changes nothing: a listing only."""
+    tb = [j for j, (blk, _) in enumerate(bl) for _ in blk]; out = []      # block of every tract (a tract is in exactly one block, in order)
+    for k in range(len(tr) - 1):
+        g0, g1 = tr[k][1], tr[k + 1][0]
+        if g1 - g0 <= MAXJ: continue
+        jl, jr = tb[k], tb[k + 1]; sd = break_sides(tr, k)
+        out.append((offset + g0, offset + g1, g1 - g0, MAXJ, block0 + jl, offset + bl[jl][0][0][0], offset + bl[jl][0][-1][1], block0 + jr, offset + bl[jr][0][0][0], offset + bl[jr][0][-1][1]) + sd[:6]
+                   + ('no', 'UNRESOLVED', f'break of {g1 - g0} bp > MAXJ = {MAXJ} bp (PROPOSAL constant): not searched for a recurring junction, so the two blocks are not joined; neither a supported bridge nor evidence '
+                                          f'against one. Sequence and coordinates kept (decision EW1 section 3)', s[g0:g1]))
+    return out
+
+
 def recur(items):
     """items = [(key, position, sequence)] sorted by position. Two breaks match when within WIN bp and the shorter is found in the longer
     at >= JID % identity (either orientation, length ratio >= JLR). Returns {key: (group index, copies in group, inverted match seen)}
@@ -367,7 +441,11 @@ def recur(items):
 # motif. Otherwise the tract is a part of a longer unit; the break ends the block and is written to <G>_long_breaks_rejected.tsv with the
 # reason. A composition test, not a unit-length rule. The cut 1.0 lies between the two controls written with every run (NEG- synthetic
 # monomer arrays: ratio <= about 0.4; POS- synthetic junction array: >= about 5; see the columns of <G>_controls.tsv). None = guard off (v4.9).
-MODULE_GUARD_MIN_TRACT_TO_BREAK = 1.0
+# EW4 (2026-11-29): the decision file quotes 0.61-0.71 (NEG-) and >= 6.0 (POS-), this comment about 0.4 and 5: neither is a constant. The values of
+# record are the ones each run writes per motif in <G>_controls.tsv (left: NEG_synthetic_monomer_tract_to_break_ratio_max, POS_synthetic_junction_
+# tract_to_break_ratio_min; right flank: NEG_synthetic_monomer_ratio_right_max, POS_synthetic_junction_ratio_right_min). The cut 1.0 is a provisional
+# baseline, not a validated biological rule.
+MODULE_GUARD_MIN_TRACT_TO_BREAK = 1.0      # PROPOSAL (not approved; labelled in round F1e): the cut of the left-only module guard, a provisional baseline (decision EW4), not a validated biological rule
 if os.environ.get('SATCHAIN_E_MODULE_GUARD'):      # comparison runs only: 'off' = the v4.9 rule, or another cut
     MODULE_GUARD_MIN_TRACT_TO_BREAK = None if os.environ['SATCHAIN_E_MODULE_GUARD'] == 'off' else float(os.environ['SATCHAIN_E_MODULE_GUARD'])
 
@@ -377,6 +455,39 @@ def module_tract_bp(tr, k):
     n = tr[k][1] - tr[k][0]; j = k
     while j > 0 and tr[j][0] - tr[j - 1][1] <= LONG: j -= 1; n += tr[j][1] - tr[j][0]
     return n
+
+
+def module_tract_bp_right(tr, k):
+    """EW4 (2026-11-29): tract bp of the module that OPENS after the gap that follows tr[k] (the right flank). Measured and written; the
+    guard below does not read it."""
+    j = k + 1; n = tr[j][1] - tr[j][0]
+    while j < len(tr) - 1 and tr[j + 1][0] - tr[j][1] <= LONG: j += 1; n += tr[j][1] - tr[j][0]
+    return n
+
+
+TWO_SIDED_CUT = 1.0      # PROPOSAL (not approved; labelled in round F1e). EW4: the cut of the comparison flags = the cut of the left-only baseline; the two-sided threshold itself is NOT decided (decision EW4 section 5)
+
+
+def break_sides(tr, k):
+    """EW4: both flanks of the break after tr[k]: (tract bp left module, ratio left, tract bp right module, ratio right, strand of the left
+    tract, strand of the right tract, and three two-sided COMPARISON rules at TWO_SIDED_CUT: both sides, either side, mean of the two)"""
+    b = tr[k + 1][0] - tr[k][1]; tl = module_tract_bp(tr, k); trg = module_tract_bp_right(tr, k); rl, rr = tl / b, trg / b; yn = lambda x: 'yes' if x else 'no'
+    sd = lambda t: '+' if t[2] > 0 else '-'
+    return (tl, round(rl, 3), trg, round(rr, 3), sd(tr[k]), sd(tr[k + 1]), yn(min(rl, rr) >= TWO_SIDED_CUT), yn(max(rl, rr) >= TWO_SIDED_CUT), yn((rl + rr) / 2 >= TWO_SIDED_CUT))
+
+
+def two_sided(tr, k):
+    """EW4 (author follow-up 2026-11-29): the three two-sided tract-to-break statistics of the break after tr[k], as numbers beside the left-only
+    baseline: (minimum, maximum, mean) of the left and the right ratio. They do not depend on the reading direction of the locus (the
+    reverse-complemented locus swaps left and right); the left-only ratio does. No E-length definition is involved; no rule reads them."""
+    b = tr[k + 1][0] - tr[k][1]; rl, rr = module_tract_bp(tr, k) / b, module_tract_bp_right(tr, k) / b
+    return round(min(rl, rr), 3), round(max(rl, rr), 3), round((rl + rr) / 2, 3)
+
+
+def junction_candidate_id(G, motif, seq):
+    """EW5 (2026-11-29): a stable id of a recurring junction sequence: the same sequence (either strand) has the same id in any run, whatever
+    the seeds and regions (the ordinal junction_group <G>_<motif>_J<region>.<group> changes with them and is kept beside it)"""
+    return f'{G}_J_{motif}_{hashlib.sha1(min(seq, sq.rc(seq)).encode()).hexdigest()[:10]}'
 
 
 def module_guard(tr, jx):
@@ -451,7 +562,7 @@ def joint_test(mem_all, lab, n0=NSHUF, nmax=NMAXJ):
     sc, anc, aidx = collinearity(x)
     if anc is None: return None
     P, med, nd = seq_P(sc, lambda: collinearity(rng.sample(x, len(x)))[0], n0, nmax)
-    return dict(cands=cnt, cset=cands, mem=mem, x=x, tok=tok, aidx=aidx, score=sc, anchor=anc, modules=len(aidx), P=P, null_median=med, draws=nd)
+    return dict(cands=cnt, cset=cands, mem=mem, x=x, tok=tok, aidx=aidx, score=sc, anchor=anc, modules=len(aidx), P=P, null_median=med, draws=nd, P_how=P_INFO.get('how', ''), P_emp=P_INFO.get('emp', ''))
 
 
 def variant_order(mem, lab, top, tok, aidx, jpos, ints, fp, adaptive=True):
@@ -463,6 +574,7 @@ def variant_order(mem, lab, top, tok, aidx, jpos, ints, fp, adaptive=True):
         m = ints[i]['mod'] if jpos else sum(1 for a in astarts if a <= ints[i]['start0'])
         slot_ct[m] += 1; mods.append(m); slots.append(slot_ct[m]); vars_.append(set(fp.get(i, ())))
     obs = slot_pairs(mods, slots, vars_) if len(set(mods)) >= 2 else 0
+    P_INFO.clear()
     if not obs: return len(mods), obs, 0, float('nan'), 'junction' if jpos else 'anchor'
     P, med = adaptive_P(obs, lambda: slot_pairs(mods, shuffle_within(mods, slots), vars_))
     return len(mods), obs, med, P, 'junction' if jpos else 'anchor'
@@ -499,8 +611,14 @@ for G in GEN:
     # author 2026-11-26: the E way reads EVERYTHING; the small-unit seed file is never taken by default. It is read only when SATCHAIN_E_SEEDS names it (comparison run), with a warning.
     if not os.path.exists(seedp): sys.exit(f'!! {G}: seed file {seedp} missing: run stage e_seeds (e_seed_tracts.py). No fall-back to small_repeat_seeds.tsv (small units only)')
     if os.path.basename(seedp) == 'small_repeat_seeds.tsv': print(f'WARNING {G}: OLD seed file {seedp} named by SATCHAIN_E_SEEDS: small-unit segments only, tracts inside large arrays are NOT seeds (comparison run, not the design)', flush=True)
-    MMAX = int(sc5.switch('e_motif_max_bp', None) or sizerule.micro_motif_max()); MINSEED = int(sc5.switch('e_min_seed_bp', 0) or 0)   # SATCHAIN_E_MOTIF_MAX_BP > settings e_motif_max_bp > size rule
+    MMAX = sizerule.e_motif_max(); MINSEED = int(sc5.switch('e_min_seed_bp', 0) or 0)   # SATCHAIN_E_MOTIF_MAX_BP > settings e_motif_max_bp > size rule
     runs = collections.defaultdict(list); NOTSC = []; nseed = 0
+    # EW1 follow-up (2026-11-29): the SEPARATELY controlled 7-9 bp extension. EXT = 0 (default) = off: nothing below differs from the baseline.
+    # EXT > MMAX: seeds whose primitive motif has MMAX + 1 .. EXT bp ALSO enter runs_ext. They stay rows of <G>_seeds_not_scanned.tsv with the
+    # same reason (not scanned by the BASELINE: that table and the other eleven stay byte-identical whether the extension is on or off); what the
+    # extension scanned is in <G>_ext79_regions.tsv. Extension motifs are worked AFTER all baseline motifs, with their own checkpoint, and the
+    # random state of the baseline is put back at the end; their rows go to <G>_ext79_<table>.tsv with their own BH.
+    EXT = sizerule.e_motif_ext_max(); runs_ext = collections.defaultdict(list)
     with open(seedp, encoding='utf-8') as _fh:
         for r in csv.DictReader((l for l in _fh if not l.startswith('#')), delimiter=TAB):
             nseed += 1; raw = (r.get('motif') or '').upper(); n = int(r['end']) - int(r['start0'])
@@ -509,30 +627,41 @@ for G in GEN:
                    f'primitive motif longer than {MMAX} bp (e_motif_max_bp / micro motif max of the size rule)' if len(m) > MMAX else
                    f'seed shorter than {MINSEED} bp (e_min_seed_bp)' if n < MINSEED else
                    f'outside the test restriction of this call ({SCOPE.text()})' if not SCOPE.has(r['chrom'], int(r['start0']), int(r['end'])) else '')
+            if EXT and why.startswith('primitive motif longer than') and len(m) <= EXT and n >= MINSEED and SCOPE.has(r['chrom'], int(r['start0']), int(r['end'])):
+                runs_ext[m].append((r['chrom'], int(r['start0']), int(r['end'])))
             if why:
                 NOTSC.append((G, r.get('set', ''), r.get('array_id', ''), r.get('monomer_class', ''), r['chrom'], r['start0'], r['end'], r.get('seed_id') or r.get('segment_id', ''), m, len(m) if m and not set(m) - set('ACGT') else '', n, r.get('seed_source', 'small_repeat_segment (old seed file)'), why)); continue
             runs[m].append((r['chrom'], int(r['start0']), int(r['end'])))
     io.write_table(f'{OUT}/{G}_seeds_not_scanned.tsv', NOTSC, TAB.join(['genome', 'set', 'array_id', 'monomer_class', 'chrom', 'start0', 'end', 'seed_id', 'motif', 'period_bp', 'bp', 'seed_source', 'reason']))
     print(f'{G}: seeds from {seedp}: {nseed} seeds; {sum(len(v) for v in runs.values())} of {len(runs)} motifs scanned; {len(NOTSC)} not scanned, each listed with its reason in {G}_seeds_not_scanned.tsv ('
           + '; '.join(f'{v} {k.split(" (")[0]}' for k, v in collections.Counter(x[-1] for x in NOTSC).most_common()) + f'); motif limit {MMAX} bp; scope: {SCOPE.text()}', flush=True)
-    REG, INT, ELE, COP, CMP, TST, CTL, JUN, MEMB, CMEM = [], [], [], [], [], [], [], [], [], []; REJ = []
+    if EXT: print(f'{G}: EXTENSION ON (e_motif_ext_max_bp = {EXT}): {sum(len(v) for v in runs_ext.values())} seeds of {len(runs_ext)} motifs of {MMAX + 1}-{EXT} bp scanned into {G}_ext79_<table>.tsv (separately controlled; never merged into the baseline tables)', flush=True)
+    REG, INT, ELE, COP, CMP, TST, CTL, JUN, MEMB, CMEM = [], [], [], [], [], [], [], [], [], []; REJ = []; OVR = []      # OVR (round F1c): breaks longer than MAXJ, listed (new table; the eleven tables are not touched)
     syn_t = pos_synthetic_tokens(); syn_s = collinearity(syn_t)[0]; syn_P = seq_P(syn_s, lambda: collinearity(rng.sample(syn_t, len(syn_t)))[0])
     # v5.0 checkpoint (2026-11-27): UNIT = motif. The rows a motif adds to the eleven tables are saved as soon as the motif is finished
     # (<OUT>/_checkpoint/scan_<G>.jsonl); a restart takes them back and skips the motif. The draws do not change: the stream is already
     # restarted for every motif (seed = genome + motif, round 3), and syn_P above is drawn before the first motif in every call. BH over the
     # tests runs after all motifs, on the rows in the order of the work, so a resumed run writes the same bytes as an uninterrupted one.
     LISTS = dict(regions=REG, interruptions=INT, elements=ELE, element_copies=COP, compounds=CMP, tests=TST, controls=CTL, module_boundaries=JUN,
-                 element_members=MEMB, cluster_members=CMEM, long_breaks_rejected=REJ)
+                 element_members=MEMB, cluster_members=CMEM, long_breaks_rejected=REJ, long_breaks_over_cap=OVR)
     _HERE = os.path.dirname(os.path.abspath(__file__))
     CPT = CK.Checkpoint(OUT, f'scan_{G}' + (f'_{hashlib.md5(SCOPE.text().encode()).hexdigest()[:8]}' if SCOPE.text() != 'whole genome' else ''),
-                        dict(step='e_compound_scan', genome=G, code={f: CK.md5_of(os.path.join(_HERE, f)) for f in ('e_compound_scan.py', 'checkpoint.py', 'sizerule.py', 'layers_common.py')},
+                        dict(step='e_compound_scan', genome=G, code={f: CK.md5_of(os.path.join(_HERE, f)) for f in ('e_compound_scan.py', 'checkpoint.py', 'sizerule.py', 'layers_common.py', 'mc_tail.py')},
                              seeds=CK.md5_of(seedp), fasta=CK.stat_of(sc5.fasta(G)), motif_max=MMAX, min_seed=MINSEED, scope=SCOPE.text(),
-                             guard=MODULE_GUARD_MIN_TRACT_TO_BREAK, hashseed=os.environ.get('PYTHONHASHSEED', '')), fresh=CK_FRESH)
+                             guard=MODULE_GUARD_MIN_TRACT_TO_BREAK, hashseed=os.environ.get('PYTHONHASHSEED', ''), draws=DRAWS_MODE), fresh=CK_FRESH)
     _pending = None
+    CPT_BASE = CPT
+    CPT_EXT = CK.Checkpoint(OUT, f'scan_{G}_ext79' + (f'_{hashlib.md5(SCOPE.text().encode()).hexdigest()[:8]}' if SCOPE.text() != 'whole genome' else ''),
+                            dict(step='e_compound_scan ext79', genome=G, code={f: CK.md5_of(os.path.join(_HERE, f)) for f in ('e_compound_scan.py', 'checkpoint.py', 'sizerule.py', 'layers_common.py', 'mc_tail.py')},
+                                 seeds=CK.md5_of(seedp), fasta=CK.stat_of(sc5.fasta(G)), motif_max=MMAX, ext_max=EXT, min_seed=MINSEED, scope=SCOPE.text(),
+                                 guard=MODULE_GUARD_MIN_TRACT_TO_BREAK, hashseed=os.environ.get('PYTHONHASHSEED', ''), draws=DRAWS_MODE), fresh=CK_FRESH) if EXT else None
     def _save_motif(pm):
-        CPT.save(pm[0], {nm: L[pm[1][nm]:] for nm, L in LISTS.items()})
-    for motif, rr in sorted(runs.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        (CPT_EXT if len(pm[0]) > MMAX else CPT_BASE).save(pm[0], {nm: L[pm[1][nm]:] for nm, L in LISTS.items()})
+    _work = sorted(runs.items(), key=lambda kv: (-len(kv[1]), kv[0])) + sorted(runs_ext.items(), key=lambda kv: (-len(kv[1]), kv[0])); _state_base = None
+    for _wi, (motif, rr) in enumerate(_work):
         if _pending: _save_motif(_pending); _pending = None
+        if _wi == len(runs): _state_base = rng.getstate()      # the first extension motif: the random state the baseline left is kept and put back after the loop
+        CPT = CPT_EXT if len(motif) > MMAX else CPT_BASE
         if CPT.done(motif):                               # v5.0 checkpoint: this motif finished in an earlier call
             for nm, rows_ in CPT.get(motif).items(): LISTS[nm].extend(tuple(x) for x in rows_)
             print(f'{G} ({motif})n: taken from the checkpoint ({len(CPT.get(motif)["interruptions"])} short interruptions)', flush=True); continue
@@ -554,21 +683,27 @@ for G in GEN:
             tr, cand, jx, bl = run_breaks(s, p, rots, rrots, MINTRACT)
             jc['candidates'] += len(cand); jc['recurring'] += len(jx); jc['simple_excluded'] += len(long_breaks(tr)) - len(cand)
             for k_, tb_, bb_ in module_guard(tr, jx)[1]:      # layers round 3: recurring breaks the module guard does not accept: kept with the reason
-                jc['guard_rejected'] += 1
+                jc['guard_rejected'] += 1; sd_ = break_sides(tr, k_); jc['rej_both'] += sd_[6] == 'yes'; jc['rej_either'] += sd_[7] == 'yes'; jc['rej_mean'] += sd_[8] == 'yes'
                 REJ.append((G, motif, ch, X0 + tr[k_][1], X0 + tr[k_ + 1][0], bb_, tb_, round(tb_ / bb_, 3), f'{G}_{motif}_J{rid}.{jx[k_][0]}', jx[k_][1],
                             f'recurring long break, NOT a module boundary: the module it closes holds {tb_} bp of ({motif})n, less than {MODULE_GUARD_MIN_TRACT_TO_BREAK} x the break ({bb_} bp); the tract is a part of a longer unit and the break ends the block',
-                            s[tr[k_][1]:tr[k_ + 1][0]]))
+                            s[tr[k_][1]:tr[k_ + 1][0]])
+                           + (junction_candidate_id(G, motif, s[tr[k_][1]:tr[k_ + 1][0]]), 'yes' if jx[k_][2] else 'no') + sd_[2:] + ('rejected_by_left_guard', 'UNRESOLVED',
+                              'the junction sequence recurs (kept as a junction candidate); the bridge between modules is not supported by the left-only guard; the two-sided flags are a comparison, not a rule') + two_sided(tr, k_))
             if len(cand) >= 2:                             # NEG- for fix 1: bases shuffled in place; random genome window, same offsets
                 jc['neg_candidates'] += len(cand)
                 jc['neg_shuffled'] += len(recur([(k, a_, ''.join(rng.sample(s[a_:b_], b_ - a_))) for k, a_, b_ in cand]))
                 w = rand_window(L)
                 if w and len(w) == L: jc['neg_random_candidates'] += len(cand); jc['neg_random'] += len(recur([(k, a_, w[a_:b_]) for k, a_, b_ in cand if 'N' not in w[a_:b_] and periodicity(w[a_:b_]) < SIMPLE]))
+            for row_ in breaks_over_cap(tr, bl, s, len(blocks), X0): OVR.append((G, motif, rid, ch) + row_)      # round F1c: listed, nothing else reads them (no draw, no change of a block)
             prev_end = 0
             for blk, bnd in bl:
                 bid = len(blocks); jpos = [X0 + tr[k][1] for k in bnd]
                 blocks.append(dict(bid=bid, rid=rid, chrom=ch, start0=X0 + blk[0][0], end=X0 + blk[-1][1], tracts=len(blk), subs=0, ints=0, jpos=jpos))
                 for k in bnd:
-                    g, n, iv = jx[k]; JUN.append((G, motif, bid, ch, X0 + tr[k][1], X0 + tr[k + 1][0], tr[k + 1][0] - tr[k][1], f'{G}_{motif}_J{rid}.{g}', n, 'yes' if iv else 'no', s[tr[k][1]:tr[k + 1][0]]))
+                    g, n, iv = jx[k]; sd_ = break_sides(tr, k); jc['acc_both'] += sd_[6] == 'yes'; jc['acc_either'] += sd_[7] == 'yes'; jc['acc_mean'] += sd_[8] == 'yes'
+                    JUN.append((G, motif, bid, ch, X0 + tr[k][1], X0 + tr[k + 1][0], tr[k + 1][0] - tr[k][1], f'{G}_{motif}_J{rid}.{g}', n, 'yes' if iv else 'no', s[tr[k][1]:tr[k + 1][0]])
+                               + (junction_candidate_id(G, motif, s[tr[k][1]:tr[k + 1][0]]),) + sd_[:2] + sd_[2:] + ('accepted_by_left_guard' if MODULE_GUARD_MIN_TRACT_TO_BREAK is not None else 'guard_off', 'SUPPORTED_PROVISIONAL',
+                                  'recurring junction joined into one block under the provisional left-only guard (cut not validated as a biological rule: decision EW4)') + two_sided(tr, k))
                 if blk[0][0] - prev_end > 60: outside.append((ch, X0 + prev_end, X0 + blk[0][0]))
                 prev_end = blk[-1][1]
                 for x, y in zip(blk, blk[1:]):
@@ -586,13 +721,17 @@ for G in GEN:
         pos_syn, neg_syn = syn_call(spos), syn_call(sneg)
         # layers round 3: the control the artefact needs. NEG- synthetic monomer arrays (one tract per copy, four body lengths) must give 0 module
         # boundaries; the tract-to-break ratio of every recurring break is kept for both controls, so the cut of the guard can be read off the table
-        _r = random.Random(int(hashlib.sha1(f'NEG-monomer|{G}|{motif}'.encode()).hexdigest()[:12], 16)); nm_b = nm_rec = 0; nm_ratio = []
+        _r = random.Random(int(hashlib.sha1(f'NEG-monomer|{G}|{motif}'.encode()).hexdigest()[:12], 16)); nm_b = nm_rec = 0; nm_ratio = []; nm_ratio_r = []
         for body in (60, 100, 160, 195):      # bodies well above LONG: at 45 bp a chance extension of the tract by 5 bases makes the body a short interruption (<= LONG), i.e. a (motif)n-E unit by the scan's own definition, not a negative
             sx = synthetic_monomer_array(motif, body, _r); tr_, cand_, jx_, bl_ = run_breaks(sx, p, rots, rrots, MINTRACT)
             nm_b += sum(len(b_[1]) for b_ in bl_); nm_rec += len(jx_); nm_ratio += [module_tract_bp(tr_, k_) / (tr_[k_ + 1][0] - tr_[k_][1]) for k_ in jx_]
+            nm_ratio_r += [module_tract_bp_right(tr_, k_) / (tr_[k_ + 1][0] - tr_[k_][1]) for k_ in jx_]
         tr_, cand_, jx_, bl_ = run_breaks(spos, p, rots, rrots, MINTRACT); pos_ratio = [module_tract_bp(tr_, k_) / (tr_[k_ + 1][0] - tr_[k_][1]) for k_ in jx_]
+        pos_ratio_r = [module_tract_bp_right(tr_, k_) / (tr_[k_ + 1][0] - tr_[k_][1]) for k_ in jx_]
         mrow = (f'{nm_b} boundaries in 4 arrays (recurring breaks before the guard: {nm_rec})', 'pass' if nm_b == 0 else 'FAIL', round(max(nm_ratio), 3) if nm_ratio else '', round(min(pos_ratio), 3) if pos_ratio else '',
-                MODULE_GUARD_MIN_TRACT_TO_BREAK if MODULE_GUARD_MIN_TRACT_TO_BREAK is not None else 'off', jc['guard_rejected'])
+                MODULE_GUARD_MIN_TRACT_TO_BREAK if MODULE_GUARD_MIN_TRACT_TO_BREAK is not None else 'off', jc['guard_rejected'],
+                round(max(nm_ratio_r), 3) if nm_ratio_r else '', round(min(pos_ratio_r), 3) if pos_ratio_r else '',      # EW4 (2026-11-29): the right flank in both controls, and the two-sided comparison on the real recurring breaks
+                f"both {jc['acc_both']}, either {jc['acc_either']}, mean {jc['acc_mean']} of {jc['recurring'] - jc['guard_rejected']}", f"both {jc['rej_both']}, either {jc['rej_either']}, mean {jc['rej_mean']} of {jc['guard_rejected']}", DRAWS_MODE)
         for r in ints: INT.append((G, motif, r['bid'], r['chrom'], r['start0'], r['end'], r['strand'], r['seq'], r['mod']))
         jrow = (jc['simple_excluded'], jc['candidates'], jc['recurring'], jc['neg_candidates'], jc['neg_shuffled'], jc['neg_random_candidates'], jc['neg_random'],
                 f'{pos_syn[0]} block(s), {pos_syn[1]} boundaries', 'pass' if pos_syn == (1, 5) else 'FAIL', f'{neg_syn[0]} block(s), {neg_syn[1]} boundaries', 'pass' if neg_syn == (6, 0) else 'FAIL')
@@ -669,19 +808,19 @@ for G in GEN:
             CMP.append((G, motif, bk['bid'], bk['chrom'], bk['start0'], bk['end'], bk['end'] - bk['start0'], bk['tracts'], bk['subs'], bk['ints'], len(bk['jpos']) + 1, len(bk['jpos']),
                         typ, 'compound' if typ else 'interrupted (motif)n' if bk['ints'] else 'plain (motif)n', 'telomeric' if telo else ''))
             if not typ and not jt: continue
-            row = [G, motif, bk['bid'], bk['chrom'], bk['start0'], bk['end'], len(bk['jpos']) + 1]
+            row = [G, motif, bk['bid'], bk['chrom'], bk['start0'], bk['end'], len(bk['jpos']) + 1]; how = ['', '', '', '']; emp = ['', '', '', '']      # how each of the four P values of the row was read, and its EMPIRICAL permutation P (kept beside the tail P; 2026-11-29)
             x = []
             if typ:
                 tok = tokens_of(mem, el_of); x = [t[0] for t in tok]
             sc = anc = None
             if len(x) >= MINTOK: sc, anc, aidx = collinearity(x)
             if anc is not None:
-                P, nmed = adaptive_P(sc, lambda: collinearity(rng.sample(x, len(x)))[0])
+                P, nmed = adaptive_P(sc, lambda: collinearity(rng.sample(x, len(x)))[0]); how[0] = P_INFO.get('how', ''); emp[0] = P_INFO.get('emp', '')
                 # variant order on the most common element: module = junction module (fix 1) when >= 2, else index of the anchor token before the copy
-                top = cnt.most_common(1)[0][0]; nv, obs, vmed, Pv, src = variant_order(mem, el_of, top, tok, aidx, bk['jpos'], ints, fp)
+                top = cnt.most_common(1)[0][0]; nv, obs, vmed, Pv, src = variant_order(mem, el_of, top, tok, aidx, bk['jpos'], ints, fp); how[1] = P_INFO.get('how', ''); emp[1] = P_INFO.get('emp', '')
                 row += [len(mem), len(x), anc.split('_')[-1], len(aidx), round(sc, 2), round(nmed, 2), round(P, 4), top.split('_')[-1], nv, src, obs, round(float(vmed), 1), round(Pv, 4) if obs else '']
             elif typ and bk['jpos']:                       # v3: too few tokens for the order test, but junction modules allow the variant test
-                top = cnt.most_common(1)[0][0]; nv, obs, vmed, Pv, src = variant_order(mem, el_of, top, None, None, bk['jpos'], ints, fp)
+                top = cnt.most_common(1)[0][0]; nv, obs, vmed, Pv, src = variant_order(mem, el_of, top, None, None, bk['jpos'], ints, fp); how[1] = P_INFO.get('how', ''); emp[1] = P_INFO.get('emp', '')
                 row += [len(mem), len(x)] + [''] * 5 + [top.split('_')[-1], nv, src, obs, round(float(vmed), 1), round(Pv, 4) if obs else '']
             else:
                 row += [len(mem), len(x)] + [''] * 11
@@ -696,11 +835,11 @@ for G in GEN:
                 row += [len(jt['mem']), len(jt['x']), len(jt['cset']), len(rare), ';'.join(f"{c.split('_')[-1]}:{jt['cands'][c]}:{status[c]}" for c in sorted(jt['cset'], key=lambda c: -jt['cands'][c])),
                         jt['anchor'].split('_')[-1], status[jt['anchor']], jt['modules'], round(jt['score'], 2), round(jt['null_median'], 2), round(jt['P'], 5), jt['draws']]
                 jtop = collections.Counter({c: jt['cands'][c] for c in jt['cset']}).most_common(1)[0][0]
-                nv, obs, vmed, Pv, src = variant_order(jt['mem'], lab, jtop, jt['tok'], jt['aidx'], bk['jpos'], ints, fp)
+                nv, obs, vmed, Pv, src = variant_order(jt['mem'], lab, jtop, jt['tok'], jt['aidx'], bk['jpos'], ints, fp); how[2] = jt.get('P_how', ''); how[3] = P_INFO.get('how', ''); emp[2] = jt.get('P_emp', ''); emp[3] = P_INFO.get('emp', '')
                 row += [jtop.split('_')[-1], status[jtop], nv, src, obs, round(float(vmed), 1), round(Pv, 4) if obs else '']
             else:
                 row += [''] * 19
-            TST.append(tuple(row))
+            TST.append(tuple(row + how + [round(v, 6) if v != '' else '' for v in emp]))
         jn_pass = sum(1 for j in jneg if j['P'] < 0.05)
         CTL.append((G, motif, len(seqs), len(fams), npass, len(neg), len(negf), negf_pass, len(shff), shf_pass, ry[0], round(ry[1], 1), ro[0], round(ro[1], 1)) + jrow +
                    (njoint, len(sper), len(jneg), jn_pass, round(syn_P[0], 4)) + mrow)
@@ -708,26 +847,48 @@ for G in GEN:
               f'module boundaries: {jc["recurring"]}/{jc["candidates"]} long breaks recur (NEG- shuffled {jc["neg_shuffled"]}/{jc["neg_candidates"]}, random genome {jc["neg_random"]}/{jc["neg_random_candidates"]}; POS- synthetic {pos_syn}, NEG- synthetic {neg_syn}); '
               f'joint tests {njoint} (NEG- shuffled bases: {jn_pass}/{len(jneg)} pass P < 0.05); NEG- random genome {negf_pass}/{len(negf)}, NEG- shuffled {shf_pass}/{len(shff)}; POS- young {ry}, old {ro}; {time.time() - t0:.0f}s', flush=True)
     if _pending: _save_motif(_pending); _pending = None
+    CPT = CPT_BASE
+    if _state_base is not None: rng.setstate(_state_base)
     H = dict(regions=['genome', 'motif', 'region', 'chrom', 'start0', 'end'],
              interruptions=['genome', 'motif', 'block', 'chrom', 'start0', 'end', 'flank_strand', 'sequence_motif_reading', 'module_in_block'],
              elements=['genome', 'motif', 'element', 'copies', 'reference_bp', 'reference_sequence', 'median_divergence_pct_element_columns', 'p90_divergence_pct', 'share_identical', 'blocks_with_2plus_copies', 'chromosomes', 'merged_clusters', 'chance_threshold_copies', 'rule', 'status', 'note'],
              element_copies=['genome', 'motif', 'element', 'block', 'chrom', 'start0', 'end', 'flank_strand', 'cluster', 'divergence_pct', 'variants_position_ref>alt (negative = motif side before the element, >length = after)', 'sequence_motif_reading'],
              compounds=['genome', 'motif', 'block', 'chrom', 'start0', 'end', 'length_bp', 'tracts', 'point_changes', 'short_interruptions', 'modules', 'module_boundaries', 'compound_type', 'class', 'note'],
-             module_boundaries=['genome', 'motif', 'block', 'chrom', 'start0', 'end', 'length_bp', 'junction_group', 'copies_in_group', 'inverted_match', 'sequence'],
+             module_boundaries=['genome', 'motif', 'block', 'chrom', 'start0', 'end', 'length_bp', 'junction_group', 'copies_in_group', 'inverted_match', 'sequence',
+                                'junction_candidate_id', 'tract_bp_left_module', 'tract_to_break_ratio_left', 'tract_bp_right_module', 'tract_to_break_ratio_right', 'left_tract_strand', 'right_tract_strand',      # EW4 / EW5 (added 2026-11-29)
+                                'two_sided_both_ge_cut', 'two_sided_either_ge_cut', 'two_sided_mean_ge_cut', 'guard_result', 'bridge_status', 'bridge_reason',
+                                'two_sided_ratio_min', 'two_sided_ratio_max', 'two_sided_ratio_mean'],      # author follow-up 2026-11-29: the three statistics as numbers (reading-direction free)
              tests=['genome', 'motif', 'block', 'chrom', 'start0', 'end', 'modules', 'element_copies', 'tokens', 'anchor', 'module_copies', 'collinearity', 'shuffled_median', 'P_order', 'variant_element', 'variant_element_copies', 'variant_module_source', 'same_slot_shared_variant_pairs', 'shuffled_median_pairs', 'P_variant_order',
                     'joint_copies', 'joint_tokens', 'joint_candidates', 'joint_candidates_not_above_chance', 'joint_candidates_element:copies_in_block:genome_wide_status', 'joint_anchor', 'joint_anchor_status', 'joint_module_copies', 'joint_collinearity', 'joint_shuffled_median', 'P_joint_order', 'joint_shuffles',
                     'joint_variant_element', 'joint_variant_element_status', 'joint_variant_copies', 'joint_variant_module_source', 'joint_same_slot_shared_variant_pairs', 'joint_shuffled_median_pairs', 'P_joint_variant_order',
-                    'q_order_BH', 'q_variant_order_BH', 'q_joint_order_BH', 'q_joint_variant_order_BH'],
+                    'q_order_BH', 'q_variant_order_BH', 'q_joint_order_BH', 'q_joint_variant_order_BH',
+                    'P_order_how', 'P_variant_order_how', 'P_joint_order_how', 'P_joint_variant_order_how',
+                    'P_order_empirical', 'P_variant_order_empirical', 'P_joint_order_empirical', 'P_joint_variant_order_empirical'],      # the permutation P as counted, (1 + hits) / (1 + draws) or hits / draws when resolved; the P columns hold the tail P where *_how says exp_tail      # added 2026-11-29: empirical | exp_tail(n_exc=50) | empirical_unresolved (see DRAWS_MODE)
              element_members=['genome', 'motif', 'element', 'copies', 'reference_bp', 'reference_sequence', 'member_cluster', 'member_copies', 'member_consensus', 'role', 'nested_offset_in_reference', 'nested_identity_pct'],
              cluster_members=['genome', 'motif', 'element', 'member_cluster', 'block', 'chrom', 'start0', 'end', 'flank_strand'],
              controls=['genome', 'motif', 'interruptions', 'clusters_3plus', 'elements_above_chance', 'NEG_random_genome_pieces', 'NEG_random_genome_clusters', 'NEG_random_genome_above_chance', 'NEG_shuffled_clusters', 'NEG_shuffled_above_chance', 'POS_young_recovered_of_60', 'POS_young_median_div', 'POS_old_recovered_of_60', 'POS_old_median_div',
                        'long_breaks_simple_sequence_excluded', 'long_breaks_candidates', 'long_breaks_recurring', 'NEG_breaks_candidates', 'NEG_breaks_shuffled_recurring', 'NEG_random_window_candidates', 'NEG_random_window_recurring', 'POS_synthetic_junction_array', 'POS_synthetic_result', 'NEG_synthetic_unrelated_junctions', 'NEG_synthetic_result',
                        'joint_tests', 'NEG_shuffled_blocks_with_candidates', 'NEG_shuffled_joint_tests', 'NEG_shuffled_joint_pass_P05', 'POS_synthetic_module_tokens_P',
-                       'NEG_synthetic_monomer_arrays', 'NEG_synthetic_monomer_result', 'NEG_synthetic_monomer_tract_to_break_ratio_max', 'POS_synthetic_junction_tract_to_break_ratio_min', 'module_guard_min_tract_to_break', 'long_breaks_recurring_rejected_by_guard'],
-             long_breaks_rejected=['genome', 'motif', 'chrom', 'start0', 'end', 'break_bp', 'tract_bp_of_closed_module', 'tract_to_break_ratio', 'junction_group', 'copies_in_group', 'reason', 'sequence'])
-    qo = bh([r[13] if r[13] != '' else float('nan') for r in TST]); qv = bh([r[19] if r[19] != '' else float('nan') for r in TST]); qj = bh([r[30] if r[30] != '' else float('nan') for r in TST]); qjv = bh([r[38] if r[38] != '' else float('nan') for r in TST])
-    TST = [r + tuple(round(v, 4) if v == v else '' for v in (a, b, c, d)) for r, a, b, c, d in zip(TST, qo, qv, qj, qjv)]
-    for nm, rows in dict(regions=REG, interruptions=INT, elements=ELE, element_copies=COP, compounds=CMP, tests=TST, controls=CTL, module_boundaries=JUN, element_members=MEMB, cluster_members=CMEM, long_breaks_rejected=REJ).items():
-        io.write_table(f'{OUT}/{G}_{nm}.tsv', rows, TAB.join(H[nm]))
+                       'NEG_synthetic_monomer_arrays', 'NEG_synthetic_monomer_result', 'NEG_synthetic_monomer_tract_to_break_ratio_max', 'POS_synthetic_junction_tract_to_break_ratio_min', 'module_guard_min_tract_to_break', 'long_breaks_recurring_rejected_by_guard',
+                       'NEG_synthetic_monomer_ratio_right_max', 'POS_synthetic_junction_ratio_right_min', 'accepted_breaks_passing_two_sided_rules', 'rejected_breaks_passing_two_sided_rules', 'draws_mode'],      # EW4 + permutation schedule (added 2026-11-29)
+             long_breaks_rejected=['genome', 'motif', 'chrom', 'start0', 'end', 'break_bp', 'tract_bp_of_closed_module', 'tract_to_break_ratio', 'junction_group', 'copies_in_group', 'reason', 'sequence',
+                                   'junction_candidate_id', 'inverted_match', 'tract_bp_right_module', 'tract_to_break_ratio_right', 'left_tract_strand', 'right_tract_strand',      # EW4 / EW5 (added 2026-11-29)
+                                   'two_sided_both_ge_cut', 'two_sided_either_ge_cut', 'two_sided_mean_ge_cut', 'guard_result', 'bridge_status', 'bridge_reason',
+                                   'two_sided_ratio_min', 'two_sided_ratio_max', 'two_sided_ratio_mean'],
+             long_breaks_over_cap=OVER_CAP_COLS)      # round F1c (review SAT.EW1.I011): the breaks longer than MAXJ, one row each
+    def _with_q(T_):
+        qo = bh([r[13] if r[13] != '' else float('nan') for r in T_]); qv = bh([r[19] if r[19] != '' else float('nan') for r in T_]); qj = bh([r[30] if r[30] != '' else float('nan') for r in T_]); qjv = bh([r[38] if r[38] != '' else float('nan') for r in T_])
+        return [tuple(r[:39]) + tuple(round(v, 4) if v == v else '' for v in (a, b, c, d)) + tuple(r[39:]) for r, a, b, c, d in zip(T_, qo, qv, qj, qjv)]      # the four P_*_how values of a row stand after its q values
+    # every row of every table carries its motif in column 2: rows of a motif above MMAX belong to the extension and never enter a baseline table or the baseline BH
+    _isext = lambda r: len(r[1]) > MMAX
+    ALLT = dict(regions=REG, interruptions=INT, elements=ELE, element_copies=COP, compounds=CMP, tests=TST, controls=CTL, module_boundaries=JUN, element_members=MEMB, cluster_members=CMEM, long_breaks_rejected=REJ, long_breaks_over_cap=OVR)
+    for nm, rows in ALLT.items():
+        base = [r for r in rows if not _isext(r)]
+        io.write_table(f'{OUT}/{G}_{nm}.tsv', _with_q(base) if nm == 'tests' else base, TAB.join(H[nm]))
+    if EXT:
+        for nm, rows in ALLT.items():
+            ext = [r for r in rows if _isext(r)]
+            io.write_table(f'{OUT}/{G}_ext79_{nm}.tsv', _with_q(ext) if nm == 'tests' else ext, TAB.join(H[nm]))
+        CPT_EXT.finish(); print(f'{G}: extension tables {G}_ext79_<table>.tsv written ({len(runs_ext)} motifs of {MMAX + 1}-{EXT} bp; {sum(1 for r in ELE if _isext(r))} elements, {sum(1 for r in CMP if _isext(r))} blocks); status of every row: NOT promoted until ext79_validation.tsv validates its motif length', flush=True)
     CPT.finish()
     print(f'{G} done in {time.time() - t0:.0f}s -> {OUT} (checkpoint: {len(CPT)} motifs, {CPT.new} computed in this call)', flush=True)

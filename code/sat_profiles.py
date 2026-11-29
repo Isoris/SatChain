@@ -81,7 +81,52 @@ MAT = parasail.matrix_create('ACGTN', SCORE['match'], SCORE['mismatch'])
 COMP = str.maketrans('ACGTNacgtn', 'TGCANtgcan'); BASES = 'ACGT'; STATES = 'ACGTN-'; CODE = {c: i for i, c in enumerate('ACGT')}
 GAP = 5; NCODE = 4
 METHOD = 'sat_profiles_v1 (star alignment edlib-rotation + parasail affine NW; blocks/hotspots rules of the docstring)'
-VERSION = '2026-11-27'
+VERSION = '2026-11-29'
+# ---- ADDED 2026-11-29 (decisions PR1-PR5). Every value below is a PROPOSAL (no decision fixes it); all can be set in settings.toml [profiles].
+PHASE_TOL = 1               # PR3: starts of equally good rotations within 1 bp are one phase (an indel at the cut moves the start by 1)
+ANCHOR_TOL = 2              # PR3: an anchor agrees with a rotation (or with another anchor) within 2 bp
+PHASE_AMBIG_SHARE = 0.5     # PR3: a unit is PROFILE_AVAILABLE_PHASE_AMBIGUOUS when at least half of its sampled copies have > 1 equivalent phase
+IGNORED_ANCHORS = ('N_gap', 'assembly_gap', 'monomer_cut')    # PR3 item 3: a gap or an arbitrary step-03 cut is never phase evidence
+REPCONS_DISC = 0.05         # PR1: representative- and consensus-based pair identities that differ by >= 0.05 are flagged
+HELDOUT_N = 20              # PR1 / XS6: pool copies NOT in the sample written per family as held-out copies (only when the pool is larger than the sample)
+PAIRS_N = 200               # PR5: copy pairs sampled per unit for the within-unit pairwise distance
+BOOT_N = 199; BOOT_MIN_ARRAYS = 5      # PR5: array bootstrap of the unit median (<= 499 draws: author rule 3); needs >= 5 sampled arrays
+VALID_UNIT_BP = (100, 400); VALID_MIN_SAMPLE = 60     # PR2: the range of the planted validation cells (unit length, sampled copies): outside it a profile is SUPPORTED_PROVISIONAL
+LEFT_NORM = False           # PR4: left-normalise equivalent gap placements (off: the tables of 2026-11-27 are unchanged)
+SCHEME = '5/2'              # PR4: gap open / gap extend of the default scheme (match 2, mismatch -3); recorded in every unit row. NOT a validated choice.
+
+
+def apply_config(d):
+    """settings.toml [profiles] -> the module constants (key = constant name in lower case; score_match / score_mismatch / score_open /
+    score_extend for the alignment scheme). An unknown key stops the run: a typing error must not be read as 'default'."""
+    global MAT, SCHEME
+    for k, v in d.items():
+        if k in ('named_pairs',): continue
+        if k.startswith('score_'):
+            if k[6:] not in SCORE: sys.exit(f'!! settings.toml [profiles]: unknown key {k}')
+            SCORE[k[6:]] = v; continue
+        K = k.upper()
+        if K not in globals(): sys.exit(f'!! settings.toml [profiles]: unknown key {k}')
+        globals()[K] = tuple(v) if isinstance(v, list) else v
+    MAT = parasail.matrix_create('ACGTN', SCORE['match'], SCORE['mismatch']); SCHEME = f"{SCORE['open']:g}/{SCORE['extend']:g}"
+
+
+def config():
+    try: import sc5
+    except ImportError: return {}
+    try: return dict(sc5.settings().get('profiles', {}))
+    except FileNotFoundError: return {}
+
+
+CFG = config(); apply_config(CFG)
+
+
+def scheme_text(): return f"match {SCORE['match']} mismatch {SCORE['mismatch']} gap open {SCORE['open']} extend {SCORE['extend']}" + ('; gaps left-normalised' if LEFT_NORM else '')
+def species_of(G):
+    try:
+        import sc5
+        return sc5.species(G)
+    except (ImportError, KeyError, FileNotFoundError): return G
 
 
 def rc(s): return s.translate(COMP)[::-1]
@@ -92,25 +137,92 @@ def md5i(s): return int(hashlib.md5(s.encode()).hexdigest()[:12], 16)
 def orient(ref, s, only=None):
     """strand and rotation of copy s on ref: edlib HW of ref (or its first len(s) bases when 2 len(s) < len(ref)) in the doubled copy,
     both strands (or only the strand `only`). Returns (strand '+'/'-', rotated copy, rotation offset, edit distance)."""
-    best = None
+    strand, q, k, ed, _, _ = orient_all(ref, s, only)
+    return strand, q[k:] + q[:k], k, ed
+
+
+def orient_all(ref, s, only=None):
+    """orient() with the phase evidence kept (decision PR3). Returns (strand, oriented copy NOT rotated, rotation offset, edit distance,
+    rotations, strand_tie): rotations = the distinct starts (offsets in the oriented copy) of the alignments at the best edit distance on
+    the chosen strand, starts within PHASE_TOL bp counted once, the first one = the rotation used (as before); strand_tie = the other
+    strand reaches the same edit distance (a palindromic or strand-symmetric unit). A periodic unit has several rotations: no phase is
+    unique and none is invented."""
+    best = None; eds = {}
     for strand, q in (('+', s), ('-', rc(s))):
         if only and strand != only: continue
         r = ref if 2 * len(q) >= len(ref) else ref[:len(q)]
         a = edlib.align(r, q + q, mode='HW', task='locations')
         if a['editDistance'] < 0: continue
-        if best is None or a['editDistance'] < best[3]: best = (strand, q, a['locations'][0][0] % len(q), a['editDistance'])
-    strand, q, k, ed = best
-    return strand, q[k:] + q[:k], k, ed
+        eds[strand] = a['editDistance']
+        if best is None or a['editDistance'] < best[3]: best = (strand, q, a['locations'][0][0] % len(q), a['editDistance'], a['locations'])
+    strand, q, k, ed, locs = best; n = len(q); rots = [k]
+    for x0, _ in locs:
+        v = x0 % n
+        if all(min((v - w) % n, (w - v) % n) > PHASE_TOL for w in rots): rots.append(v)
+    return strand, q, k, ed, rots, (len(eds) == 2 and eds['+'] == eds['-'])
 
 
-def nw(q, ref):
-    """parasail global affine alignment, returns the CIGAR as a list of (n, op) with op in = X I D (I = base of q only, D = ref only)"""
-    cig = parasail.nw_trace_striped_16(q, ref, SCORE['open'], SCORE['extend'], MAT).cigar.decode
+def anchored_phase(q_len, strand, rots, anchors):
+    """decision PR3: the rotation supported by independent anchors of one copy. anchors = [(type, copy_pos0, unit_col0, side)]: base
+    copy_pos0 of the copy AS STORED in step 03 is homologous to column unit_col0 (0-based) of the unit representative (a flank junction, an
+    interruption, an E-element boundary: from upstream tables, never made here). Types of IGNORED_ANCHORS are not phase evidence.
+    An anchor implies the rotation k = (position in the oriented copy - unit_col0) mod copy length.
+    Returns dict(rotation | None, phase_source, anchor_type, anchor_coordinates, left_right_concordance, anchors_ignored):
+      no usable anchor            phase_source = sequence_only (one rotation) or ambiguous (several): the unconstrained result, kept
+      anchors agree with ONE of the equally good rotations (within ANCHOR_TOL)   that rotation; junction_anchored / boundary_anchored
+      anchors disagree with each other, or with every equally good rotation      unresolved_anchor_conflict: the sequence rotation is kept"""
+    use = [a for a in anchors if a[0] not in IGNORED_ANCHORS]; ign = len(anchors) - len(use)
+    out = dict(rotation=None, phase_source='sequence_only' if len(rots) == 1 else 'ambiguous', anchor_type='', anchor_coordinates='', left_right_concordance='', anchors_ignored=ign)
+    if not use: return out
+    near = lambda a_, b_: min((a_ - b_) % q_len, (b_ - a_) % q_len) <= ANCHOR_TOL
+    ks = [((p_ if strand == '+' else q_len - 1 - p_) - c_) % q_len for _, p_, c_, _ in use]      # s[p] pairs with position len-1-p of the reverse complement
+    out['anchor_type'] = ';'.join(sorted({a[0] for a in use})); out['anchor_coordinates'] = ';'.join(f'{a[3] or "?"}:copy{a[1]}=col{a[2]}' for a in use)
+    sides = {a[3] for a in use if a[3]}
+    if not all(near(k_, ks[0]) for k_ in ks): out.update(phase_source='unresolved_anchor_conflict', left_right_concordance='conflict'); return out
+    out['left_right_concordance'] = 'concordant' if len(sides) >= 2 else 'one_side'
+    hit = [r for r in rots if near(r, ks[0])]
+    if not hit: out.update(phase_source='unresolved_anchor_conflict', left_right_concordance=out['left_right_concordance'] + ';anchor_contradicts_sequence'); return out
+    out['rotation'] = hit[0]; out['phase_source'] = 'junction_anchored' if any(a[0] in ('junction', 'interruption', 'E_boundary', 'flank') for a in use) else 'boundary_anchored'
+    return out
+
+
+_MATS = {}
+
+
+def nw(q, ref, score=None, left=None):
+    """parasail global affine alignment, returns the CIGAR as a list of (n, op) with op in = X I D (I = base of q only, D = ref only).
+    score (ADDED 2026-11-29, PR4) = dict(match, mismatch, open, extend) of another complete scheme (default: SCORE); left = left-normalise
+    equivalent gap placements (default LEFT_NORM)."""
+    sc = score or SCORE; mk = (sc['match'], sc['mismatch'])
+    mat = MAT if score is None else _MATS.get(mk) or _MATS.setdefault(mk, parasail.matrix_create('ACGTN', sc['match'], sc['mismatch']))
+    cig = parasail.nw_trace_striped_16(q, ref, int(sc['open']), int(sc['extend']), mat).cigar.decode
     if isinstance(cig, bytes): cig = cig.decode()
     out = []; num = ''
     for ch in cig:
         if ch.isdigit(): num += ch
         else: out.append((int(num), ch)); num = ''
+    return left_normalise(out, q, ref) if (LEFT_NORM if left is None else left) else out
+
+
+def left_normalise(cig, q, ref):
+    """every gap run moved to its leftmost equivalent place (the gapped bases repeat the bases before them), never across another gap:
+    a deterministic coordinate for an indel inside a repeat; it does not make the place biological. Same score, same sequences."""
+    ops = []
+    for n, op in cig: ops += [op] * n
+    x = 0; i = j = 0
+    while x < len(ops):
+        op = ops[x]
+        if op in '=X': i += 1; j += 1; x += 1; continue
+        y = x
+        while y < len(ops) and ops[y] == op: y += 1
+        ln = y - x; seq = q if op == 'I' else ref; s0 = i if op == 'I' else j; x0 = x; i0, j0 = i, j
+        while x0 > 0 and ops[x0 - 1] == '=' and seq[s0 + ln - 1] == seq[s0 - 1]:      # the base leaving the gap equals the base entering it: same alignment score
+            ops[x0 - 1] = op; ops[x0 + ln - 1] = '='; x0 -= 1; s0 -= 1; i0 -= 1; j0 -= 1
+        i = i0 + (ln if op == 'I' else 0); j = j0 + (ln if op == 'D' else 0); x = x0 + ln
+    out = []
+    for op in ops:
+        if out and out[-1][1] == op: out[-1] = (out[-1][0] + 1, op)
+        else: out.append((1, op))
     return out
 
 
@@ -273,10 +385,12 @@ def stratified(pool, key, cap, exclude=()):
     return out
 
 
-def run_unit(ref, sample, parent_ref=None):
+def run_unit(ref, sample, parent_ref=None, anchors=None, seed_key=None, heldout=()):
     """aligns the sample to ref (own coordinates), builds the profile, the consensus, realigns to the consensus; optionally aligns the
-    same copies to the parent's representative (parent coordinates). Returns dict."""
-    alns = class_strand(ref, sample)
+    same copies to the parent's representative (parent coordinates). Returns dict.
+    ADDED 2026-11-29: anchors {copy uid: [(type, copy_pos0, unit_col0, side)]} (PR3); seed_key -> pw = within-unit pairwise divergence of
+    PAIRS_N seeded copy pairs (PR5); heldout = copies NOT in the sample -> held = their (identity to consensus, identity to representative) (PR1)"""
+    alns = class_strand(ref, sample, anchors)
     P = profile(ref, alns); cons = P['consensus'] or ref
     stc = []
     for a in alns:
@@ -284,26 +398,56 @@ def run_unit(ref, sample, parent_ref=None):
         stc.append(walk(o[1], cons, nw(o[1], cons))[2])
     Pp = None
     if parent_ref is not None: Pp = profile(parent_ref, class_strand(parent_ref, sample))
-    return dict(P=P, alns=alns, stc=stc, Pp=Pp)
+    pw = []
+    if seed_key and len(alns) >= 2:
+        rnd = random.Random(md5i(f'{seed_key}|pairs')); n = len(alns); seen = set()
+        for _ in range(min(PAIRS_N, n * (n - 1) // 2) * 3):
+            i, j = rnd.randrange(n), rnd.randrange(n)
+            if i == j or (min(i, j), max(i, j)) in seen: continue
+            seen.add((min(i, j), max(i, j))); x, y = alns[i]['q'], alns[j]['q']; pw.append(edlib.align(x, y, mode='NW')['editDistance'] / max(len(x), len(y), 1))
+            if len(pw) >= PAIRS_N: break
+    held = []
+    for c in heldout:
+        oc = orient(cons, c[5]); orr = orient(ref, c[5])
+        held.append((walk(oc[1], cons, nw(oc[1], cons))[2]['identity'], walk(orr[1], ref, nw(orr[1], ref))[2]['identity']))
+    return dict(P=P, alns=alns, stc=stc, Pp=Pp, pw=pw, held=held)
 
 
-def class_strand(ref, sample):
+def class_strand(ref, sample, anchors=None):
     """step 03 orients every copy to its CLASS consensus, so the strand of a copy on the representative is a property of its class:
     each copy is oriented on its own first; a class (array, class) with >= 3 sampled copies takes the strand of the majority of its
     copies, and the copies of the other strand are realigned on that strand (flag 'class_strand_forced')."""
-    own = [orient(ref, c[5]) for c in sample]; vote = collections.defaultdict(collections.Counter)
+    own = [orient_all(ref, c[5]) for c in sample]; vote = collections.defaultdict(collections.Counter)
     for c, o in zip(sample, own): vote[(c[1], c[3])][o[0]] += 1
     alns = []
     for c, o in zip(sample, own):
         v = vote[(c[1], c[3])]; forced = False
         if sum(v.values()) >= 3:
             maj = max(v, key=lambda s: (v[s], s == '+'))
-            if o[0] != maj: o = orient(ref, c[5], only=maj); forced = True
-        a = align_copy(ref, c[5], rotated=(o[0], o[1], o[2])); a['forced'] = forced; alns.append(a)
+            if o[0] != maj: o = orient_all(ref, c[5], only=maj); forced = True
+        strand, q, k, _, rots, tie = o
+        ph = anchored_phase(len(q), strand, rots, (anchors or {}).get(c[0], []))       # PR3: an anchor can choose among equally good rotations, never invent one
+        ku = k if ph['rotation'] is None else ph['rotation']
+        a = align_copy(ref, c[5], rotated=(strand, q[ku:] + q[:ku], ku)); a['forced'] = forced
+        a.update(neq=len(rots), strand_tie=tie, rot_seq=k, phase=ph); alns.append(a)
     return alns
 
 
-def unit_summary(U, sample, extra):
+def wquant(x, w, qs=(0.25, 0.5, 0.75)):
+    """weighted quantiles (values with NaN dropped); '' when empty"""
+    v = [(a, b) for a, b in zip(x, w) if a == a and b > 0]
+    if not v: return [''] * len(qs)
+    v.sort(); tot = sum(b for _, b in v); out = []
+    for q in qs:
+        acc = 0.0
+        for a, b in v:
+            acc += b
+            if acc >= q * tot: out.append(round(float(a), 4)); break
+    return out
+
+
+def unit_summary(U, sample, extra, weights=None, seed_key=None):
+    """weights (PR2) = {(array, class): eligible copies of the class in the genome}: abundance-aware quantiles beside the structure-balanced ones"""
     P = U['P']; div = P['div']; bl = blocks(P)
     k2c = [s['k2p_cpg'] for s in U['stc']]; idc = [s['identity'] for s in U['stc']]; idr = [a['st']['identity'] for a in U['alns']]
     k2r = [a['st']['k2p'] for a in U['alns']]
@@ -333,6 +477,46 @@ def unit_summary(U, sample, extra):
     r['consensus_bp'] = len(U['P']['consensus']);
     o = orient(P['ref'], P['consensus']) if P['consensus'] else None
     r['consensus_identity_to_rep'] = round(1 - o[3] / max(len(P['ref']), 1), 4) if o else ''
+    # ---- ADDED 2026-11-29 (all after the existing columns)
+    r['scoring_scheme'] = scheme_text()
+    # PR1: the copy-derived consensus beside the representative, and where the two disagree with the share of copies behind it
+    L = P['L']; subc = [j for j in range(L) if P['cons'][j] not in ('-', P['ref'][j])]; delc = [j for j in range(L) if P['cons'][j] == '-']; insc = [j for j in range(L) if P['insf'][j] > 0.5]
+    r['consensus_id'] = f"{extra.get('unit_id', '')}|consensus"; r['representative_id'] = extra.get('unit_id', '')
+    r['consensus_quality'] = round(float((1 - div).mean()), 4)                    # mean frequency of the consensus state over the columns
+    r['rep_consensus_discordant_columns'] = len(subc) + len(delc) + len(insc); r['rep_consensus_substitution_columns'] = len(subc)
+    r['rep_consensus_length_difference_bp'] = len(P['consensus']) - L
+    r['rep_consensus_indel_support'] = ';'.join([f"{j + 1}:del:{P['gapf'][j]:.2f}" for j in delc] + [f"{j + 1}:ins{P['inslen'][j].most_common(1)[0][0]}:{P['insf'][j]:.2f}" for j in insc])
+    r['rep_consensus_discordance'] = 'yes' if (delc or insc or len(subc) > 0.02 * L) else 'no'
+    held = U.get('held') or []; r['heldout_copies'] = len(held)
+    r['heldout_identity_to_consensus_median'] = round(float(np.median([h[0] for h in held])), 4) if held else ''
+    r['heldout_identity_to_rep_median'] = round(float(np.median([h[1] for h in held])), 4) if held else ''
+    # PR3: phase evidence of the sampled copies
+    al = U['alns']; n = len(al); src = collections.Counter(a['phase']['phase_source'] for a in al) if al and 'phase' in al[0] else collections.Counter()
+    if src:
+        amb = src['ambiguous'] + src['unresolved_anchor_conflict']; anc = src['junction_anchored'] + src['boundary_anchored']
+        r['equivalent_rotations_median'] = float(np.median([a['neq'] for a in al])); r['copies_phase_ambiguous_share'] = round(amb / n, 4)
+        r['copies_strand_tie_share'] = round(sum(a['strand_tie'] for a in al) / n, 4); r['copies_anchored'] = anc; r['copies_anchor_conflict'] = src['unresolved_anchor_conflict']
+        r['copies_anchor_changed_rotation'] = sum(1 for a in al if a['rot'] != a['rot_seq']); r['anchors_ignored'] = sum(a['phase']['anchors_ignored'] for a in al)
+        r['phase_status'] = 'PROFILE_AVAILABLE_PHASE_AMBIGUOUS' if amb / n >= PHASE_AMBIG_SHARE else 'PHASE_ANCHORED' if anc / n >= 0.5 else 'PHASE_SEQUENCE_ONLY'
+    # PR2: abundance-aware quantiles (weight of a sampled copy = eligible copies of its class in the genome / sampled copies of the class)
+    if weights:
+        ns = collections.Counter((c[1], c[3]) for c in sample); w = [weights.get((c[1], c[3]), 0) / ns[(c[1], c[3])] for c in sample]
+        q1, md, q3 = wquant(k2c, w); r.update(k2p_cpg_to_consensus_abundance_weighted_q1=q1, k2p_cpg_to_consensus_abundance_weighted_median=md, k2p_cpg_to_consensus_abundance_weighted_q3=q3)
+        r['abundance_weight_max_over_min'] = round(max(w) / max(min(x for x in w if x > 0), 1e-9), 2) if any(w) else ''
+    # PR5: structural layer, pairwise divergence, array bootstrap of the median
+    tot_cols = sum(s['cols'] for s in U['stc']); r['divergent_bases_share'] = round(sum(s['subs'] + s['ins_bp'] + s['del_bp'] for s in U['stc']) / max(tot_cols, 1), 5)
+    r['substituted_bases_share'] = round(sum(s['subs'] for s in U['stc']) / max(sum(s['compared'] for s in U['stc']), 1), 5)
+    pw = U.get('pw') or []; r['pairwise_pairs'] = len(pw); r.update(qstats(pw, 'pairwise_divergence'))
+    arrs = collections.defaultdict(list)
+    for c, v in zip(sample, k2c):
+        if v == v: arrs[c[1]].append(v)
+    if seed_key and len(arrs) >= BOOT_MIN_ARRAYS:
+        rnd = random.Random(md5i(f'{seed_key}|boot')); keys = sorted(arrs); meds = []
+        for _ in range(BOOT_N):
+            pool = [v for _ in keys for v in arrs[keys[rnd.randrange(len(keys))]]]; meds.append(float(np.median(pool)))
+        lo, hi = np.quantile(meds, [0.025, 0.975]); r['k2p_cpg_median_ci95_low_array_bootstrap'] = round(float(lo), 4); r['k2p_cpg_median_ci95_high_array_bootstrap'] = round(float(hi), 4)
+        r['array_bootstrap'] = f'{BOOT_N} draws of {len(keys)} arrays (the array is the unit of replication)'
+    else: r['k2p_cpg_median_ci95_low_array_bootstrap'] = r['k2p_cpg_median_ci95_high_array_bootstrap'] = ''; r['array_bootstrap'] = f'not done: {len(arrs)} sampled arrays < {BOOT_MIN_ARRAYS}' if seed_key else 'not done'
     return r, bl
 
 
@@ -352,7 +536,9 @@ POS_COLS = ['genome', 'level', 'unit_id', 'coords', 'pos_1based', 'rep_base', 'c
             'insertion_len_median', 'insertion_len_max', 'insertion_lengths_top5', 'coverage']
 COPY_COLS = ['genome', 'level', 'unit_id', 'set', 'monomer_id', 'array_id', 'chrom', 'monomer_class', 'copy_bp', 'strand_vs_rep',
              'rotation_bp', 'identity_to_rep', 'k2p_to_rep', 'identity_to_consensus', 'subs_to_consensus', 'transitions', 'transversions',
-             'ins_events', 'ins_bp', 'del_events', 'del_bp', 'k2p_to_consensus', 'k2p_cpg_to_consensus']
+             'ins_events', 'ins_bp', 'del_events', 'del_bp', 'k2p_to_consensus', 'k2p_cpg_to_consensus',
+             # ADDED 2026-11-29 (PR3): phase evidence per copy, after every existing column
+             'n_equivalent_rotations', 'orientation_confidence', 'phase_source', 'anchor_type', 'anchor_coordinates', 'left_right_concordance', 'rotation_bp_sequence_only']
 
 
 def copy_rows(G, level, uid, sample, U):
@@ -360,7 +546,9 @@ def copy_rows(G, level, uid, sample, U):
     for c, a, s in zip(sample, U['alns'], U['stc']):
         f = lambda v: '' if v != v else round(v, 5)
         out.append([G, level, uid, c[4], c[0], c[1], c[2], c[3], len(c[5]), a['strand'], a['rot'], f(a['st']['identity']), f(a['st']['k2p']),
-                    f(s['identity']), s['subs'], s['ts'], s['tv'], s['ins_events'], s['ins_bp'], s['del_events'], s['del_bp'], f(s['k2p']), f(s['k2p_cpg'])])
+                    f(s['identity']), s['subs'], s['ts'], s['tv'], s['ins_events'], s['ins_bp'], s['del_events'], s['del_bp'], f(s['k2p']), f(s['k2p_cpg']),
+                    a['neq'], 'strand_tie' if a['strand_tie'] else 'unique' if a['neq'] == 1 else 'rotation_tie', a['phase']['phase_source'], a['phase']['anchor_type'],
+                    a['phase']['anchor_coordinates'], a['phase']['left_right_concordance'], a['rot_seq']])
     return out
 
 
@@ -371,7 +559,7 @@ def lite(P, kvals=None, hot=None, cblocks=None):
         bl = blocks(P); hot = [(b['start0'], b['end']) for b in bl if b['type'].startswith('hotspot')]
         cblocks = [(b['start0'], b['end']) for b in bl if b['type'] == 'conserved_abs']
     return dict(L=P['L'], cons=P['cons'], div=np.asarray(P['div'], float), gapf=np.asarray(P['gapf'], float), insf=np.asarray(P['insf'], float),
-                rep=P['ref'], hot=hot, cblocks=cblocks, k=[v for v in (kvals or []) if v is not None and v == v])
+                rep=P['ref'], hot=hot, cblocks=cblocks, k=[v for v in (kvals or []) if v is not None and v == v], consensus=P.get('consensus', ''))
 
 
 def col_class(da, db, ca, cb):
@@ -460,7 +648,9 @@ PAIR_COLS = ['level', 'genome_a', 'unit_a', 'genome_b', 'unit_b', 'parent', 'lin
              'shared_conserved_intervals_b', 'stretch_only_a', 'stretch_only_a_bp', 'stretch_only_a_vs_own_hotspots', 'stretch_only_b',
              'stretch_only_b_bp', 'stretch_only_b_vs_own_hotspots', 'indel_frequency_difference_a', 'indel_frequency_difference_b',
              'spearman_divergence', 'pearson_divergence', 'mean_divergence_a', 'mean_divergence_b'] + \
-            [f'k2p_cpg_{x}_{k}' for x in 'ab' for k in ('min', 'q1', 'median', 'q3', 'max')] + ['iqr_overlap', 'range_overlap', 'ks_D', 'mannwhitney_p']
+            [f'k2p_cpg_{x}_{k}' for x in 'ab' for k in ('min', 'q1', 'median', 'q3', 'max')] + ['iqr_overlap', 'range_overlap', 'ks_D', 'mannwhitney_p'] + \
+            ['consensus_identity', 'consensus_strand', 'primary_representation', 'primary_identity', 'rep_consensus_identity_difference', 'representation_discordance',
+             'species_a', 'species_b', 'comparison', 'pair_status', 'status_reason']      # ADDED 2026-11-29 (PR1, RUN1), after every existing column
 PCOL_COLS = ['level', 'unit_a', 'unit_b', 'pos_a', 'pos_b', 'state_a', 'state_b', 'div_a', 'div_b', 'gapf_a', 'gapf_b', 'insf_a', 'insf_b', 'column_class']
 
 
@@ -554,13 +744,15 @@ def sources(copies):
     return [(st, os.path.join(copies, st, '03_monomer_copies.tsv')) for st in ('existing', 'new')]
 
 
-def stream_copies(copies_dir, keys, pool=POOL, retain=None):
+def stream_copies(copies_dir, keys, pool=None, retain=None, lenref=None):
     """keys: set of (array_id, monomer_class) counted; retain: subset whose copies are kept (None = all keys; empty = count only).
     Returns pools {key: [copy tuples (uid, array, chrom, class, set, seq)]}, counts {key: [usable, all, not_resolved, truncated]}.
     Kept per class: the POOL usable copies with the lowest md5(set|monomer_id) (independent of row order)."""
     import heapq
-    retain = keys if retain is None else retain
-    heaps = collections.defaultdict(list); cnt = collections.defaultdict(lambda: [0, 0, 0, 0]); I = sys.intern
+    # counts (ADDED 2026-11-29: PR2 / PR5) [4] bp of the usable copies, [5] / [6] copies / bp usable AND within LEN_LO-LEN_HI x lenref[key]
+    # (lenref = {key: length of the family representative}; without it [5] / [6] = [0] / [4])
+    retain = keys if retain is None else retain; pool = POOL if pool is None else pool; lenref = lenref or {}
+    heaps = collections.defaultdict(list); cnt = collections.defaultdict(lambda: [0, 0, 0, 0, 0, 0, 0]); I = sys.intern
     for st, p in sources(copies_dir):
         if not os.path.exists(p): continue
         with open(p, newline='') as fh:
@@ -572,7 +764,8 @@ def stream_copies(copies_dir, keys, pool=POOL, retain=None):
                 c = cnt[k]; c[1] += 1
                 if r[iss] != 'resolved': c[2] += 1; continue
                 if r[ict] != 'complete': c[3] += 1; continue
-                c[0] += 1
+                c[0] += 1; n_ = len(r[isq]); c[4] += n_; L_ = lenref.get(k)
+                if L_ is None or LEN_LO * L_ <= n_ <= LEN_HI * L_: c[5] += 1; c[6] += n_
                 if k not in retain: continue
                 pr = -md5i(f'{st}|{r[im]}'); hp = heaps[k]
                 if len(hp) < pool: heapq.heappush(hp, (pr, r[im], I(r[ia]), I(r[ich]), I(r[ic]), I(st), r[isq].upper()))
@@ -591,7 +784,8 @@ def _wrap(j):
 def family_job(job):
     """job = dict(G, family, rep, classes [(array, class, subfamily, letter, usable)], pools {(a,c): [...]}, subreps, letreps, meta).
     Returns everything the parent writes (rows as lists / dicts)."""
-    t0 = time.time(); G = job['G']; f = job['family']; out = dict(units=[], pos=[], copies=[], blocks=[], part=[], sib=[], cons=[], kvals={}, land=[])
+    t0 = time.time(); G = job['G']; f = job['family']; out = dict(units=[], pos=[], copies=[], blocks=[], part=[], sib=[], cons=[], kvals={}, land=[], landx={}, held=[])
+    EL = job.get('elig') or job['usable']; EB = job.get('eligbp') or {}; UB = job.get('ubp') or {}; sub_of = {(a, c): s for a, c, s, l in job['classes']}
     def pool_of(clss): return [c for k in clss for c in job['pools'].get(k, [])]
     def cap_of(L): return CAP_LONG if L > LONG_BP else CAP
     def usable(clss): return sum(job['usable'].get(k, 0) for k in clss)
@@ -610,6 +804,9 @@ def family_job(job):
         meta.update(unit_bp=len(ref), unit_bp_bin=bp_bin(len(ref)), classes=len(clss), arrays=len({a for a, _ in clss}),
                     chromosomes=len({job['chrom'].get(k, '') for k in clss}), copies_usable_in_genome=usable(clss),
                     copies_not_resolved=sum(job['notres'].get(k, 0) for k in clss), copies_truncated=sum(job['trunc'].get(k, 0) for k in clss))
+        # PR2 sample accounting (ADDED 2026-11-29): what exists in the genome, what the per-class pool kept, what the cap sampled
+        meta.update(usable_bp_in_genome=sum(UB.get(k, 0) for k in clss), copies_eligible_in_genome=sum(EL.get(k, 0) for k in clss), eligible_bp_in_genome=sum(EB.get(k, 0) for k in clss),
+                    copies_in_pool=len(pool_of(clss)) if job.get('retained') else '', copies_pool_dropped=(usable(clss) - len(pool_of(clss))) if job.get('retained') else '')
         if par and mem[par] == clss and reps.get(par) == ref and par in done:
             r = dict(done[par]); r.update(meta); r['same_as'] = par[1]; out['units'].append(r)
             done[key] = r; inpar[key] = None; continue
@@ -624,9 +821,15 @@ def family_job(job):
                    f'{len(pool)} usable copies within {LEN_LO}-{LEN_HI} x unit length < {MIN_COPIES}')
             out['units'].append(dict(meta, evidence_status='NOT_TESTED', status_reason=why)); continue
         sample = stratified(pool, f'{G}|{uid}', cap_of(len(ref)))
-        pref = reps.get(par) if par else None
-        U = run_unit(ref, sample, pref)
-        r, bl = unit_summary(U, sample, meta); r['evidence_status'] = 'TESTED'; r['status_reason'] = ''
+        pref = reps.get(par) if par else None; insample = {c[0] for c in sample}
+        held = sorted((c for c in pool if c[0] not in insample), key=lambda c: md5i(f'{G}|{uid}|held|{c[0]}'))[:HELDOUT_N] if lvl == 'family' else []
+        U = run_unit(ref, sample, pref, anchors=job.get('anchors') if lvl == 'family' else None, seed_key=f'{G}|{uid}', heldout=held)      # 2026-11-30 (lane WIRING): unit_col0 of the anchor table is a column of the FAMILY representative (profile_anchors.py), so anchors enter the family-level unit only; a subfamily / letter representative in another rotation would read them wrongly
+        r, bl = unit_summary(U, sample, meta, weights={k: EL.get(k, 0) for k in clss}, seed_key=f'{G}|{uid}'); r['evidence_status'] = 'TESTED'; r['status_reason'] = ''
+        r.update(sampling_fraction=round(len(sample) / max(usable(clss), 1), 4), sampled_classes=len({(c[1], c[3]) for c in sample}), cap_used=cap_of(len(ref)), sample_seed=f'{G}|{uid}',
+                 sampled_subfamilies=len({sub_of.get((c[1], c[3]), '') for c in sample}) if lvl == 'family' else '',
+                 sampling_design='structure-balanced (round robin chromosomes > arrays > hashed copies; not proportional to abundance); abundance-weighted columns beside it',
+                 sampling_limited_by='cap' if len(pool) > len(sample) else 'copies available')
+        for c in held: out['held'].append([G, lvl, uid, c[4], c[0].split('|', 1)[1], c[1], c[2], c[5]])
         out['units'].append(r); done[key] = r
         out['pos'] += pos_rows(G, lvl, uid, 'own', U['P'])
         if U['Pp'] is not None: out['pos'] += pos_rows(G, lvl, uid, f'parent:{par[1]}', U['Pp']); inpar[key] = U['Pp']
@@ -640,6 +843,20 @@ def family_job(job):
             for v, b in zip(k2c, bps):
                 bn = 'NA' if v != v else min(int(v * 100), 100); hist[bn][0] += 1; hist[bn][1] += b
             out['land'] = [dict(bin=b, copies=v[0], bp=v[1], weight=wt) for b, v in sorted(hist.items(), key=lambda kv: (kv[0] == 'NA', kv[0] if kv[0] != 'NA' else 0))]
+            # PR5 (ADDED 2026-11-29): the same spectrum with CLASS strata weights (eligible copies / sampled copies and eligible bp / sampled bp
+            # of each class), so that a rare divergent class that the round robin over-samples does not inflate the genome estimate
+            ns = collections.Counter((c[1], c[3]) for c in sample); sbp = collections.Counter()
+            for c in sample: sbp[(c[1], c[3])] += len(c[5])
+            hx = collections.defaultdict(lambda: [0, 0, 0.0, 0.0]); wl = []
+            for c, v, b in zip(sample, k2c, bps):
+                k_ = (c[1], c[3]); wc = EL.get(k_, 0) / ns[k_]; wb = EB.get(k_, 0) / max(sbp[k_], 1); h = hx['NA' if v != v else min(int(v * 100), 100)]
+                h[0] += 1; h[1] += b; h[2] += wc; h[3] += b * wb; wl.append(wc)
+            miss = [k_ for k_ in clss if k_ not in ns]
+            out['landx'] = dict(bins=[[b, v[0], v[1], round(v[2], 2), round(v[3], 1)] for b, v in sorted(hx.items(), key=lambda kv: (kv[0] == 'NA', kv[0] if kv[0] != 'NA' else 0))],
+                                eligible_copies=sum(EL.get(k_, 0) for k_ in clss), eligible_bp=sum(EB.get(k_, 0) for k_ in clss), unsampled_class_copies=sum(EL.get(k_, 0) for k_ in miss),
+                                unsampled_class_bp=sum(EB.get(k_, 0) for k_ in miss), usable_bp=sum(UB.get(k_, 0) for k_ in clss), sampled=len(sample), sampled_bp=sum(bps), arrays=len({c[1] for c in sample}),
+                                div_num=sum(s_['subs'] + s_['ins_bp'] + s_['del_bp'] for s_ in U['stc']), div_den=sum(s_['cols'] for s_ in U['stc']),
+                                quant=wquant(k2c, wl, (0.05, 0.25, 0.5, 0.75, 0.95)), quant_sample=wquant(k2c, [1] * len(k2c), (0.05, 0.25, 0.5, 0.75, 0.95)))
         U = None
     # partitions and sibling pairs, in parent coordinates
     for plev, clev in (('family', 'subfamily'), ('subfamily', 'letter')):
@@ -686,15 +903,112 @@ def cols_of(rows, first):
 
 
 def controls_validation(dest):
-    p = os.path.join(dest, 'sat_profiles_controls.tsv')
+    """method validation of the profile method in this run. Author rule of 2026-11-29: VALIDATED only when EVERY planted POS- cell of the
+    stated range (unit length x sampled copies x feature: sat_profiles_validation_cells.tsv) is recovered in >= 0.80 of its replicates and
+    EVERY NEG- category alone is called in <= 0.05 (evidence_status.validate_cells; never pooled), and no named control fails. The 13
+    named controls alone are a smoke test (decision PR2): without the cells table the method is PROVISIONAL."""
+    import evidence_status as ES
+    p = os.path.join(dest, 'sat_profiles_controls.tsv'); pc = os.path.join(dest, 'sat_profiles_validation_cells.tsv')
     if not os.path.exists(p): return 'PROVISIONAL', 'controls not run'
     rows = rdt(p); bad = [r['control'] for r in rows if r['result'] != 'PASS']
-    return ('VALIDATED', f'{len(rows)} controls PASS') if not bad else ('FAILED_VALIDATION', 'failed: ' + ','.join(bad))
+    if bad: return 'FAILED_VALIDATION', 'failed: ' + ','.join(bad)
+    if not os.path.exists(pc): return 'PROVISIONAL', f'{len(rows)} named controls PASS (smoke test); validation cells not run'
+    cells = rdt(pc); V = ES.validate_cells([(r['cell'], int(r['recovered_or_called']), int(r['n'])) for r in cells if r['kind'] == 'POS'],
+                                           [(r['cell'], int(r['recovered_or_called']), int(r['n'])) for r in cells if r['kind'] == 'NEG'])
+    return V['validation'], f'{len(rows)} named controls PASS; cells: {V["text"]}' + ('; failing: ' + ' | '.join(V['failing'][:4]) if V['failing'] else '')
+
+
+def unit_status(r, mv, mvr):
+    """SUPPORTED only for a profile inside the validated range of a VALIDATED method (unit length VALID_UNIT_BP, sampled copies >=
+    VALID_MIN_SAMPLE: the range of the planted cells); every other measured profile is SUPPORTED_PROVISIONAL, with the reason."""
+    L = int(r.get('unit_bp') or 0); n = int(r.get('sampled_copies') or 0); inr = VALID_UNIT_BP[0] <= L <= VALID_UNIT_BP[1] and n >= VALID_MIN_SAMPLE
+    if mv == 'VALIDATED' and inr: return 'SUPPORTED', f'profile measured; controls: {mvr}'
+    why = f'method {mv}' if mv != 'VALIDATED' else f'outside the validated range (unit {VALID_UNIT_BP[0]}-{VALID_UNIT_BP[1]} bp, >= {VALID_MIN_SAMPLE} sampled copies): unit {L} bp, {n} copies'
+    return 'SUPPORTED_PROVISIONAL', f'profile measured; {why}; controls: {mvr}'
 
 
 UNIT_FIRST = ['genome', 'level', 'unit_id', 'parent_id', 'family', 'same_as', 'evidence_status', 'status_reason', 'method', 'method_validation',
               'evidence_label', 'evidence_label_share', 'size_bin_design', 'unit_bp', 'unit_bp_bin', 'genome_bp', 'genome_bp_bin', 'classes', 'arrays',
               'chromosomes', 'copies_usable_in_genome', 'copies_not_resolved', 'copies_truncated', 'copies_length_out_of_range_in_pool']
+
+
+HELD_COLS = ['genome', 'level', 'unit_id', 'set', 'monomer_id', 'array_id', 'chrom', 'sequence']
+LX_COLS = ['genome', 'species', 'scope', 'unit_id', 'hierarchy_level', 'metric', 'metric_definition', 'bin', 'numerator', 'denominator', 'value', 'weighting', 'sampled_copies',
+           'eligible_copies', 'sampled_bp', 'estimated_eligible_repeat_bp', 'unprofiled_bp', 'n_arrays', 'alignment_status', 'sampling_status', 'method_version', 'note']
+ANCHOR_COLS = ['set', 'monomer_id', 'anchor_type', 'copy_pos0', 'unit_col0']
+
+
+def read_anchors(path):
+    """decision PR3: OPTIONAL table of independent phase anchors, one row per anchor: set, monomer_id, anchor_type (junction | interruption |
+    E_boundary | flank | boundary | N_gap | assembly_gap | monomer_cut), copy_pos0 (0-based base of the copy as stored in step 03), unit_col0
+    (0-based column of the unit representative homologous to it), optional side (left | right), source, confidence. PROPOSED contract: no
+    upstream stage writes this table yet (lane F1); without it every copy is sequence_only / ambiguous, as measured. Nothing is invented here."""
+    out = collections.defaultdict(list)
+    if not path: return out
+    if not os.path.exists(path): sys.exit(f'!! anchors table {path} not found')
+    rows = rdt(path); miss = [c for c in ANCHOR_COLS if rows and c not in rows[0]]
+    if miss: sys.exit(f'!! anchors table {path}: columns missing {miss}')
+    for r in rows: out[f"{r['set']}|{r['monomer_id']}"].append((r['anchor_type'], int(r['copy_pos0']), int(r['unit_col0']), r.get('side', '')))
+    return out
+
+
+def landscape_ext(G, units, lx, denominators=''):
+    """decision PR5: the divergence landscape as a long table with the numerator, denominator and weighting of every number.
+    Family level only (a family and its subfamilies are the same copies: no parent + child double count). Metrics:
+      copy_spectrum                     sampled copies per 1 % bin of K2P-CpG to the unit consensus / sampled copies (the sample is structure-balanced)
+      copy_spectrum_abundance_weighted  the same with class strata weights (eligible copies of the class / sampled copies of the class)
+      repeat_bp_spectrum                estimated eligible repeat bp per bin = sum over sampled copies of copy length x (eligible bp of the class
+                                        / sampled bp of the class); denominator = the estimate summed over the bins (eligible PROFILED repeat bp)
+      divergent_bases                   substituted + inserted + deleted bases of the sampled copies / alignment columns (position level; a
+                                        divergent 2-kb copy is not 2 kb of substitutions)
+      copy_divergence_quantile          p05 ... p95 of K2P-CpG, abundance-weighted (sample quantiles in the note)
+      eligible_bp_not_represented       eligible bp of classes with no sampled copy (not in the spectrum)
+      usable_bp_length_out_of_range     usable bp outside LEN_LO-LEN_HI x the family representative (never profiled)
+      unprofiled                        NOT_TESTED families: their usable copies and bp, kept as UNPROFILED (never renormalised away)
+      genome scope: sums of the above; genome_context:<name> = estimated profiled bp / a denominator given with --denominators (genome, name, bp)"""
+    SP = species_of(G); rows = []; tot = collections.defaultdict(float); gb = collections.defaultdict(float)
+    def add(scope, uid, metric, d, **kw): rows.append(dict(genome=G, species=SP, scope=scope, unit_id=uid, hierarchy_level='family' if scope == 'family' else 'genome', metric=metric, metric_definition=d, method_version=VERSION, **kw))
+    for r in units:
+        if r['level'] != 'family': continue
+        f = r['unit_id']; x = lx.get(f)
+        if not x or not r['evidence_status'].startswith('SUPPORTED'):
+            add('family', f, 'unprofiled', 'usable copies and bp of a family without a profile', eligible_copies=r.get('copies_usable_in_genome', ''), unprofiled_bp=r.get('usable_bp_in_genome', ''),
+                alignment_status='NOT_TESTED', sampling_status='NOT_TESTED', note=r.get('status_reason', ''))
+            tot['unprofiled_bp'] += float(r.get('usable_bp_in_genome') or 0); tot['unprofiled_copies'] += float(r.get('copies_usable_in_genome') or 0); continue
+        ec = sum(b[3] for b in x['bins']); eb = sum(b[4] for b in x['bins']); st = dict(sampled_copies=x['sampled'], eligible_copies=x['eligible_copies'], n_arrays=x['arrays'],
+                                                                                 alignment_status=r['evidence_status'], sampling_status=r.get('sampling_limited_by', ''))
+        for b, n, bp, wc, wb in x['bins']:
+            add('family', f, 'copy_spectrum', 'sampled copies in the bin / sampled copies', bin=b, numerator=n, denominator=x['sampled'], value=round(n / x['sampled'], 5), weighting='none (structure-balanced sample)', **st)
+            add('family', f, 'copy_spectrum_abundance_weighted', 'estimated eligible copies in the bin / estimated eligible copies', bin=b, numerator=wc, denominator=round(ec, 2), value=round(wc / ec, 5) if ec else '',
+                weighting='class strata: eligible copies of the class / sampled copies of the class', **st)
+            add('family', f, 'repeat_bp_spectrum', 'estimated eligible repeat bp in the bin / estimated eligible profiled repeat bp', bin=b, numerator=wb, denominator=round(eb, 1), value=round(wb / eb, 5) if eb else '',
+                weighting='class strata: eligible bp of the class / sampled bp of the class', sampled_bp=bp, estimated_eligible_repeat_bp=wb, **st)
+            gb[b] += wb
+        add('family', f, 'divergent_bases', 'substituted + inserted + deleted bases of the sampled copies / alignment columns to the unit consensus', bin='all', numerator=x['div_num'], denominator=x['div_den'],
+            value=round(x['div_num'] / max(x['div_den'], 1), 5), weighting='sampled copies', sampled_bp=x['sampled_bp'], **st)
+        for q, v, v0 in zip(('p05', 'p25', 'p50', 'p75', 'p95'), x['quant'], x['quant_sample']):
+            add('family', f, 'copy_divergence_quantile', 'quantile of K2P-CpG to the unit consensus over copies', bin=q, value=v, weighting='class strata (abundance)', note=f'sample quantile {v0}', **st)
+        add('family', f, 'eligible_bp_not_represented', 'eligible bp of classes without a sampled copy', bin='all', numerator=x['unsampled_class_bp'], denominator=x['eligible_bp'],
+            value=round(x['unsampled_class_bp'] / max(x['eligible_bp'], 1), 5), **st)
+        add('family', f, 'usable_bp_length_out_of_range', 'usable bp outside the length range of the family representative', bin='all', numerator=x['usable_bp'] - x['eligible_bp'], denominator=x['usable_bp'],
+            value=round((x['usable_bp'] - x['eligible_bp']) / max(x['usable_bp'], 1), 5), **st)
+        tot['est_bp'] += eb; tot['notrep'] += x['unsampled_class_bp']; tot['oor'] += x['usable_bp'] - x['eligible_bp']; tot['div_num'] += x['div_num']; tot['div_den'] += x['div_den']
+    E = tot['est_bp']; allbp = E + tot['notrep'] + tot['oor'] + tot['unprofiled_bp']
+    for b in sorted(gb, key=lambda k: (k == 'NA', k if k != 'NA' else 0)):
+        add('genome', f'{G}|genome=all', 'repeat_bp_spectrum', 'estimated eligible repeat bp in the bin, summed over profiled families / the same over all bins', bin=b, numerator=round(gb[b], 1), denominator=round(E, 1),
+            value=round(gb[b] / E, 5) if E else '', weighting='class strata, summed over families (bp-weighted across families)', estimated_eligible_repeat_bp=round(gb[b], 1))
+    add('genome', f'{G}|genome=all', 'divergent_bases', 'sum over profiled families (sampled copies)', bin='all', numerator=tot['div_num'], denominator=tot['div_den'], value=round(tot['div_num'] / max(tot['div_den'], 1), 5), weighting='sampled copies')
+    for m, v, d in (('profiled_estimated_bp', E, 'estimated eligible repeat bp of the profiled families'), ('eligible_bp_not_represented', tot['notrep'], 'classes without a sampled copy'),
+                    ('usable_bp_length_out_of_range', tot['oor'], 'outside the length range'), ('unprofiled', tot['unprofiled_bp'], 'NOT_TESTED families (UNPROFILED: divergence unknown, not zero)')):
+        add('genome', f'{G}|genome=all', m, d + ' / usable satDNA copy bp of the definitions (resolved strand, complete copies)', bin='all', numerator=round(v, 1), denominator=round(allbp, 1), value=round(v / allbp, 5) if allbp else '',
+            unprofiled_bp=round(tot['unprofiled_bp'], 1) if m == 'unprofiled' else '', note='copies with unresolved strand or truncated are not in this universe (counted per unit: copies_not_resolved, copies_truncated)')
+    den = [r for r in rdt(denominators) if r.get('genome') == G] if denominators and os.path.exists(denominators) else []
+    for r in den:
+        add('genome', f'{G}|genome=all', 'genome_context:' + r['name'], 'estimated eligible profiled repeat bp / ' + r['name'], bin='all', numerator=round(E, 1), denominator=r['bp'], value=round(E / float(r['bp']), 6) if float(r['bp']) else '',
+            note='an estimate over profiled families, not an exact assembly-wide figure; the composition report holds the union coverage')
+    if not den: add('genome', f'{G}|genome=all', 'genome_context', 'estimated eligible profiled repeat bp / annotated repeat bp, non-N bp, assembly bp', bin='all', numerator=round(E, 1), alignment_status='NOT_TESTED',
+                    note='denominators not given (--denominators <tsv: genome, name, bp>): they come from the composition report (satdna_report), not from this step')
+    return rows
 
 
 def cmd_genome(a):
@@ -704,7 +1018,10 @@ def cmd_genome(a):
     for r in cls: byfam[r['family']].append(r)
     keys = {(r['array_id'], r['monomer_class']) for r in cls}
     print(f'[{G}] {len(byfam)} families, {len(keys)} classes; pass 1: counting step-03 copies ...', flush=True)
-    _, cnt = stream_copies(a.copies_dir, keys, retain=set())
+    lenref = {(r['array_id'], r['monomer_class']): len(frep.get(r['family'], '')) for r in cls if frep.get(r['family'])}
+    _, cnt = stream_copies(a.copies_dir, keys, retain=set(), lenref=lenref)
+    ubp = {k: v[4] for k, v in cnt.items()}; elig = {k: v[5] for k, v in cnt.items()}; eligbp = {k: v[6] for k, v in cnt.items()}
+    anchors = read_anchors(getattr(a, 'anchors', ''))
     print(f'[{G}] pass 1 {time.time() - t0:.0f} s; classes with usable copies: {sum(1 for v in cnt.values() if v[0])}', flush=True)
     usable = {k: v[0] for k, v in cnt.items()}; notres = {k: v[2] for k, v in cnt.items()}; trunc = {k: v[3] for k, v in cnt.items()}
     fam_usable = {f: sum(usable.get((r['array_id'], r['monomer_class']), 0) for r in rs) for f, rs in byfam.items()}
@@ -717,11 +1034,12 @@ def cmd_genome(a):
     retain = {(r['array_id'], r['monomer_class']) for f in need for r in byfam[f]}
     pools, _ = stream_copies(a.copies_dir, retain, retain=retain)
     print(f'[{G}] pass 2 {time.time() - t0:.0f} s; families to profile {len(need)} of {len(todo)} in scope; copies kept {sum(len(v) for v in pools.values())}', flush=True)
-    mv, mvr = controls_validation(a.dest)
+    mv, mvr = controls_validation(a.dest); fv = feature_validation(a.dest)
     inputs = [p for _, p in sources(a.copies_dir)]
-    params = dict(version=VERSION, code=ckp.md5_of(os.path.abspath(__file__)), cap=CAP, pool=POOL, min=MIN_COPIES, todo=ckp.md5_of_list(todo) if hasattr(ckp, 'md5_of_list') else hashlib.md5('|'.join(todo).encode()).hexdigest(),
+    params = dict(version=VERSION, code=ckp.md5_of(os.path.abspath(__file__)), cap=CAP, pool=POOL, min=MIN_COPIES, cfg=sorted((k, str(v)) for k, v in CFG.items()), scheme=scheme_text(),
+                  anchors=ckp.md5_of(a.anchors) if getattr(a, 'anchors', '') and os.path.exists(a.anchors) else '', todo=ckp.md5_of_list(todo) if hasattr(ckp, 'md5_of_list') else hashlib.md5('|'.join(todo).encode()).hexdigest(),
                   inputs=[ckp.stat_of(p) for p in inputs if os.path.exists(p)], defs=[ckp.md5_of(os.path.join(a.defs, x)) for x in ('classes_families.tsv', 'family_representatives.fa', 'subfamilies.tsv', 'letters.tsv')],
-                  evidence=ckp.stat_of(a.evidence) if a.evidence and os.path.exists(a.evidence) else '', mv=mv)
+                  evidence=ckp.stat_of(a.evidence) if a.evidence and os.path.exists(a.evidence) else '', mv=mv, fv=sorted((k_, v_[0]) for k_, v_ in fv.items()))
     cp = ckp.Checkpoint(a.dest, f'sat_profiles_{G}', params, fresh=a.fresh)
     udir = os.path.join(a.dest, '_units', G); os.makedirs(udir, exist_ok=True)
 
@@ -746,6 +1064,8 @@ def cmd_genome(a):
             for l in {x[3] for x in clss}: meta[('letter', l)] = meta_of(('letter', l), {(x[0], x[1]) for x in clss if x[3] == l})
             yield dict(G=G, family=f, rep=frep.get(f, ''), classes=clss, pools={k: pools.get(k, []) for k in kk}, subreps=subreps, letreps=letreps,
                        usable={k: usable.get(k, 0) for k in kk}, notres={k: notres.get(k, 0) for k in kk}, trunc={k: trunc.get(k, 0) for k in kk},
+                       ubp={k: ubp.get(k, 0) for k in kk}, elig={k: elig.get(k, 0) for k in kk}, eligbp={k: eligbp.get(k, 0) for k in kk}, retained=f in need,
+                       anchors={c[0]: anchors[c[0]] for k in kk for c in pools.get(k, []) if c[0] in anchors} if anchors else None,
                        chrom={(r['array_id'], r['monomer_class']): '' for r in rs}, meta=meta)
 
     # chromosome of a class = chromosome of its copies (one array = one chromosome)
@@ -757,13 +1077,13 @@ def cmd_genome(a):
     def handle(res):
         nonlocal peak, nnew
         f = res['family']
-        for nm, cols, key in (('pos', POS_COLS, 'pos'), ('copies', COPY_COLS, 'copies')):
+        for nm, cols, key in (('pos', POS_COLS, 'pos'), ('copies', COPY_COLS, 'copies'), ('held', HELD_COLS, 'held')):
             p = os.path.join(udir, f'{f}.{nm}.tsv'); tmp = p + '.tmp'
             with open(tmp, 'w', encoding='utf-8', newline='') as fh:
                 w = csv.writer(fh, delimiter=TAB, lineterminator='\n')
                 for r in res[key]: w.writerow(r)
             os.replace(tmp, p)
-        keep = {k: res[k] for k in ('units', 'blocks', 'part', 'sib', 'cons', 'kvals', 'land', 'seconds', 'rss_mb')}; keep['family'] = f
+        keep = {k: res[k] for k in ('units', 'blocks', 'part', 'sib', 'cons', 'kvals', 'land', 'landx', 'seconds', 'rss_mb')}; keep['family'] = f
         cp.save(f, keep); nnew += 1
         if isinstance(res.get('rss_mb'), float): peak = max(peak, res['rss_mb'])
     tlast = time.time()
@@ -788,24 +1108,24 @@ def cmd_genome(a):
             if time.time() - tlast > 60: tlast = time.time(); print(f'[{G}] {len(cp)} families saved, {time.time() - t0:.0f} s', flush=True)
     pools = None
     # --------------------------------------------------------------------------------------------------- final tables (sorted key order)
-    units, blk, part, sib, cons, land_f, kv = [], [], [], [], [], [], {}
+    units, blk, part, sib, cons, land_f, kv = [], [], [], [], [], [], {}; lx = {}
     secs = []
     for f in cp.keys():
         v = cp.get(f)
-        for r in v['units']: r['method'] = METHOD; r['method_validation'] = mv
+        for r in v['units']: r['method'] = METHOD; r['method_validation'] = mv; r.update({f'validation_{k_}': fv[k_][0] for k_ in FEATURES})
         for r in v['units']:
-            if r.get('evidence_status') == 'TESTED': r['evidence_status'] = 'SUPPORTED' if mv == 'VALIDATED' else 'SUPPORTED_PROVISIONAL'; r['status_reason'] = f'profile measured; controls: {mvr}'
+            if r.get('evidence_status') == 'TESTED': r['evidence_status'], r['status_reason'] = unit_status(r, mv, mvr)      # 2026-11-29: per-cell validation and its stated range (PR2)
         units += v['units']; blk += v['blocks']; part += v['part']; sib += v['sib']; cons += v['cons']; secs.append((v['seconds'], f))
         fr = next((r for r in v['units'] if r['level'] == 'family'), None)
         if fr and fr.get('evidence_status', '').startswith('SUPPORTED'):
-            kv[f] = (fr['evidence_label'], fr['unit_bp_bin'], v['kvals'].get(f, []), v['land'])
+            kv[f] = (fr['evidence_label'], fr['unit_bp_bin'], v['kvals'].get(f, []), v['land']); lx[f] = v.get('landx') or {}
     # pooled units: per evidence label, per unit-length bin, genome (no coordinates; distributions over families and over copies)
     pooled = []
     def pool_row(kind, name, fams_):
         fr = [r for r in units if r['level'] == 'family' and r['unit_id'] in fams_ and r['evidence_status'].startswith('SUPPORTED')]
         allf = [r for r in units if r['level'] == 'family' and r['unit_id'] in fams_]
         r = dict(genome=G, level=f'pooled_{kind}', unit_id=f'{G}|{kind}={name}', parent_id='', family='', same_as='', method=METHOD, method_validation=mv,
-                 evidence_status=('SUPPORTED' if mv == 'VALIDATED' else 'SUPPORTED_PROVISIONAL') if fr else 'NOT_TESTED',
+                 evidence_status=('SUPPORTED' if fr and all(x['evidence_status'] == 'SUPPORTED' for x in fr) else 'SUPPORTED_PROVISIONAL') if fr else 'NOT_TESTED',
                  status_reason=f'{len(fr)} profiled families of {len(allf)}' if fr else 'no profiled family', classes=sum(int(x['classes']) for x in allf),
                  copies_usable_in_genome=sum(int(x['copies_usable_in_genome']) for x in allf), genome_bp=sum(int(x.get('genome_bp') or 0) for x in allf))
         r['families'] = len(allf); r['families_profiled'] = len(fr)
@@ -837,10 +1157,13 @@ def cmd_genome(a):
     atomic_tsv(os.path.join(a.dest, f'sat_profiles_partition_{G}.tsv'), cols_of(part, ['genome', 'parent_level', 'parent_id', 'child_level']), part)
     atomic_tsv(os.path.join(a.dest, f'sat_profiles_siblings_{G}.tsv'), PAIR_COLS, sib)
     atomic_tsv(os.path.join(a.dest, f'sat_profiles_landscape_{G}.tsv'), ['genome', 'scope', 'scope_id', 'bin_pct', 'copies_sampled', 'bp_sampled', 'copies_scaled', 'bp_scaled'], land)
-    for nm, cols in (('positions', POS_COLS), ('copies', COPY_COLS)):
+    atomic_tsv(os.path.join(a.dest, f'sat_profiles_landscape_ext_{G}.tsv'), LX_COLS, landscape_ext(G, units, lx, getattr(a, 'denominators', '')))
+    for nm, cols in (('positions', POS_COLS), ('copies', COPY_COLS), ('heldout', HELD_COLS)):
         def gen():
             for f in cp.keys():
-                with open(os.path.join(udir, f'{f}.{"pos" if nm == "positions" else "copies"}.tsv'), encoding='utf-8', newline='') as fh:
+                pf = os.path.join(udir, f'{f}.{dict(positions="pos", copies="copies", heldout="held")[nm]}.tsv')
+                if not os.path.exists(pf): continue
+                with open(pf, encoding='utf-8', newline='') as fh:
                     for r in csv.reader(fh, delimiter=TAB): yield r
         atomic_tsv(os.path.join(a.dest, f'sat_profiles_{nm}_{G}.tsv.gz'), cols, gen(), gz=True)
     tmp = os.path.join(a.dest, f'sat_profiles_consensus_{G}.fa.tmp')
@@ -852,7 +1175,9 @@ def cmd_genome(a):
         import psutil; prss = round(psutil.Process().memory_info().rss / 1e6, 1)
     except Exception: prss = ''
     secs.sort(reverse=True)
-    run = dict(genome=G, families_in_scope=len(todo), families_total=len(byfam), units_rows=len(units), new_this_call=nnew, seconds_total=round(time.time() - t0, 1),
+    run = dict(genome=G, species=species_of(G), scoring_scheme=scheme_text(), settings_profiles=CFG, anchors_table=getattr(a, 'anchors', '') or 'none', copies_with_anchor=len(anchors),
+               validated_range=dict(unit_bp=list(VALID_UNIT_BP), min_sampled_copies=VALID_MIN_SAMPLE), method_validation_text=mvr, feature_validation={k_: list(v_) for k_, v_ in fv.items()},
+               families_in_scope=len(todo), families_total=len(byfam), units_rows=len(units), new_this_call=nnew, seconds_total=round(time.time() - t0, 1),
                parent_rss_mb_end=prss, worker_rss_mb_peak=peak, slowest_families=secs[:10], method_validation=mv, min_copies=MIN_COPIES, cap=CAP,
                scope_rule=('families ' + ','.join(a.families)) if a.families else (f'families with >= {a.min_copies} usable copies + {a.always}' if a.min_copies else 'all families'),
                family_usable_copies_hist={b: sum(1 for v in fam_usable.values() if lo <= v < hi) for b, lo, hi in (('0', 0, 1), ('1-29', 1, 30), ('30-49', 30, 50), ('50-299', 50, 300), ('>=300', 300, 1 << 60))})
@@ -889,10 +1214,10 @@ def load_lite(dest, G, wanted):
         rd = csv.reader(fh, delimiter=TAB); h = next(rd); ix = {k: i for i, k in enumerate(h)}
         for r in rd:
             if r[ix['unit_id']] in wanted and r[ix['k2p_cpg_to_consensus']] != '': ks[r[ix['unit_id']]].append(float(r[ix['k2p_cpg_to_consensus']]))
-    out = {}
+    out = {}; pc = os.path.join(dest, f'sat_profiles_consensus_{G}.fa'); cfa = read_fa(pc) if os.path.exists(pc) else {}
     for f, p in prof.items():
         out[f] = dict(L=len(p['div']), cons=''.join(p['cons']), div=np.array(p['div']), gapf=np.array(p['gapf']), insf=np.array(p['insf']), rep=''.join(p['rep']),
-                      hot=sorted(hot[f]), cblocks=sorted(cb[f]), k=ks[f])
+                      hot=sorted(hot[f]), cblocks=sorted(cb[f]), k=ks[f], consensus=cfa.get(f, ''))
     return {u: out[root(u)] for u in want0 if root(u) in out}
 
 
@@ -907,24 +1232,53 @@ NAMED = [('Gar', 'GarSat03', 'Mac', 'MacSat03'), ('Gar', 'GarSat04', 'Mac', 'Mac
          ('Gar', 'GarSat03', 'Mac', 'MacSat03.V1.L06'), ('Gar', 'GarSat03.V1.L01', 'Mac', 'MacSat03.V1.L06')]
 
 
+def named_pairs(genomes=None):
+    """the named pairs of the run: settings.toml [profiles] named_pairs = ["Gar:GarSat03|Mac:MacSat03", ...] (2026-11-29: from the config, so
+    another genome set does not fail the gate); the list NAMED above when the key is absent. Only pairs whose two genomes are in the
+    call are returned. A named unit that the definitions of this run do not hold gives a NOT_TESTED row: names are kept by sequence
+    (stable_names / famcirc), so a de novo run may or may not carry these names."""
+    cfg = CFG.get('named_pairs'); out = []
+    for x in (cfg if cfg is not None else [f'{a}:{b}|{c}:{d}' for a, b, c, d in NAMED]):
+        l, r = x.split('|'); ga, fa = l.split(':'); gb, fb = r.split(':'); out.append((ga, fa, gb, fb))
+    return [x for x in out if genomes is None or (x[0] in genomes and x[2] in genomes)]
+
+
+def genome_of_name(name, genomes):
+    hit = [G for G in genomes if name.startswith(G)]
+    return max(hit, key=len) if hit else name[:3]
+
+
 def pair_families(A, B, ida, idb, ga, gb, level, link):
+    """the per-column comparison is mapped on the alignment of the two REPRESENTATIVES (the profiles are in representative columns).
+    ADDED 2026-11-29 (decision PR1): the two copy-derived CONSENSUS sequences are aligned the same way and their identity is the primary
+    pair identity (primary_identity, primary_representation = copy_consensus); the representative identity stays in rep_identity; a
+    difference >= REPCONS_DISC or another strand is flagged (representation_discordance). No consensus on one side: the representative
+    identity is the primary one and the flag is not_tested."""
     cmap, ident, strand = rep_map(A['rep'], B['rep'])
+    ca, cb = A.get('consensus', ''), B.get('consensus', '')
     if strand == '-': B = lite_rc_states(B)
-    r, cols = compare(A, B, cmap, level, ida, idb, ga, gb, dict(parent='', link=link, rep_identity=ident, rep_strand=strand))
+    ex = dict(parent='', link=link, rep_identity=ident, rep_strand=strand, pair_status='TESTED', status_reason='')
+    if ca and cb:
+        _, cid, cst = rep_map(ca, cb)
+        ex.update(consensus_identity=cid, consensus_strand=cst, primary_representation='copy_consensus', primary_identity=cid, rep_consensus_identity_difference=round(cid - ident, 4),
+                  representation_discordance='yes' if abs(cid - ident) >= REPCONS_DISC or cst != strand else 'no')
+    else: ex.update(consensus_identity='', consensus_strand='', primary_representation='representative', primary_identity=ident, rep_consensus_identity_difference='', representation_discordance='not_tested')
+    r, cols = compare(A, B, cmap, level, ida, idb, ga, gb, ex)
     return r, cols
 
 
 def cmd_pairs(a):
-    t0 = time.time(); want = collections.defaultdict(set); pairs = []
-    def lvl(la, lb, cross):
-        return (la if la == lb else f'{la}_{lb}') + ('_cross_species' if cross else '_within_genome')
-    for ga, fa, gb, fb in NAMED: pairs.append((ga, fa, gb, fb, lvl(level_of(fa), level_of(fb), ga != gb), 'named'))
+    t0 = time.time(); want = collections.defaultdict(set); pairs = []; SP = {G: species_of(G) for G in a.genomes}
+    def comp(ga, gb): return 'within_genome' if ga == gb else 'within_species' if SP.get(ga, ga) == SP.get(gb, gb) else 'cross_species'
+    def lvl(la, lb, ga, gb):       # two assemblies of one species are 'within_species', never 'cross_species' (RUN1)
+        return (la if la == lb else f'{la}_{lb}') + '_' + comp(ga, gb)
+    for ga, fa, gb, fb in named_pairs(a.genomes): pairs.append((ga, fa, gb, fb, lvl(level_of(fa), level_of(fb), ga, gb), 'named'))
     for x in a.extra or []:
-        p, q = x.split(':'); pairs.append((p[:3], p, q[:3], q, lvl(level_of(p), level_of(q), p[:3] != q[:3]), 'extra'))
+        p, q = x.split(':'); gp, gq = genome_of_name(p, a.genomes), genome_of_name(q, a.genomes); pairs.append((gp, p, gq, q, lvl(level_of(p), level_of(q), gp, gq), 'extra'))
     if a.edges and os.path.exists(a.edges):     # every edge of the cross-species library, at every level (family, subfamily, letter)
         for r in rdt(a.edges):
             if r['genome_a'] in a.genomes and r['genome_b'] in a.genomes:
-                pairs.append((r['genome_a'], r['id_a'], r['genome_b'], r['id_b'], lvl(r['level_a'], r['level_b'], r['genome_a'] != r['genome_b']), f"xsp:{r['edge_type']}"))
+                pairs.append((r['genome_a'], r['id_a'], r['genome_b'], r['id_b'], lvl(r['level_a'], r['level_b'], r['genome_a'], r['genome_b']), f"xsp:{r['edge_type']}"))
     for G, D in zip(a.genomes, a.defs_dirs or []):
         seen = set()
         for r in rdt(os.path.join(D, 'classes_families.tsv')):
@@ -941,16 +1295,16 @@ def cmd_pairs(a):
     prof = {G: load_lite(a.dest, G, want[G]) for G in a.genomes}
     rows, crows = [], []
     for k in sorted(ded):
-        ga, fa, gb, fb, lvl, links = ded[k]; link = ';'.join(sorted(links))
+        ga, fa, gb, fb, lv, links = ded[k]; link = ';'.join(sorted(links)); sx = dict(species_a=SP.get(ga, ga), species_b=SP.get(gb, gb), comparison=comp(ga, gb))
         A = prof.get(ga, {}).get(fa); B = prof.get(gb, {}).get(fb)
-        if A is None or B is None:
-            rows.append(dict(level=lvl, genome_a=ga, unit_a=fa, genome_b=gb, unit_b=fb, link=link, parent='',
-                             rep_identity='NOT_TESTED: ' + ' and '.join(x for x, y in ((fa, A), (fb, B)) if y is None) + ' not profiled')); continue
-        r, cols = pair_families(A, B, fa, fb, ga, gb, lvl, link); rows.append(r); crows += cols
+        if A is None or B is None:      # 2026-11-29: the reason has its own columns (it was written into the numeric column rep_identity)
+            rows.append(dict(level=lv, genome_a=ga, unit_a=fa, genome_b=gb, unit_b=fb, link=link, parent='', rep_identity='', pair_status='NOT_TESTED',
+                             status_reason=' and '.join(x for x, y in ((fa, A), (fb, B)) if y is None) + ' not profiled (NOT_TESTED unit or not in the definitions of this run)', **sx)); continue
+        r, cols = pair_families(A, B, fa, fb, ga, gb, lv, link); r.update(sx); rows.append(r); crows += cols
     for G in a.genomes:
         p = os.path.join(a.dest, f'sat_profiles_siblings_{G}.tsv')
-        if os.path.exists(p): rows += rdt(p)
-    order = {'family_cross_species': 0, 'family_within_genome': 1, 'subfamily_within_family': 2, 'letter_within_subfamily': 3}
+        if os.path.exists(p): rows += [dict(r, species_a=SP[G], species_b=SP[G], comparison='within_genome', pair_status='TESTED') for r in rdt(p)]
+    order = {'family_cross_species': 0, 'family_within_species': 0.5, 'family_within_genome': 1, 'subfamily_within_family': 2, 'letter_within_subfamily': 3}
     rows.sort(key=lambda r: (order.get(r['level'], 4), r['level'], r['genome_a'], r['unit_a'], r['genome_b'], r['unit_b']))
     atomic_tsv(os.path.join(a.dest, 'sat_profiles_pairs.tsv'), PAIR_COLS, rows)
     atomic_tsv(os.path.join(a.dest, 'sat_profiles_pair_columns.tsv.gz'), PCOL_COLS, crows, gz=True)
@@ -969,17 +1323,98 @@ def mutate(s, rate, rnd, protect=None):
 def planted(seed=7, n=200, L=200):
     """POS- family: conserved block 21-60 (rate 0.005), variable block 101-140 (rate 0.30), background BG = 0.10; insertion of 6 bp
     after column 150 in 40 % of copies; deletion of columns 171-174 in 30 % of copies; random rotation; half the copies reverse-complemented"""
-    rnd = random.Random(seed); ref = ''.join(rnd.choice(BASES) for _ in range(L))
-    rate = lambda i: 0.005 if 20 <= i < 60 else 0.30 if 100 <= i < 140 else BG
+    rnd = random.Random(seed); ref = ''.join(rnd.choice(BASES) for _ in range(L)); c0, c1, v0, v1, d0, i0 = planted_layout(L)
+    rate = lambda i: 0.005 if c0 <= i < c1 else 0.30 if v0 <= i < v1 else BG
     copies = []
     for k in range(n):
         s = list(mutate(ref, rate, rnd))
-        if rnd.random() < 0.3: s[170:174] = ['', '', '', '']
-        if rnd.random() < 0.4: s[149] = s[149] + ''.join(rnd.choice(BASES) for _ in range(6))
+        if rnd.random() < 0.3: s[d0:d0 + 4] = ['', '', '', '']
+        if rnd.random() < 0.4: s[i0] = s[i0] + ''.join(rnd.choice(BASES) for _ in range(6))
         s = ''.join(s); r = rnd.randrange(len(s)); s = s[r:] + s[:r]; flip_ = rnd.random() < 0.5
         if flip_: s = rc(s)
         copies.append((f'c{k}', f'a{k % 7}', f'chr{k % 3}', 'C02' if flip_ else 'C01', 'pos', s))   # step 03: one class = one orientation
     return ref, copies
+
+
+def planted_layout(L):
+    """0-based layout of planted() scaled to the unit length (L = 200: conserved 20-60, variable 100-140, deletion 170-174, insertion after 149)"""
+    return L // 10, 3 * L // 10, L // 2, 7 * L // 10, 17 * L // 20, 3 * L // 4 - 1
+
+
+def planted_features(ref, copies):
+    """which planted features the profile recovers (the criteria of the named controls, scaled to the unit length)"""
+    L = len(ref); c0, c1, v0, v1, d0, i0 = planted_layout(L); U = run_unit(ref, copies); bl = blocks(U['P'])
+    cb = [(b['start0'], b['end']) for b in bl if b['type'] == 'conserved_abs']; vb = [(b['start0'], b['end']) for b in bl if b['type'] == 'variable_abs']
+    hs = [(b['start0'], b['end'], b['type'], b['modal_ins_len']) for b in bl if b['type'].startswith('hotspot')]
+    return dict(conserved_block=max((jacc(x, (c0, c1)) for x in cb), default=0) >= 0.8, variable_block=max((jacc(x, (v0, v1)) for x in vb), default=0) >= 0.8,
+                insertion_hotspot=any(h[2] == 'hotspot_insertion' and h[0] <= i0 + 2 and h[1] >= i0 - 1 and h[3] == 6 for h in hs),
+                deletion_hotspot=any(h[2] == 'hotspot_deletion' and h[0] <= d0 + 1 and h[1] >= d0 + 2 for h in hs),
+                consensus=orient(ref, U['P']['consensus'])[3] <= max(2, L // 100))
+
+
+def validation_cells(reps=10, lengths=None, ncopies=(60, 200), neg_reps=20, say=print):
+    """author rule of 2026-11-29 (per-cell validation): POS- cells = unit length x sampled copies x planted feature, `reps` planted
+    families each (own seed); NEG- categories = shuffled columns (any absolute block), random copies (a conserved block), uniform family
+    (an absolute block or a hotspot), neg_reps each. Rows: kind, cell, recovered_or_called, n. The stated range = the lengths and copy
+    numbers planted here (VALID_UNIT_BP, VALID_MIN_SAMPLE): nothing is claimed outside it."""
+    lengths = lengths or (VALID_UNIT_BP[0], 200, VALID_UNIT_BP[1]); rows = []
+    for L in lengths:
+        for n in ncopies:
+            got = collections.Counter()
+            for rp in range(reps):
+                ref, copies = planted(seed=1000 * L + 10 * n + rp, n=n, L=L)
+                for k, v in planted_features(ref, copies).items(): got[k] += bool(v)
+            for k in ('conserved_block', 'variable_block', 'insertion_hotspot', 'deletion_hotspot', 'consensus'):
+                rows.append(dict(kind='POS', feature=FEATURE_OF[k], cell=f'POS- unit {L} bp, {n} copies: {k}', recovered_or_called=got[k], n=reps))
+            say(f'  cells unit {L} bp, {n} copies: {dict(got)} of {reps}', flush=True)
+    ref, copies = planted(); U = run_unit(ref, copies); rnd = np.random.default_rng(11); hits = 0; R = max(50, neg_reps)
+    for _ in range(R):
+        P2 = dict(U['P']); perm = rnd.permutation(P2['L']); P2['div'] = U['P']['div'][perm]; P2['gapf'] = U['P']['gapf'][perm] * 0; P2['insf'] = U['P']['insf'][perm] * 0
+        hits += bool([b for b in blocks(P2) if b['type'] in ('conserved_abs', 'variable_abs')])
+    rows.append(dict(kind='NEG', feature='blocks', cell='NEG- shuffled columns: any absolute block', recovered_or_called=hits, n=R))
+    h1 = h2 = h3 = h4 = 0
+    for rp in range(neg_reps):
+        rr = random.Random(500 + rp); r2 = ''.join(rr.choice(BASES) for _ in range(200))
+        neg = [(f'n{i}', 'a', 'c', 'C', 'neg', ''.join(rr.choice(BASES) for _ in range(200))) for i in range(60)]
+        h1 += bool([b for b in blocks(run_unit(r2, neg)['P']) if b['type'] == 'conserved_abs'])
+        uni = []
+        for kk in range(100): s_ = mutate(r2, BG, rr); r_ = rr.randrange(len(s_)); uni.append((f'u{kk}', f'a{kk % 7}', 'chr1', 'C01', 'neg', s_[r_:] + s_[:r_]))
+        Pu = run_unit(r2, uni)['P']; bu = blocks(Pu)
+        h2 += bool([b for b in bu if b['type'] in ('conserved_abs', 'variable_abs')]); h3 += bool([b for b in bu if b['type'].startswith('hotspot')])
+        h4 += bool('-' in Pu['cons'] or (Pu['insf'] > 0.5).any())
+    rows.append(dict(kind='NEG', feature='blocks', cell='NEG- random copies: a conserved block', recovered_or_called=h1, n=neg_reps))
+    rows.append(dict(kind='NEG', feature='blocks', cell='NEG- uniform family (no block planted): an absolute block', recovered_or_called=h2, n=neg_reps))
+    rows.append(dict(kind='NEG', feature='hotspots', cell='NEG- uniform family (no indel planted): an indel hotspot', recovered_or_called=h3, n=neg_reps))
+    rows.append(dict(kind='NEG', feature='consensus', cell='NEG- uniform family (no indel planted): an indel between representative and consensus', recovered_or_called=h4, n=neg_reps))
+    return rows
+
+
+FEATURE_OF = dict(conserved_block='blocks', variable_block='blocks', insertion_hotspot='hotspots', deletion_hotspot='hotspots', consensus='consensus')
+FEATURES = ('blocks', 'hotspots', 'consensus')
+
+
+def feature_validation(dest):
+    """the per-cell rule per FEATURE GROUP of the profile (conserved / variable blocks; indel hotspots; consensus), from
+    sat_profiles_validation_cells.tsv: {feature: (validation, text)}. A unit row carries the three next to the overall method_validation,
+    so a failing hotspot rule is not read as a failing block rule, and the other way round. PROVISIONAL when the cells were not run."""
+    import evidence_status as ES
+    pc = os.path.join(dest, 'sat_profiles_validation_cells.tsv'); out = {f: ('PROVISIONAL', 'validation cells not run') for f in FEATURES}
+    if not os.path.exists(pc): return out
+    cells = rdt(pc)
+    for f in FEATURES:
+        V = ES.validate_cells([(r['cell'], int(r['recovered_or_called']), int(r['n'])) for r in cells if r['kind'] == 'POS' and r.get('feature') == f],
+                              [(r['cell'], int(r['recovered_or_called']), int(r['n'])) for r in cells if r['kind'] == 'NEG' and r.get('feature') == f])
+        out[f] = (V['validation'], V['text'] + ('; failing: ' + ' | '.join(V['failing'][:3]) if V['failing'] else ''))
+    return out
+
+
+def short_unit(period, n, rnd, sub=0.0):
+    """copies of a 24-bp unit: random 24 bp (period = 0) or a `period`-bp motif repeated; random rotation by whole bases, half reverse-complemented"""
+    unit = ''.join(rnd.choice(BASES) for _ in range(period or 24)) * (24 // (period or 24)); out = []; truth = {}
+    for k in range(n):
+        s_ = mutate(unit, sub, rnd) if sub else unit; r = rnd.randrange(24); q = s_[r:] + s_[:r]; fl = k % 2 == 1
+        uid = f'c{k}'; out.append((uid, f'a{k % 5}', 'chr1', 'C02' if fl else 'C01', 'pos', rc(q) if fl else q)); truth[uid] = (r, fl)
+    return unit, out, truth
 
 
 def jacc(a, b):
@@ -1048,45 +1483,95 @@ def cmd_controls(a):
     ok = r['stretch_only_b_bp'] == 13 and got in okk
     add('POS-pair_13bp_stretch_after_120', ok, f'only-B: {sb} ({r["stretch_only_b_bp"]} bp), strand {r["rep_strand"]}; equivalent anchors {sorted(okk)}', '13 bp in B, anchored at one of the equivalent positions')
     add('POS-pair_shared_conserved', r['shared_conserved_blocks'] >= 1, f"{r['shared_conserved_intervals_a']}", '>= 1 shared conserved block in 21-60')
+    # ---- ADDED 2026-11-29. PR1: a representative that lacks 12 bp carried by ~85 % of the copies (the MacSat03.V1.L06 pattern)
+    r1 = random.Random(21); full = ''.join(r1.choice(BASES) for _ in range(213)); lack = full[:100] + full[112:]; cps = []
+    for kk in range(160):
+        s_ = mutate(full if kk % 20 >= 3 else lack, 0.03, r1); ro = r1.randrange(len(s_)); cps.append((f'm{kk}', f'a{kk % 6}', 'chr1', 'C01', 'pos', s_[ro:] + s_[:ro]))
+    Um = run_unit(lack, cps); rm, _ = unit_summary(Um, cps, dict(unit_id='POS-M')); sup = [x.split(':') for x in rm['rep_consensus_indel_support'].split(';') if x]
+    okm = len(Um['P']['consensus']) == len(lack) + 12 and len(sup) == 1 and sup[0][1] == 'ins12' and abs(float(sup[0][2]) - 0.85) <= 0.07 and orient(full, Um['P']['consensus'])[3] <= 2
+    add('POS-consensus_restores_12bp_missing_in_representative', okm, f"consensus {len(Um['P']['consensus'])} bp vs representative {len(lack)} bp; indel support {rm['rep_consensus_indel_support']}; discordance {rm['rep_consensus_discordance']}",
+        'consensus = representative + 12 bp, one insertion column carried by about 0.85 of the copies')
+    Uu = run_unit(ref, uni); ru, _ = unit_summary(Uu, uni, dict(unit_id='NEG-U'))
+    add('NEG-uniform_family_no_rep_consensus_indel', ru['rep_consensus_indel_support'] == '' and ru['rep_consensus_discordance'] == 'no', f"indel support '{ru['rep_consensus_indel_support']}', discordant columns {ru['rep_consensus_discordant_columns']}", 'no indel column between representative and consensus')
+    # PR3: short units. A 24-bp unit with a unique phase; a 6-bp period (4 equivalent phases); anchors that resolve; anchors that conflict; gap anchors
+    r3 = random.Random(33); u24, c24, _ = short_unit(0, 80, r3, sub=0.04); U24 = run_unit(u24, c24); n1 = sum(a_['neq'] == 1 for a_ in U24['alns'])
+    add('POS-short_unit_24bp_rotation_both_strands', orient(u24, U24['P']['consensus'])[3] <= 1 and n1 >= 0.9 * len(c24), f"consensus edit distance {orient(u24, U24['P']['consensus'])[3]}; copies with one phase {n1}/{len(c24)}", 'consensus = unit (<= 1 edit); >= 90 % of copies with a unique phase')
+    up, cp_, tr = short_unit(6, 60, r3); Up = run_unit(up, cp_); rp_, _ = unit_summary(Up, cp_, dict(unit_id='NEG-P'))
+    add('NEG-periodic_unit_keeps_equivalent_phases', all(a_['neq'] == 4 for a_ in Up['alns']) and rp_['phase_status'] == 'PROFILE_AVAILABLE_PHASE_AMBIGUOUS' and rp_['copies_anchored'] == 0,
+        f"equivalent phases per copy {sorted(set(a_['neq'] for a_ in Up['alns']))}; phase_status {rp_['phase_status']}", '4 equivalent phases in every copy; no phase chosen as unique')
+    # an anchor per copy: the copy base homologous to column 0 of the unit (in the copy as stored); planted truth = the rotation r and the flip
+    def anch(uid, typ='interruption', shift=0, side='left'):
+        r_, fl = tr[uid]; p_ = (24 - r_) % 24; return (typ, (23 - p_ if fl else p_) if not shift else ((23 - p_ if fl else p_) + shift) % 24, 0, side)
+    A1 = {c[0]: [anch(c[0]), anch(c[0], 'flank', side='right')] for c in cp_}; Ua = run_unit(up, cp_, anchors=A1); ra, _ = unit_summary(Ua, cp_, dict(unit_id='POS-A'))
+    right = sum(1 for c, a_ in zip(cp_, Ua['alns']) if a_['rot'] == ((24 - tr[c[0]][0]) % 24 if not tr[c[0]][1] else a_['rot']) and a_['phase']['phase_source'] == 'junction_anchored')
+    add('POS-anchors_resolve_periodic_phase', right == len(cp_) and ra['phase_status'] == 'PHASE_ANCHORED' and orient(up, Ua['P']['consensus'])[3] == 0,
+        f"copies junction_anchored at the planted phase {right}/{len(cp_)}; phase_status {ra['phase_status']}; concordance {sorted(set(a_['phase']['left_right_concordance'] for a_ in Ua['alns']))}", 'every copy anchored at its planted phase, left and right anchors concordant')
+    A2 = {c[0]: [anch(c[0]), anch(c[0], 'flank', shift=3, side='right')] for c in cp_}; Ub = run_unit(up, cp_, anchors=A2); rb2, _ = unit_summary(Ub, cp_, dict(unit_id='NEG-C'))
+    add('NEG-conflicting_anchors_unresolved', rb2['copies_anchored'] == 0 and rb2['copies_anchor_conflict'] == len(cp_) and rb2['phase_status'] == 'PROFILE_AVAILABLE_PHASE_AMBIGUOUS',
+        f"anchored {rb2['copies_anchored']}, conflicts {rb2['copies_anchor_conflict']}, phase_status {rb2['phase_status']}", 'left and right anchors 3 bp apart: no copy anchored, all unresolved_anchor_conflict')
+    A3 = {c[0]: [anch(c[0], 'N_gap'), anch(c[0], 'monomer_cut', shift=3)] for c in cp_}; Ug = run_unit(up, cp_, anchors=A3); rg, _ = unit_summary(Ug, cp_, dict(unit_id='NEG-G'))
+    add('NEG-gap_and_cut_anchors_ignored', rg['copies_anchored'] == 0 and rg['anchors_ignored'] == 2 * len(cp_) and rg['copies_anchor_conflict'] == 0, f"anchored {rg['copies_anchored']}, ignored {rg['anchors_ignored']}", 'an N gap or an arbitrary monomer cut is never phase evidence')
+    A4 = {c[0]: [anch(c[0], shift=1)] for c in cp_}; Uc = run_unit(up, cp_, anchors={k_: [(t_, p_, c_, s_) for t_, p_, c_, s_ in v_] for k_, v_ in A4.items()})
+    A5 = {c[0]: [anch(c[0], shift=3)] for c in cp_}; Ud = run_unit(up, cp_, anchors=A5)
+    add('NEG-anchor_contradicting_every_sequence_phase', all(a_['phase']['phase_source'] == 'unresolved_anchor_conflict' and a_['rot'] == a_['rot_seq'] for a_ in Ud['alns']) and all(a_['phase']['phase_source'] == 'junction_anchored' for a_ in Uc['alns']),
+        f"3 bp off every phase: {sorted(set(a_['phase']['phase_source'] for a_ in Ud['alns']))}; 1 bp off (within ANCHOR_TOL {ANCHOR_TOL}): {sorted(set(a_['phase']['phase_source'] for a_ in Uc['alns']))}", 'an anchor 3 bp from every equally good rotation resolves nothing; the sequence rotation is kept')
     atomic_tsv(os.path.join(a.dest, 'sat_profiles_controls.tsv'), ['control', 'result', 'observed', 'expected'], rows)
+    if not getattr(a, 'no_cells', False):
+        cells = validation_cells(reps=getattr(a, 'cell_reps', 10) or 10)
+        atomic_tsv(os.path.join(a.dest, 'sat_profiles_validation_cells.tsv'), ['kind', 'feature', 'cell', 'recovered_or_called', 'n'], cells)
+        print('method validation (per cell, all features):', controls_validation(a.dest), flush=True)
+        for f, v in feature_validation(a.dest).items(): print(f'  feature {f}: {v[0]} ({v[1]})', flush=True)
     print('controls:', collections.Counter(r['result'] for r in rows), flush=True)
     return rows
 
 
 def cmd_robust(a):
-    """two disjoint samples of each named family: Spearman of the column divergence, block Jaccard, median copy divergence"""
+    """two DISJOINT deterministic samples of each named family, per sampling cap (decision PR2 D; --caps, default the cap of the run):
+    Spearman of the column divergence, block Jaccard, median copy divergence, edit distance between the two consensuses, hotspots, and
+    the share of conserved / variable columns in a neighbourhood of the thresholds (CONS_DIV 0.03 / 0.05 / 0.07, VAR_DIV 0.15 / 0.20 /
+    0.25) in both samples. A cap that the family cannot fill twice is written NOT_TESTED with the count. Runtime per row."""
     from scipy import stats
     cls, sup, frep, fams, subs, lets, ev = load_defs(a.defs, a.evidence); rows = []
+    if not a.families:      # the tool fills its own argument: the --top families by usable copies (one counting pass)
+        ak = {(r['array_id'], r['monomer_class']): r['family'] for r in cls}; _, cnt = stream_copies(a.copies_dir, set(ak), retain=set()); tot = collections.Counter()
+        for k, v in cnt.items(): tot[ak[k]] += v[0]
+        a.families = [f for f, _ in sorted(tot.items(), key=lambda kv: (-kv[1], kv[0])) if frep.get(f)][:getattr(a, 'top', 20) or 20]
+        print(f'robust: no --families given: the {len(a.families)} families with most usable copies', flush=True)
     keys = {(r['array_id'], r['monomer_class']) for r in cls if r['family'] in set(a.families)}
-    pools, _ = stream_copies(a.copies_dir, keys)
+    pools, _ = stream_copies(a.copies_dir, keys, pool=getattr(a, 'pool', None) or POOL)
     for f in a.families:
         ref = frep[f]; pool = [c for r in cls if r['family'] == f for c in pools.get((r['array_id'], r['monomer_class']), []) if LEN_LO * len(ref) <= len(c[5]) <= LEN_HI * len(ref)]
-        s1 = stratified(pool, f'{a.genome}|{f}', CAP); s2 = stratified(pool, f'{a.genome}|{f}|B', CAP, exclude=[c[0] for c in s1])
-        if len(s2) < MIN_COPIES: rows.append(dict(genome=a.genome, family=f, result='NOT_TESTED', note=f'second sample {len(s2)} < {MIN_COPIES}')); continue
-        U1 = run_unit(ref, s1); U2 = run_unit(ref, s2); b1 = blocks(U1['P']); b2 = blocks(U2['P'])
-        def cov(bl, t):
-            m = np.zeros(len(ref), bool)
-            for b in bl:
-                if b['type'] == t: m[b['start0']:b['end']] = True
-            return m
-        jc = {}
-        for t in ('conserved_abs', 'variable_abs', 'conserved_rel'):
-            x, y = cov(b1, t), cov(b2, t); jc[t] = round(float((x & y).sum() / max((x | y).sum(), 1)), 3) if (x | y).any() else ''
-        h1 = {(b['start0']) for b in b1 if b['type'].startswith('hot')}; h2 = {(b['start0']) for b in b2 if b['type'].startswith('hot')}
-        sp = stats.spearmanr(U1['P']['div'], U2['P']['div'])[0]
-        k1 = np.nanmedian([s['k2p_cpg'] for s in U1['stc']]); k2 = np.nanmedian([s['k2p_cpg'] for s in U2['stc']])
-        rows.append(dict(genome=a.genome, family=f, sample1=len(s1), sample2=len(s2), spearman_column_divergence=round(float(sp), 4),
-                         pearson_column_divergence=round(float(np.corrcoef(U1['P']['div'], U2['P']['div'])[0, 1]), 4),
-                         jaccard_conserved_abs=jc['conserved_abs'], jaccard_variable_abs=jc['variable_abs'], jaccard_conserved_rel=jc['conserved_rel'],
-                         hotspots_1=len(h1), hotspots_2=len(h2), hotspots_shared_within2=sum(1 for x in h1 if any(abs(x - y) <= 2 for y in h2)),
-                         median_k2p_cpg_1=round(float(k1), 4), median_k2p_cpg_2=round(float(k2), 4), result='PASS' if sp >= 0.8 else 'LOW'))
-        print(rows[-1], flush=True)
-    atomic_tsv(os.path.join(a.dest, f'sat_profiles_robust_{a.genome}.tsv'), cols_of(rows, ['genome', 'family', 'result']), rows)
+        for cap in (getattr(a, 'caps', None) or [CAP_LONG if len(ref) > LONG_BP else CAP]):
+            t1 = time.time(); s1 = stratified(pool, f'{a.genome}|{f}', cap); s2 = stratified(pool, f'{a.genome}|{f}|B', cap, exclude=[c[0] for c in s1])
+            if len(s2) < MIN_COPIES or len(s2) < min(cap, len(s1)):
+                rows.append(dict(genome=a.genome, family=f, cap=cap, sample1=len(s1), sample2=len(s2), result='NOT_TESTED', note=f'the pool ({len(pool)} copies) cannot fill two disjoint samples of {cap} (>= {MIN_COPIES} needed)')); continue
+            U1 = run_unit(ref, s1); U2 = run_unit(ref, s2); b1 = blocks(U1['P']); b2 = blocks(U2['P'])
+            def cov(bl, t):
+                m = np.zeros(len(ref), bool)
+                for b in bl:
+                    if b['type'] == t: m[b['start0']:b['end']] = True
+                return m
+            jc = {}
+            for t in ('conserved_abs', 'variable_abs', 'conserved_rel'):
+                x, y = cov(b1, t), cov(b2, t); jc[t] = round(float((x & y).sum() / max((x | y).sum(), 1)), 3) if (x | y).any() else ''
+            h1 = {(b['start0']) for b in b1 if b['type'].startswith('hot')}; h2 = {(b['start0']) for b in b2 if b['type'].startswith('hot')}
+            d1, d2 = U1['P']['div'], U2['P']['div']; sp = stats.spearmanr(d1, d2)[0] if d1.std() > 0 and d2.std() > 0 else float('nan')
+            k1 = np.nanmedian([s['k2p_cpg'] for s in U1['stc']]); k2 = np.nanmedian([s['k2p_cpg'] for s in U2['stc']])
+            row = dict(genome=a.genome, family=f, cap=cap, sample1=len(s1), sample2=len(s2), spearman_column_divergence='' if sp != sp else round(float(sp), 4),
+                       pearson_column_divergence=round(float(np.corrcoef(d1, d2)[0, 1]), 4) if d1.std() > 0 and d2.std() > 0 else '',
+                       jaccard_conserved_abs=jc['conserved_abs'], jaccard_variable_abs=jc['variable_abs'], jaccard_conserved_rel=jc['conserved_rel'],
+                       hotspots_1=len(h1), hotspots_2=len(h2), hotspots_shared_within2=sum(1 for x in h1 if any(abs(x - y) <= 2 for y in h2)),
+                       median_k2p_cpg_1=round(float(k1), 4), median_k2p_cpg_2=round(float(k2), 4), consensus_edit_distance_1_vs_2=orient(U1['P']['consensus'] or ref, U2['P']['consensus'] or ref)[3])
+            for nm, th, fn in [(f'share_columns_div_le_{t}', t, lambda d, t=t: float((d <= t).mean())) for t in (0.03, 0.05, 0.07)] + [(f'share_columns_div_ge_{t}', t, lambda d, t=t: float((d >= t).mean())) for t in (0.15, 0.20, 0.25)]:
+                row[nm + '_1'] = round(fn(d1), 4); row[nm + '_2'] = round(fn(d2), 4)
+            row.update(seconds=round(time.time() - t1, 2), result='PASS' if sp == sp and sp >= 0.8 else 'LOW', note='two disjoint samples; PASS = Spearman of the column divergence >= 0.8 (descriptive, not a validation)')
+            rows.append(row); print({k: row[k] for k in ('family', 'cap', 'sample1', 'sample2', 'spearman_column_divergence', 'result')}, flush=True)
+    atomic_tsv(os.path.join(a.dest, f'sat_profiles_robust_{a.genome}.tsv'), cols_of(rows, ['genome', 'family', 'cap', 'result']), rows)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); sp = ap.add_subparsers(dest='cmd', required=True)
-    c = sp.add_parser('controls'); c.add_argument('--dest', required=True)
+    c = sp.add_parser('controls'); c.add_argument('--dest', required=True); c.add_argument('--cell-reps', type=int, default=10); c.add_argument('--no-cells', action='store_true', help='named controls only (the method stays PROVISIONAL)')
     g = sp.add_parser('genome'); r = sp.add_parser('robust')
     for x in (g, r):
         x.add_argument('--genome', required=True); x.add_argument('--copies-dir', default=''); x.add_argument('--copies-files', nargs=2, metavar=('EXISTING', 'NEW'))
@@ -1094,9 +1579,14 @@ def main(argv=None):
         x.add_argument('--evidence', default=''); x.add_argument('--dest', required=True); x.add_argument('--families', nargs='*')
     g.add_argument('--min-copies', type=int, default=0); g.add_argument('--always', nargs='*', default=[]); g.add_argument('--workers', type=int, default=2)
     g.add_argument('--stop-after', type=int, default=0, help='test only: exit after N new families (simulated interruption)'); ckp.add_args(g)
-    p = sp.add_parser('pairs'); p.add_argument('--dest', required=True); p.add_argument('--genomes', nargs='+', default=['Gar', 'Mac'])
+    g.add_argument('--anchors', default='', help='optional table of phase anchors (PR3; see read_anchors)'); g.add_argument('--denominators', default='', help='optional tsv genome, name, bp (PR5 genome context)')
+    r.add_argument('--top', type=int, default=20, help='without --families: the N families with most usable copies'); r.add_argument('--caps', nargs='*', type=int, help='sampling caps to compare (PR2), e.g. 30 50 100 200 300'); r.add_argument('--pool', type=int, default=0, help='copies kept per class (default POOL)')
+    p = sp.add_parser('pairs'); p.add_argument('--dest', required=True); p.add_argument('--genomes', nargs='+', default=None, help='default: the genomes of the config (sc5.genomes())')
     p.add_argument('--defs-dirs', nargs='*'); p.add_argument('--edges', default=''); p.add_argument('--extra', nargs='*')
     a = ap.parse_args(argv)
+    if a.cmd == 'pairs' and not a.genomes:
+        import sc5
+        a.genomes = sc5.genomes()
     if a.cmd in ('genome', 'robust'):
         if a.copies_files: a.copies_dir = list(a.copies_files)
         elif not a.copies_dir: sys.exit('--copies-dir or --copies-files is needed')

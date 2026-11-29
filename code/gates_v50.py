@@ -31,6 +31,17 @@ def P(p):
 
 TILE = ('chrom', 'genomic_start_0based', 'genomic_end', 'strand', 'monomer_class')
 ACCEPT = set((os.environ.get('SATCHAIN_GATE_ACCEPT', '') + ' ' + os.environ.get('V49B_ACCEPT', '')).replace(',', ' ').split())
+ACCEPT_WHY = {}
+
+
+def load_accept(settings=None):
+    """items accepted in config/settings.toml [gates] accept = [{item, reason, by, date}] (2026-11-29): an entry without item or without a
+    reason is refused, so an acceptance is always written with its reason"""
+    try: S = sc5.settings() if settings is None else settings
+    except Exception: return
+    for e in S.get('gates', {}).get('accept', []):
+        if not isinstance(e, dict) or not str(e.get('item', '')).strip() or not str(e.get('reason', '')).strip(): raise ValueError(f'settings.toml [gates] accept: every entry needs item and reason, got {e!r}')
+        ACCEPT.add(e['item']); ACCEPT_WHY[e['item']] = '; '.join(f'{k} {e[k]}' for k in ('reason', 'by', 'date') if e.get(k))
 SETNAME = {'sat': 'existing', 'new': 'new'}
 SPLIT = False     # v5.0 (2026-11-26): the fork mode is removed; the satDNA path always holds every copy, so every baseline check is a check
 
@@ -46,12 +57,16 @@ def layout(T, key, default):
     except KeyError: return os.path.join(T, default)
 
 
+load_accept()
+
+
 class Gate:
     def __init__(self, tree, name):
         self.tree, self.name, self.lines, self.fails, self.data = tree, name, [], [], {}
         self.logdir = os.environ.get('SATCHAIN_GATE_LOGDIR') or os.path.join(tree, 'logs'); os.makedirs(self.logdir, exist_ok=True)
     def say(self, st, item, txt):
-        if st == 'FAIL' and item in ACCEPT: st = 'FAIL(ACCEPTED)'
+        if st == 'FAIL' and item in ACCEPT:
+            st = 'FAIL(ACCEPTED)'; txt += ' | accepted: ' + ACCEPT_WHY.get(item, 'environment variable SATCHAIN_GATE_ACCEPT (no reason recorded)'); self.data.setdefault('accepted', {})[item] = ACCEPT_WHY.get(item, 'environment variable')
         if st == 'FAIL': self.fails.append(item)
         l = f'{st:<5} {item} {txt}'; print(l, flush=True); self.lines.append(l)
     def check(self, ok, item, txt): self.say('PASS' if ok else 'FAIL', item, txt)
@@ -207,7 +222,9 @@ def gdefs(a):
             n9 = {k: len(rd(os.path.join(D9, f'{k}.tsv'))) for k in n}
             for k, r48 in (('families', B['fam_old']), ('subfamilies', B['sub_old']), ('letters', B['let_old'])):
                 lo, hi = 0.9 * min(r48, n9[k]), 1.1 * max(r48, n9[k])
-                g.whole(lo <= n[k] <= hi, f'gdefs_{k}_{G}', f'{k} {n[k]} (older run {r48}, previous run {n9[k]}; accepted {lo:.0f}-{hi:.0f})')
+                txt_ = f'{k} {n[k]} (older run {r48}, previous run {n9[k]}; accepted {lo:.0f}-{hi:.0f})'
+                if B.get('compare_counts') == 'info': g.say('INFO', f'gdefs_{k}_{G}', txt_ + ' | reported only: config baseline compare_counts = "info" (a de novo run or a corrected assembly is another universe; request of lane F2+F9, 2026-11-29)' + ('' if lo <= n[k] <= hi else ' | OUTSIDE the range'))
+                else: g.whole(lo <= n[k] <= hi, f'gdefs_{k}_{G}', txt_)
             xw = os.path.join(DF, G, 'name_crosswalk_v48.tsv'); kept = lambda p: sum(1 for r in rd(p) if r['status'] == 'kept')
             if os.path.exists(xw):
                 k, k9 = kept(xw), kept(os.path.join(D9, 'name_crosswalk_v48.tsv'))
@@ -374,6 +391,15 @@ def gsplit(a):
     for G in a.genomes:
         if not os.path.exists(os.path.join(a.tree, 'fork', G, 'lane_summary.tsv')): g.check(False, f'gsplit_table_{G}', 'fork/<G>/lane_summary.tsv missing (stage fork_split)'); ok = False
     if not ok: g.done()
+    # 2026-11-29 (lane F1, decision FE3): the planted-control table of the fork evidence must be complete and consistent with its own rule
+    # (every check has POS- and NEG- cells; rates and limits follow from the counts). A check that FAILED its validation is a valid table.
+    try: import fork_evidence as FE_
+    except Exception as e: FE_ = None; g.check(False, 'gsplit_validation_cells', f'fork_evidence.py could not be imported: {e!r}')
+    for G in (a.genomes if FE_ else []):
+        pv = os.path.join(a.tree, 'fork', G, 'evidence_validation_cells.tsv')
+        if not os.path.exists(pv): g.check(False, f'gsplit_validation_cells_{G}', f'{pv} missing (stage fork_evidence, controls per cell)'); continue
+        bad = FE_.check_validation_cells(pv); vr = rd(pv); st = collections.Counter(r.get('check_validation', '') for r in vr)
+        g.check(not bad, f'gsplit_validation_cells_{G}', f'{len(vr)} control cells; problems {len(bad)} {" ; ".join(bad[:4])}; rows by check validation: ' + ', '.join(f'{k or "(blank)"} {v}' for k, v in sorted(st.items())))
     # v5.0 (2026-11-26, non-exclusive fork): with fork_mode = layers NO copy leaves the satDNA path: the path tables hold every step-03 copy
     for G in a.genomes:
         for st in ('sat', 'new'):
@@ -401,6 +427,13 @@ def gxsp(a):
     for G in a.genomes:
         loc = [r['family'] for r in rd(os.path.join(DF, G, 'families.tsv'))]; c = collections.Counter(r['local_id'] for r in gids if r['genome'] == G)
         g.check(set(loc) == set(c) and all(v == 1 for v in c.values()), f'gxsp_ids_{G}', f'{len(loc)} local families, {len(c)} with a global id, {sum(1 for v in c.values() if v > 1)} with more than one')
+    # 2026-11-29 (lane F2+F9, decision XS1): both groupings are written side by side; the reading in use never hides the other
+    allf = [r for r in rd(os.path.join(lib, 'global_ids.tsv')) if r['level'] == 'family' and not r['successor']]
+    if allf and ('global_id_if_standard' in allf[0] or 'global_id_if_collinear' in allf[0]):
+        empty = {c: sum(1 for r in allf if not (r.get(c) or '').strip()) for c in ('global_id_if_standard', 'global_id_if_collinear')}
+        g.check(all('global_id_if_' + x in allf[0] for x in ('standard', 'collinear')) and not any(empty.values()), 'gxsp_both_readings', f'{len(allf)} live family rows; without a global id under the standard reading {empty["global_id_if_standard"]}, under the collinear reading {empty["global_id_if_collinear"]}')
+    else: g.say('INFO', 'gxsp_both_readings', 'global_ids.tsv has no side-by-side reading columns (library built before 2026-11-29)')
+    g.say('INFO', 'gxsp_family_review', f"{nrows(os.path.join(lib, 'family_review.tsv')) or 0} rows in family_review.tsv (families whose grouping differs between the readings or needs a decision)")
     nb = nrows(os.path.join(lib, 'bridges.tsv')) or 0
     g.say('INFO', 'gxsp_bridges', f'{nb} families link several global families closely (bridges.tsv): not merged; reconcile by decision')
     st = collections.Counter((r['genome'], r['status']) for r in gids)

@@ -15,6 +15,10 @@ q <= ALPHA and robust_share >= ROB_MIN."""
 import numpy as np
 
 NULL_N, ROB_N, ALPHA, ROB_MIN = 1000, 200, 0.05, 0.95
+# Author rule 2026-11-29 (no schedule above 499 draws without a stated reason). NULL_N = 1000 is kept, for this reason: the 1000 draws of a
+# unit are ONE numpy matrix (rng.integers of shape (1000, copies), one S_mat call): milliseconds per unit, so the three stages that call
+# test_unit (fork_evidence, e_library, e_measures) spend seconds in it; and the shift-robustness share is read against these stored nulls
+# at ALPHA = 0.05, which 499 draws would resolve to the same decision but with other values in every table of record. Not a python loop.
 MIN_OCCURRENCES = 3   # epm_modules: a unit is tested with >= 3 copies
 
 
@@ -38,7 +42,14 @@ def draw_phase(rng, n, lo, hi, N, residues, p):
     return np.sort(U - (U % p) + R, axis=1)
 
 
-def test_unit(x, lo, hi, p, rng, nulls=None):
+def test_unit(x, lo, hi, p, rng, nulls=None, min_gap=None):
+    """min_gap (2026-11-29, author follow-up on check FE1): when given, a THIRD null is drawn AFTER every draw of the test of record (so all
+    earlier values are unchanged): NEG-mingap = the same number of starts over the same span (first to last start), every start-to-start
+    distance >= min(min_gap, smallest observed distance), the rest of the span split at random among the gaps (Dirichlet). The uniform and
+    phase nulls let two starts fall anywhere; two E copies cannot be closer than one E part plus the shortest tract, and where the tracts
+    are near that minimum the forced spacing looked regular against them (planted E copies at random places: 25 of 50 called at tracts of
+    4-5 units, 0 of 28 at >= 10 units). Added keys: P_mingap, S_NEG_mingap_mean, P_module_mingap = max of the three P, robust_share_mingap
+    (shifted starts against all three nulls), min_gap_used."""
     x = np.sort(np.asarray(x)); n = len(x)
     Sobs, Mobs = S_mat(x[None, :]); Sobs = float(Sobs[0])
     if nulls is None:
@@ -56,8 +67,15 @@ def test_unit(x, lo, hi, p, rng, nulls=None):
     Pru = (1 + (Nu[None, :] >= Sr[:, None]).sum(axis=1)) / (NULL_N + 1)
     Prp = (1 + (Np[None, :] >= Sr[:, None]).sum(axis=1)) / (NULL_N + 1) if Np is not None else Pru
     rob = float(((Pru <= ALPHA) & (Prp <= ALPHA)).mean())
-    return dict(S=Sobs, M=float(Mobs[0]), P_uniform=Pu, P_phase=Pp, P_module=max(Pu, Pp), robust_share=rob,
-                S_NEG_uniform_mean=float(Nu.mean()), S_NEG_phase_mean=float(Np.mean()) if Np is not None else float('nan'), nulls=nulls)
+    out = dict(S=Sobs, M=float(Mobs[0]), P_uniform=Pu, P_phase=Pp, P_module=max(Pu, Pp), robust_share=rob,
+               S_NEG_uniform_mean=float(Nu.mean()), S_NEG_phase_mean=float(Np.mean()) if Np is not None else float('nan'), nulls=nulls)
+    if min_gap is not None and n >= 3:
+        g = float(min(min_gap, np.diff(x).min())); free = max(0.0, float(x[-1] - x[0]) - g * (n - 1))
+        G = g + rng.dirichlet(np.ones(n - 1), size=NULL_N) * free
+        Nm, _ = S_mat(np.concatenate([np.zeros((NULL_N, 1)), np.cumsum(G, axis=1)], axis=1))
+        Pm = (1 + int((Nm >= Sobs).sum())) / (NULL_N + 1); Prm = (1 + (Nm[None, :] >= Sr[:, None]).sum(axis=1)) / (NULL_N + 1)
+        out.update(P_mingap=Pm, S_NEG_mingap_mean=float(Nm.mean()), P_module_mingap=max(Pu, Pp, Pm), robust_share_mingap=float(((Pru <= ALPHA) & (Prp <= ALPHA) & (Prm <= ALPHA)).mean()), min_gap_used=g)
+    return out
 
 
 def bh(ps):

@@ -24,4 +24,5 @@ ED pointers to number (placeholders in the figure, by topic):
 
 Numbers shown in the level-2 controls are test-tree values of 2026-11-26 / 27 (not a production run): evidence labels POS- 600 / 600,
 NEG- 4 / 936; recurrence local POS- 421 / 424. Update them from the run of record before submission.
-Code: F:/data/satellite_FISH/satchain_v5.0/docs/figures/method_diagram/build_method_diagram.py (content table CONTENT at the top).
+Code: docs/figures/method_diagram/build_method_diagram.py of the SatChain repository (content table CONTENT at the top; layout presets LAYOUTS,
+page-height bound H_BOUND_MM, measured sizes in method_diagram_layout_check.tsv).

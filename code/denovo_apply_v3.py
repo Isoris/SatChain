@@ -9,7 +9,16 @@ usage: denovo_apply_v3.py <G> <denovo_v3 dir of G>"""
 import sys, os, csv, collections, shutil
 csv.field_size_limit(1 << 30)
 R = (os.environ.get('SATCHAIN_ROOT') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); G, D = sys.argv[1:3]
-O = f'{R}/out/fClaHyb_{G}_satellites'; N = f'{R}/new03_{G}'
+def sdirs(G, R):
+    """the step-03 folders (existing set, new set) of a genome, from the genome config (sc5: the prefix of the genome) and no longer a
+    fixed 'fClaHyb_<G>' (2026-11-29, RUN1: any configured genome); a genome that is not in the config keeps the old pattern"""
+    import os, sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path: sys.path.insert(0, here)      # the driver runs python -P: the script folder is not on the path
+    import sc5
+    try: return sc5.out_dir(G, R), sc5.new_dir(G, R)
+    except (KeyError, FileNotFoundError): return f'{R}/out/fClaHyb_{G}_satellites', f'{R}/new03_{G}'
+O, N = sdirs(G, R)
 def keep(p):
     if os.path.exists(p) and not os.path.exists(p + '.blast_pass3'): shutil.copy2(p, p + '.blast_pass3')
 rows = list(csv.DictReader(open(f'{D}/classes_families.tsv'), delimiter='\t')); fam = {}; let = {}; n = collections.Counter()

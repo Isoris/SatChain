@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""hor_test_planted.py (2026-11-25): second-pass check of the HOR stage with known answers, through the SAME scripts
+"""LEGACY (note of 2026-11-29, decision HOR8): this script tests the v4.x chain hor01_runs.py -> hor02_lag_mine.py -> hor03_merge.py, which
+no stage of v5.0 runs. The HOR stage of v5.0 (hor_detect_v50.py, hor_strand_v50.py, hor_units_v50.py, hor_e_reconcile.py) is tested by
+tests/test_hor_v50.py, tests/test_hor_units_v50.py, tests/test_hor_e_reconcile.py and tests/test_gaps_v50.py, whose planted arrays cover
+and extend the cases below. Kept unchanged as the baseline of the old chain; it is not part of the v5.0 control suite.
+
+hor_test_planted.py (2026-11-25): second-pass check of the HOR stage with known answers, through the SAME scripts
 (hor01 -> hor02 lag -> hor02 mine -> hor03) on a synthetic catalogue, topology and step-03 tree. No real data is read.
 
 Arrays (one per chromosome, 200 copies of 200 bp unless stated):

@@ -17,7 +17,9 @@ feature_layers_<G>.tsv   one row per feature occurrence. layer / source / id in 
   compound_module  tested block x element spans (epath/library/E_modules_tested.tsv, feature_class E_module_span) and recurring
                    junctions that passed the module guard of the scan (<G>_module_boundaries.tsv, feature_class recurring_junction)
   interruption     step-59e interruptions between runs (cat59/59e_interruptions_<G>.tsv), when present
-  gap              assembly gaps (the genome's gap BED)
+  gap              assembly gaps (the genome's gap BED). A row with N: feature_class assembly_gap. A zero-length row keeps
+                   start0 = end (bp 0): feature_class contig_join_zero_length, or zero_length_row_at_chromosome_start for a 0-0 row
+                   (2026-11-29; before, it was written as 1 bp; --joins-as-1bp gives the old rows)
   Columns: the shared key (genome, set, array_id, monomer_class, chrom, start0, end), layer, feature_id, bp, strand, feature_class, library,
   library_id, evidence_label (the feature's OWN label: a segment's label, a run's family label), evidence_label_overlap (labels of the
   class segments under the feature, '<label>:<union bp>;...'), status, motif, unit_bp, size_bin_legacy_v49, size_bin_design, source,
@@ -44,9 +46,23 @@ import checkpoint as CK          # v5.0 checkpoint (2026-11-27): unit = genome; 
 TAB = '\t'
 LAYERS = ['monomer_run', 'class_segment', 'motif_tract', 'E_element', 'compound_block', 'compound_module', 'interruption', 'gap']
 FC = LC.KEY + ['layer', 'feature_id', 'bp', 'strand', 'feature_class', 'library', 'library_id', 'evidence_label', 'evidence_label_overlap', 'status', 'motif', 'unit_bp', 'size_bin_legacy_v49',
-               'size_bin_design', 'source', 'source_row', 'detail']
-IC = ['genome', 'chrom', 'start0', 'end', 'bp', 'n_layers', 'layers', 'n_features', 'evidence_labels', 'satDNA_library_ids', 'motifs', 'E_library_ids', 'module_ids', 'feature_classes', 'array_ids']
+               'size_bin_design', 'source', 'source_row', 'detail',
+               'evidence_label_promoted', 'promotion_state']      # round F1c (2026-11-29): the PROMOTED view carried beside the observed one (added at the end; no column above changed)
+IC = ['genome', 'chrom', 'start0', 'end', 'bp', 'n_layers', 'layers', 'n_features', 'evidence_labels', 'satDNA_library_ids', 'motifs', 'E_library_ids', 'module_ids', 'feature_classes', 'array_ids',
+      'evidence_labels_promoted']      # round F1c
+# PROMOTED VIEW (round F1c; author: failed or unvalidated evidence is never promoted; an observation is never erased). This stage decides nothing, so the
+# observed columns stay what they were (evidence_label, feature_class, status) and two columns are ADDED for the readers downstream:
+#   evidence_label_promoted   class_segment: the promoted label of the class (satlib_labels/<G>/class_labels.tsv; LC.promoted_label_fallback when the class has
+#                             no row there); monomer_run: the promoted label of the family (families_labelled.tsv), else of the dominant class
+#   promotion_state           E_element / compound_module (tested span): promotion_state of its E-library entry (PROMOTED = library of record);
+#                             compound_block: promoted_class of the calibrated catalogue (CONFIRMED | NOT_PROMOTED; NOT_PROMOTED when the block is not in it)
+# Reports and consumers that state a result use these two columns; gate gpromote checks them against the gated sources (stage rejoin runs after gpromote).
 NOCLASS = 'not_classified (motif with < 3 interruptions in the scan)'
+# ---- zero-length rows of the gap BED (2026-11-29; F0 inventory, decision HOR10 context). Before, such a row was written as a 1-bp gap
+# (end = start + 1), so the gap layer held one base per contig join that is not an N. Now the row keeps start = end (bp 0) and its
+# feature_class says what it is; rows with N keep feature_class assembly_gap. The meaning of the rows is that of code/gaps.py (lane F3).
+# Way back: --joins-as-1bp (or JOINS_AS_1BP = True) writes the old 1-bp rows with feature_class assembly_gap.
+GAP_JOIN = 'contig_join_zero_length'; GAP_START_ROW = 'zero_length_row_at_chromosome_start'; JOINS_AS_1BP = False
 
 
 def lgkey(c):
@@ -78,7 +94,8 @@ def intervals(G, feats):
                    tuple(sorted({x for f in A if f['layer'] in ('E_element', 'compound_block') and f['library_id'] for x in f['library_id'].split(';') if '_E_' in x})),
                    tuple(sorted({f['library_id'] for f in A if f['layer'] == 'compound_module' and f['library_id']})),
                    tuple(sorted({f"{f['layer']}:{f['feature_class']}" for f in A if f['feature_class']})),
-                   tuple(sorted({x for f in A for x in str(f['array_id']).split(';') if x and not x.startswith('...')})))
+                   tuple(sorted({x for f in A for x in str(f['array_id']).split(';') if x and not x.startswith('...')})),
+                   tuple(sorted({f.get('evidence_label_promoted') for f in A if f['layer'] in ('class_segment', 'monomer_run') and f.get('evidence_label_promoted')})))
             if cur and cur['sig'] == sig and cur['end'] == prev: cur['end'] = pos; cur['ids'] |= active
             else: cur = dict(sig=sig, start0=prev, end=pos, ids=set(active)); out.append(cur)
         while k < len(ev) and ev[k][0] == pos:
@@ -88,7 +105,7 @@ def intervals(G, feats):
         prev = pos
     J = lambda v: ';'.join(v); ch = feats[0]['chrom'] if feats else ''
     return [dict(genome=G, chrom=ch, start0=c['start0'], end=c['end'], bp=c['end'] - c['start0'], n_layers=len(c['sig'][0]), layers=J(c['sig'][0]), n_features=len(c['ids']), evidence_labels=J(c['sig'][1]),
-                 satDNA_library_ids=J(c['sig'][2]), motifs=J(c['sig'][3]), E_library_ids=J(c['sig'][4]), module_ids=J(c['sig'][5]), feature_classes=J(c['sig'][6]), array_ids=J(c['sig'][7])) for c in out]
+                 satDNA_library_ids=J(c['sig'][2]), motifs=J(c['sig'][3]), E_library_ids=J(c['sig'][4]), module_ids=J(c['sig'][5]), feature_classes=J(c['sig'][6]), array_ids=J(c['sig'][7]), evidence_labels_promoted=J(c['sig'][8])) for c in out]
 
 
 class Spool:
@@ -118,7 +135,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--genomes', nargs='*'); ap.add_argument('--run', default=''); ap.add_argument('--out', default='')
     for k in ('cat', 'fork-root', 'seeds-root', 'compounds', 'elib', 'labels', 'defs'): ap.add_argument('--' + k, default='')
-    CK.add_args(ap); LC.add_scope_args(ap); a = ap.parse_args(); R = LC.norm(a.run or sc5.run_root()); GEN = a.genomes or sc5.genomes(); scope = LC.Scope(a.chrom, a.region); t00 = time.time()
+    ap.add_argument('--joins-as-1bp', action='store_true', help='old behaviour: a zero-length row of the gap BED is written as a 1-bp assembly_gap row')
+    global JOINS_AS_1BP
+    CK.add_args(ap); LC.add_scope_args(ap); a = ap.parse_args(); JOINS_AS_1BP = JOINS_AS_1BP or a.joins_as_1bp; R = LC.norm(a.run or sc5.run_root()); GEN = a.genomes or sc5.genomes(); scope = LC.Scope(a.chrom, a.region); t00 = time.time()
     OUT = a.out or f'{R}/rejoin'; CAT = a.cat or f'{R}/run/cat59'; FR = a.fork_root or f'{R}/fork'; SR = a.seeds_root or FR; CP = a.compounds or f'{R}/epath/compounds'; EL = a.elib or f'{R}/epath/library'
     LB = a.labels or f'{R}/satlib_labels'
     try: DF = a.defs or sc5.path('defs_final')
@@ -152,17 +171,22 @@ def main():
             print(f'{G}: checkpoint entry not used: a table is missing or changed since; the genome is done again', flush=True)
         n_src0 = len(SRC.rows)
         t0 = time.time(); SP = Spool(os.path.join(OUT, f'_spool_{G}')); NW = collections.Counter()
-        def add(layer, fid, chrom, s, e, **kw):
+        def add(layer, fid, chrom, s, e, scope_end=None, **kw):
             s, e = int(s), int(e)
-            if not scope.has(chrom, s, e): return False
+            if not scope.has(chrom, s, e if scope_end is None else scope_end): return False      # scope_end: a zero-length row is tested as the 1-bp point it sits on (same rule as gate grejoin)
             r = dict(genome=G, layer=layer, feature_id=fid, chrom=chrom, start0=s, end=e, bp=e - s); r.update(kw); SP.add(r); return True
         # ---- class labels and families
         state, ECL = LC.load_classes(os.path.join(FR, G), G)
-        fam_of = {}; fam_lab = {}
+        fam_of = {}; fam_lab = {}; cls_plab = {}; fam_plab = {}      # round F1c: the promoted labels of satlib_labels, carried beside the observed ones
+        plab = lambda k, lab: cls_plab[k] if k in cls_plab else LC.promoted_label_fallback(lab)
         pl = os.path.join(LB, G, 'class_labels.tsv'); pfl = os.path.join(LB, G, 'families_labelled.tsv'); pcf = os.path.join(DF, G, 'classes_families.tsv') if DF else ''
         if os.path.exists(pl):
-            for r in stream(pl): fam_of[(r['set'], r['array_id'], r['monomer_class'])] = r['family']
-            for r in stream(pfl): fam_lab[r['family']] = r['evidence_label']
+            for r in stream(pl):
+                fam_of[(r['set'], r['array_id'], r['monomer_class'])] = r['family']
+                if r.get('evidence_label_promoted'): cls_plab[(r['set'], r['array_id'], r['monomer_class'])] = r['evidence_label_promoted']
+            for r in stream(pfl):
+                fam_lab[r['family']] = r['evidence_label']
+                if r.get('evidence_label_promoted'): fam_plab[r['family']] = r['evidence_label_promoted']
             SRC.add(G, 'satDNA library: families_labelled', pfl, rows_in_file=len(fam_lab)); SRC.add(G, 'satDNA library: class_labels', pl, rows_in_file=len(fam_of))
         else:
             SRC.add(G, 'satDNA library: families_labelled', pfl, note='stage satlib_labels not run: a run has no family evidence label (class label used when the class is found)')
@@ -175,7 +199,7 @@ def main():
         for r in segs:
             nf += 1; k = (r['set'], r['array_id'], r['monomer_class']); pm = r.get('primitive_motif') or ''
             n += add('class_segment', r.get('segment_id') or f"{G}_CSEG{r['file_row']:07d}", r['chrom'], r['start0'], r['end'], set=r['set'], array_id=r['array_id'], monomer_class=r['monomer_class'], library='satDNA',
-                     library_id=fam_of.get(k, ''), evidence_label=r['evidence_label'], motif=pm if len(pm) <= 12 else '', unit_bp=r.get('unit_bp', ''),
+                     library_id=fam_of.get(k, ''), evidence_label=r['evidence_label'], evidence_label_promoted=plab(k, r['evidence_label']), motif=pm if len(pm) <= 12 else '', unit_bp=r.get('unit_bp', ''),
                      size_bin_legacy_v49=r.get('size_bin_legacy_v49', ''), size_bin_design=r.get('size_bin_design', ''), source='evidence_segments' if state == 'evidence' else 'route_segments (fallback)', source_row=r['file_row'],
                      detail=f"primitive_period_bp={r.get('primitive_period_bp', '')}" + (f";n_classes={r['n_classes']}" if r.get('n_classes') else '') + (f";label_reason={r['label_reason']}" if r.get('label_reason') else ''))
         ps = os.path.join(FR, G, 'evidence_segments.tsv' if state == 'evidence' else 'route_segments.tsv')
@@ -187,12 +211,12 @@ def main():
         for i, r in enumerate(stream(pc), 1):
             nf += 1; fam = r.get('family') or r.get('family_v46', ''); aid = (r.get('array_id') or '').split('~')[0]; st = r.get('source', '')
             ev = ECL.get((st, aid, r.get('dominant_class', '')))
-            if fam in fam_lab: lab, how = fam_lab[fam], 'family (satlib_labels)'
-            elif ev: lab, how = ev['evidence_label'], 'dominant class of the run'
-            else: lab, how = '', 'no label: family not in the labelled library and class not in the evidence table'
+            if fam in fam_lab: lab, how = fam_lab[fam], 'family (satlib_labels)'; labp = fam_plab.get(fam) or LC.promoted_label_fallback(lab)
+            elif ev: lab, how = ev['evidence_label'], 'dominant class of the run'; labp = plab((st, aid, r.get('dominant_class', '')), lab)
+            else: lab, how = '', 'no label: family not in the labelled library and class not in the evidence table'; labp = ''
             bl, bd = (ev.get('size_bin_legacy_v49', ''), ev.get('size_bin_design', '')) if ev else LC.size_bins(r.get('unit_bp'))
             n += add('monomer_run', r['run_id'], r['chrom'], r['start0'], r['end'], set=st, array_id=aid, monomer_class=r.get('dominant_class', ''), feature_class=r.get('element_class', ''), library='satDNA', library_id=fam,
-                     evidence_label=lab, unit_bp=r.get('unit_bp', ''), size_bin_legacy_v49=bl, size_bin_design=bd, source='59_catalogue', source_row=i,
+                     evidence_label=lab, evidence_label_promoted=labp, unit_bp=r.get('unit_bp', ''), size_bin_legacy_v49=bl, size_bin_design=bd, source='59_catalogue', source_row=i,
                      detail=f"tier={r.get('tier', '')};n_conf={r.get('n_conf', '')};label_source={how};size_bin_basis={'primitive period of the dominant class' if ev else 'catalogue unit_bp'}")
         SRC.add(G, '59_catalogue', pc, layer='monomer_run', rows_in_file=nf, rows_in_scope=n, rows_written=n, note='' if os.path.exists(pc) else 'catalogue stage not run: no monomer_run rows')
         # ---- motif tracts = the exact tracts of the direct scan (never the seeds)
@@ -207,7 +231,8 @@ def main():
         SRC.add(G, 'e_seeds (regions to read; NOT a layer of the feature table)', pse, rows_in_file=LC.nrows(pse) if os.path.exists(pse) else '', note='a seed is not a tract: it gives no bp of motif')
         # ---- E path: element copies, blocks, modules, junctions
         P = lambda nm: os.path.join(CP, f'{G}_{nm}.tsv'); pcat = os.path.join(CP, 'catalogue', 'catalogue_all.tsv')
-        cls = {(r['genome'], r['motif'], r['block']): r['class'] for r in stream(pcat)}; have_cat = os.path.exists(pcat)
+        cls = {}; pcls = {}; have_cat = os.path.exists(pcat)
+        for r in stream(pcat): cls[(r['genome'], r['motif'], r['block'])] = r['class']; pcls[(r['genome'], r['motif'], r['block'])] = r.get('promoted_class') or 'NOT_PROMOTED'      # round F1c: promoted_class carried beside the class
         n = nf = 0
         # e_measures.py (2026-11-27): the three E-line statuses as layer attributes (status field), when the E library carries them:
         # e_recurrence of the family; module_recurrence and module_periodicity of the copy's block x element unit (E_modules_tested.tsv)
@@ -219,7 +244,7 @@ def main():
         for i, r in enumerate(stream(P('element_copies')), 1):
             nf += 1; lid = e_id.get((G, r['element']), ''); L = e_st.get(lid, {})
             n += add('E_element', f"{r['element']}|{r['chrom']}:{r['start0']}", r['chrom'], r['start0'], r['end'], strand=r['flank_strand'], feature_class=L.get('status_scan', ''), library='E', library_id=lid, motif=r['motif'],
-                     status=f"scan={L.get('status_scan', 'not in the E library')};calibrated={L.get('status_calibrated', 'not in the E library')}" + e3(L, unit_st.get((r['element'], r['block']))), source='element_copies', source_row=i,
+                     status=f"scan={L.get('status_scan', 'not in the E library')};calibrated={L.get('status_calibrated', 'not in the E library')}" + e3(L, unit_st.get((r['element'], r['block']))), promotion_state=L.get('promotion_state', ''), source='element_copies', source_row=i,
                      detail=f"scan_name={r['element']};block={r['block']};divergence_pct={r['divergence_pct']}")
         SRC.add(G, 'compound scan: element_copies', P('element_copies'), layer='E_element', rows_in_file=nf, rows_in_scope=n, rows_written=n, note='' if os.path.exists(P('element_copies')) else 'stage e_scan not run: no E_element rows')
         n = nf = 0
@@ -227,7 +252,7 @@ def main():
             nf += 1; ids = [e_id.get((G, f"{G}_{r['motif']}_{x}"), '') for x in r['compound_type'].split('+') if x]
             n += add('compound_block', f"{G}_{r['motif']}_b{r['block']}", r['chrom'], r['start0'], r['end'], feature_class=r['class'] or NOCLASS, library='E', library_id=';'.join(x for x in ids if x) or f"{G}_M_{r['motif']}", motif=r['motif'],
                      status=('calibrated=' + cls.get((G, r['motif'], r['block']), 'not_in_catalogue' if r['class'] == 'compound' else 'not_a_compound_block')) if have_cat else 'calibrated=not_calibrated',
-                     source='compounds', source_row=i, detail=f"tracts={r['tracts']};point_changes={r['point_changes']};short_interruptions={r['short_interruptions']};modules={r['modules']};compound_type={r['compound_type']}")
+                     promotion_state=pcls.get((G, r['motif'], r['block']), 'NOT_PROMOTED'), source='compounds', source_row=i, detail=f"tracts={r['tracts']};point_changes={r['point_changes']};short_interruptions={r['short_interruptions']};modules={r['modules']};compound_type={r['compound_type']}")
         SRC.add(G, 'compound scan: compounds (blocks)', P('compounds'), layer='compound_block', rows_in_file=nf, rows_in_scope=n, rows_written=n, note='' if os.path.exists(P('compounds')) else 'stage e_scan not run: no compound_block rows')
         n = nf = 0; pm = os.path.join(EL, 'E_modules_tested.tsv')
         for i, r in enumerate(stream(pm), 1):
@@ -235,7 +260,8 @@ def main():
             nf += 1
             n += add('compound_module', r['module_id'], r['chrom'], r['start0'], r['end'], feature_class='E_module_span', library='E', library_id=r['E_library_id'].replace('_E_', '_CM_', 1), motif=r['motif'],
                      status=f"test={r['test_result']}" + (f";reason={r['reason']}" if r['reason'] else '') + (f";e_recurrence={r['e_recurrence_status']};module_recurrence={r['module_recurrence_status']};module_periodicity={r['module_periodicity_status']}"
-                                                                                                         if r.get('module_recurrence_status') else ''), source='E_modules_tested', source_row=i,
+                                                                                                         if r.get('module_recurrence_status') else ''),
+                     promotion_state=e_st.get(r['E_library_id'].replace('_E_', '_CM_', 1), {}).get('promotion_state', ''), source='E_modules_tested', source_row=i,
                      detail=f"E={r['E_library_id']};copies={r['copies']};module_period_bp={r['module_period_bp']};q_BH_genome={r['q_BH_genome']};shift_robust_share={r['shift_robust_share']};block={r['block']}")
         SRC.add(G, 'E library: E_modules_tested', pm, layer='compound_module', rows_in_file=nf, rows_in_scope=n, rows_written=n, note='rows of this genome' if os.path.exists(pm) else 'stage e_library not run: no tested module spans')
         n = nf = 0
@@ -258,7 +284,11 @@ def main():
         if pg and os.path.exists(pg):
             for i, l in enumerate(open(pg, encoding='utf-8'), 1):
                 f = l.rstrip('\n').split('\t')
-                if len(f) >= 3 and f[1].strip().isdigit(): ng += 1; n += add('gap', f'{G}_GAP_{f[0]}:{f[1]}', f[0], f[1], max(int(f[2]), int(f[1]) + 1), feature_class='assembly_gap', source='gap BED', source_row=i)
+                if len(f) >= 3 and f[1].strip().isdigit():
+                    ng += 1; gs, ge = int(f[1]), int(f[2])
+                    if ge > gs or JOINS_AS_1BP: n += add('gap', f'{G}_GAP_{f[0]}:{f[1]}', f[0], gs, max(ge, gs + 1), feature_class='assembly_gap', source='gap BED', source_row=i)
+                    else:               # a zero-length row carries no N base: it stays zero-length and says what it is (code/gaps.py: a 0-0 row is the chromosome start, any other one a contig join)
+                        n += add('gap', f'{G}_GAP_{f[0]}:{f[1]}', f[0], gs, gs, scope_end=gs + 1, feature_class=GAP_START_ROW if gs == 0 else GAP_JOIN, source='gap BED', source_row=i, detail='zero_length=yes;N_bp=0')
         SRC.add(G, 'assembly gaps (gap BED)', pg, layer='gap', rows_in_file=ng, rows_in_scope=n, rows_written=n, note='' if pg and os.path.exists(pg) else 'no gap BED configured for this genome: no gap rows')
         SP.flush()
         # ---- one chromosome at a time: sort, labels of the class segments under each feature, intervals

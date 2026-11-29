@@ -164,6 +164,90 @@ def run_pairs(pairs, get_codes, rounds=C.ROUNDS, family=None, timing=None, log=p
     return pd.DataFrame(out)
 
 
+# ------------------------------------------------------------------------------------------------ tandem-conditioned sharing (RC6, 2026-11-29)
+# BSI stays what it is: shared sequence, a shared tandem family included. BSI_tc is a SECOND, separately named measure: the sharing
+# that is left when the blocks explained by a tandem array present in both loci are set aside, tested against a null that KEEPS the
+# tandem arrays of the null locus in place (so the shared-family signal survives in every null copy) and regenerates the rest.
+TC_DOMAIN_SHARE = float(C.setting('bsi_tc_domain_share', 0.5))    # PROPOSAL: a block is 'explained by shared tandem sequence' when at least this share of BOTH its sides lies in local tandem domains
+TC_NULL = 'null locus with its local tandem domains (k-mers recurring at < 1 kb, rec01.local_unit_domains) kept in place, the rest an order-2 Markov copy of the rest'
+
+
+def tandem_domains(codes):
+    """mask (length n + 1) of the local tandem domains of one sequence (rec01: >= 3 sampled 16-mers recurring at < 1 kb within 200 bp)"""
+    import rec01_profile as P1
+    return P1.local_unit_domains(P1.anchors_v2(codes)[4], len(codes))
+
+
+def tc_blocks(blocks, domA, domB):
+    """the blocks NOT explained by tandem sequence present in both loci"""
+    return [b for b in blocks if not (domA[b[0]:max(b[1], b[0] + 1)].mean() >= TC_DOMAIN_SHARE and domB[b[2]:max(b[3], b[2] + 1)].mean() >= TC_DOMAIN_SHARE)]
+
+
+def conditioned(pairs, get_codes, rounds=C.ROUNDS, family=None, log=print, cp=None):
+    """BSI_tc of the given pairs. A pair with no block inside tandem domains of both loci has BSI_tc = BSI and no second test (stratum
+    'no_shared_tandem_block': the caller copies the BSI P). Else (stratum 'shared_tandem_block'): P from null copies of the null locus
+    (the shorter one, as for BSI) made by rec01.tandem_preserving_null; copy d of a locus is shared by its pairs (seed = locus, d).
+    Checkpoint unit = pair x round. Returns a DataFrame (A, B, BSI_tc, BSI_tc_n_blocks, n_blocks_tandem_explained, tc_stratum, BSI_tc_P, ...)."""
+    import rec01_profile as P1
+    if cp is None: cp = P1._NoCheckpoint()
+    names = sorted({x for p in pairs for x in p}); codes = {n: get_codes(n) for n in names}; prep = {n: prep_seq(codes[n]) for n in names}; dom = {n: tandem_domains(codes[n]) for n in names}
+    rows = {}; byN = {}
+    for a, b in pairs:
+        bl = pair_blocks_prepared(prep[a], prep[b]); kept = tc_blocks(bl, dom[a], dom[b]); nt = len(bl) - len(kept)
+        v = M4.bsi_from_blocks(kept, prep[a]['callable'], prep[b]['callable'])['BSI']
+        short = b if prep[b]['length'] <= prep[a]['length'] else a
+        rows[(a, b)] = dict(A=a, B=b, BSI_tc=v, BSI_tc_n_blocks=len(kept), n_blocks_tandem_explained=nt, tc_stratum='shared_tandem_block' if nt else 'no_shared_tandem_block',
+                            tandem_domain_share_A=float(dom[a][:-1].mean()), tandem_domain_share_B=float(dom[b][:-1].mean()), _p=C.SeqP(v), _nl=short)
+        if nt and kept: byN.setdefault(short, []).append((a, b))
+    active = {k: list(v) for k, v in byN.items()}
+    for ri, cap in enumerate(rounds):
+        for nl in sorted(active):
+            todo = []
+            for a, b in active[nl]:
+                k = f'tc|r{ri}|{a}|{b}'
+                if cp.done(k): v = cp.get(k); r = rows[(a, b)]['_p']; r.h, r.n, r.nulls = v[0], v[1], list(v[2])
+                else: todo.append((a, b))
+            d = min([rows[p]['_p'].n for p in todo], default=cap)
+            while todo and d < cap:
+                N = prep_seq(P1.tandem_preserving_null(codes[nl], dom[nl], C.rng_for(nl, 'bsi-tc-null', d))); nxt = []
+                for a, b in todo:
+                    r = rows[(a, b)]['_p']
+                    if r.n > d: nxt.append((a, b)); continue
+                    bl = pair_blocks_prepared(prep[a], N) if nl == b else pair_blocks_prepared(N, prep[b])
+                    r.add(M4.bsi_from_blocks(tc_blocks(bl, dom[a], dom[b]), prep[a]['callable'], prep[b]['callable'])['BSI'])
+                    if r.resolved: cp.save(f'tc|r{ri}|{a}|{b}', C.cp_value([r.h, r.n, list(r.nulls)]))
+                    else: nxt.append((a, b))
+                todo = nxt; d += 1
+            for a, b in todo: r = rows[(a, b)]['_p']; cp.save(f'tc|r{ri}|{a}|{b}', C.cp_value([r.h, r.n, list(r.nulls)]))
+        if ri + 1 == len(rounds): break
+        keys = [k for v in byN.values() for k in v]; more = set()
+        for f in set(family.get(k, '') if family else '' for k in keys):
+            ks = [k for k in keys if (family.get(k, '') if family else '') == f]
+            nm = C.needs_more([rows[k]['_p'].p for k in ks], [rows[k]['_p'].resolved for k in ks], [rows[k]['_p'].n for k in ks], rounds[ri + 1])
+            more.update(k for k, m in zip(ks, nm) if m)
+        active = {}
+        for a, b in more: active.setdefault(rows[(a, b)]['_nl'], []).append((a, b))
+        if not active: break
+        log(f'tandem-conditioned nulls: {len(more)} pairs go to {rounds[ri + 1]} draws')
+    out = []
+    for r in rows.values():
+        sp = r.pop('_p'); r.pop('_nl')
+        if r['tc_stratum'] == 'no_shared_tandem_block': r.update(BSI_tc_P=np.nan, BSI_tc_n_draws=0, BSI_tc_null_median=np.nan, BSI_tc_excess=np.nan, BSI_tc_P_source='BSI_P (no block lies in tandem domains of both loci: conditioned = unconditioned)')
+        elif sp.n == 0: r.update(BSI_tc_P=1.0, BSI_tc_n_draws=0, BSI_tc_null_median=np.nan, BSI_tc_excess=np.nan, BSI_tc_P_source='no block left outside the shared tandem domains: P = 1 without a draw')
+        else: r.update(BSI_tc_P=sp.p, BSI_tc_n_draws=sp.n, BSI_tc_null_median=float(np.median(sp.nulls)), BSI_tc_excess=r['BSI_tc'] - float(np.median(sp.nulls)), BSI_tc_P_source='tandem-preserving null')
+        r['tc_null'] = TC_NULL; out.append(r)
+    return pd.DataFrame(out)
+
+
+def add_conditioned(D, TC, by='species'):
+    """BSI_tc columns beside the BSI columns of a pair table; the P of the 'no shared tandem block' stratum is the BSI P; own q per family"""
+    D = D.merge(TC, on=['A', 'B'], how='left') if len(TC) else D.assign(BSI_tc=np.nan, BSI_tc_P=np.nan, tc_stratum='')
+    m = D.tc_stratum == 'no_shared_tandem_block'
+    D.loc[m, 'BSI_tc_P'] = D.loc[m, 'BSI_P']; D.loc[m, 'BSI_tc_excess'] = D.loc[m, 'BSI_excess']
+    D['BSI_tc_q'] = C.bh_by(D, 'BSI_tc_P', by) if by in D.columns else C.bh_by(D, 'BSI_tc_P')
+    return D
+
+
 # ------------------------------------------------------------------------------------------------ v1 path with phase timers (benchmark only)
 def v1_pair_timed(a, b, ca, cb, seed, T):
     """the statements of mp04._pair in the same order, with a timer around each phase (sequences are passed in; mp04 fetches them)"""
@@ -235,13 +319,19 @@ def between(loci, ids, log=print, cp=None):
     T = {}; t0 = time.time(); R2 = run_pairs(cand, get, family=fam, timing=T, log=log, cp=cp); t2 = time.time() - t0
     D = S1.merge(R2, on=['A', 'B'], how='left')
     for pc in ('BSI_P', 'SSI_blk_P'): D[C.qname(pc)] = C.bh_by(D, pc, 'species')
+    t0 = time.time(); wb = [(r.A, r.B) for r in R2.itertuples() if r.n_blocks > 0] if len(R2) else []
+    D = add_conditioned(D, conditioned(wb, get, family=fam, log=log, cp=cp) if wb else pd.DataFrame()); T['seconds_tandem_conditioned'] = round(time.time() - t0, 1)
+    if 'dominant_family' in loci.columns: D['same_dominant_family'] = [bool(x and x == y) for x, y in zip(D.A.map(loci.dominant_family).fillna(''), D.B.map(loci.dominant_family).fillna(''))]
     D['null_copies'] = 'shared per locus'; D['rec_version'] = C.VERSION
     T.update(seconds_stage1=round(t1, 1), seconds_stage2=round(t2, 1), pairs_stage1=len(S1), candidate_pairs=len(cand), rss_mb=round(C.rss_mb()))
     return D, T
 
 
 # ------------------------------------------------------------------------------------------------ controls
-SEQ_CTRL = {'NEG-unrelated-sequences': '-', 'NEG-same-composition-only': '-', 'POS-shared-block': '+', 'POS-shared-tandem-family': '+'}
+SEQ_CTRL = {'NEG-unrelated-sequences': '-', 'NEG-same-composition-only': '-', 'POS-shared-block': '+', 'POS-shared-tandem-family': '+', 'POS-shared-junction': '+'}
+# RC6: truth for the tandem-conditioned measure. The shared tandem family alone is a POSITIVE of BSI (kept) and the NEGATIVE of BSI_tc;
+# POS-shared-junction = the same tandem family in both loci AND the same non-tandem segment next to the array (shared beyond the family).
+SEQ_CTRL_TC = {'NEG-unrelated-sequences': '-', 'NEG-same-composition-only': '-', 'POS-shared-block': '+', 'POS-shared-tandem-family': '-', 'POS-shared-junction': '+'}
 
 
 def planted_seq_pair(kind, span, seg_bp, d, rng, real=None):
@@ -256,6 +346,10 @@ def planted_seq_pair(kind, span, seg_bp, d, rng, real=None):
     elif kind == 'POS-shared-tandem-family':
         m = C2.monomer(150, rng)
         A = C2.put(A, C2.array_of(m, 6000, d, rng)[:6000], int(rng.integers(0, span - 6200))); B = C2.put(B, C2.array_of(m, 6000, d, rng)[:6000], int(rng.integers(0, span - 6200)))
+    elif kind == 'POS-shared-junction':
+        m = C2.monomer(150, rng); seg = C2.bg_iid(seg_bp, rng)
+        ja = np.concatenate([C2.array_of(m, 6000, d, rng)[:6000], seg]); jb = np.concatenate([C2.array_of(m, 6000, d, rng)[:6000], C5.mutate(seg, d, rng)])
+        A = C2.put(A, ja, int(rng.integers(0, span - len(ja) - 60))); B = C2.put(B, jb, int(rng.integers(0, span - len(jb) - 60)))
     return A, B
 
 
@@ -266,7 +360,8 @@ def controls(n_cell=10, span=20000, loci=None, log=print, quick=False, cp=None):
         cp = _P1._NoCheckpoint()
     cells = [('NEG-unrelated-sequences', 0, 0.0), ('NEG-same-composition-only', 0, 0.0)]
     cells += [('POS-shared-block', s, d) for s in (600, 1500, 3000) for d in (0.05, 0.10, 0.20)] + [('POS-shared-tandem-family', 0, d) for d in (0.05, 0.10, 0.20)]
-    if quick: cells = [('NEG-unrelated-sequences', 0, 0.0), ('POS-shared-block', 1500, 0.05), ('POS-shared-tandem-family', 0, 0.05)]
+    cells += [('POS-shared-junction', 1500, d) for d in (0.05, 0.10, 0.20)]
+    if quick: cells = [('NEG-unrelated-sequences', 0, 0.0), ('POS-shared-block', 1500, 0.05), ('POS-shared-tandem-family', 0, 0.05), ('POS-shared-junction', 1500, 0.05)]
     fas = {s: C.Fasta(p) for s, p in C.FA.items()} if loci is not None else None
     rows = []; t0 = time.time(); nsaved = 0
     for kind, seg, d in cells:
@@ -283,8 +378,12 @@ def controls(n_cell=10, span=20000, loci=None, log=print, quick=False, cp=None):
             rec = dict(control=kind, seg_bp=seg, divergence=d, rep=rep, span=span, shared_sampled_kmers=shared, candidate=shared >= CAND, SSI_jaccard=shared / max(1, len(sa) + len(sb) - shared))
             if shared >= CAND:
                 r2 = run_pairs([(na, nb)], {na: A, nb: B}.get, rounds=(C.ROUNDS[0],), log=log).iloc[0].to_dict(); rec.update({k: r2[k] for k in ('BSI', 'n_blocks', 'SSI_blk', 'BSI_P', 'SSI_blk_P', 'n_draws', 'null_all_zero')})
+                if r2['n_blocks'] > 0:
+                    tc = conditioned([(na, nb)], {na: A, nb: B}.get, rounds=(C.ROUNDS[0],), log=log).iloc[0].to_dict()
+                    rec.update({k: tc[k] for k in ('BSI_tc', 'BSI_tc_n_blocks', 'n_blocks_tandem_explained', 'tc_stratum', 'BSI_tc_n_draws')}); rec['BSI_tc_P'] = r2['BSI_P'] if tc['tc_stratum'] == 'no_shared_tandem_block' else tc['BSI_tc_P']
+                else: rec.update(BSI_tc=0.0, BSI_tc_n_blocks=0, BSI_tc_P=1.0, tc_stratum='no_shared_tandem_block')
             else:
-                rec.update(BSI=0.0, n_blocks=0, BSI_P=np.nan, SSI_blk_P=np.nan, n_draws=0)
+                rec.update(BSI=0.0, n_blocks=0, BSI_P=np.nan, SSI_blk_P=np.nan, n_draws=0, BSI_tc=0.0, BSI_tc_n_blocks=0, BSI_tc_P=np.nan, tc_stratum='')
             rec = C.cp_value(rec); cp.save(ck, rec); rows.append(rec)
     log(f'sequence controls: {len(rows)} planted pairs ({nsaved} from the checkpoint), {time.time() - t0:.0f}s')
     return pd.DataFrame(rows)
@@ -298,15 +397,25 @@ def control_power(D, p_thr=C.ALPHA):
         t = SEQ_CTRL[kind]
         rows.append(dict(control=kind, seg_bp=seg, divergence=d, index='BSI', truth={'+': 'POS', '-': 'NEG'}[t], n=len(g), p_threshold=thr, candidates=int(g.candidate.sum()), called=int(g.called_BSI.sum()),
                          rate=round(float(g.called_BSI.mean()), 3), median_BSI=round(float(g.BSI.median()), 4), reading='sensitivity (power)' if t == '+' else 'false-positive rate'))
+    if 'BSI_tc_P' in D.columns:          # RC6: the tandem-conditioned measure, scored against its own truth
+        D = D.assign(called_tc=(D.BSI_tc_P <= thr) & (D.BSI_tc_n_blocks > 0))
+        for (kind, seg, d), g in D.groupby(['control', 'seg_bp', 'divergence']):
+            t = SEQ_CTRL_TC[kind]
+            rows.append(dict(control=kind, seg_bp=seg, divergence=d, index='BSI_tc', truth={'+': 'POS', '-': 'NEG'}[t], n=len(g), p_threshold=thr, candidates=int(g.candidate.sum()), called=int(g.called_tc.sum()),
+                             rate=round(float(g.called_tc.mean()), 3), median_BSI=round(float(g.BSI_tc.median()), 4), reading='sensitivity (power)' if t == '+' else 'false-positive rate'))
     return pd.DataFrame(rows)
 
 
 def control_validation(PW):
-    rows = []
+    rows = []; tcw = PW[PW['index'] == 'BSI_tc'] if 'index' in PW.columns else PW.iloc[0:0]; PW = PW[PW['index'] == 'BSI']
     for name, sel in (('BSI (all planted cells)', PW.truth == 'POS'), ('BSI (shared block >= 1.5 kb or shared tandem family, divergence <= 10 %)', (PW.truth == 'POS') & (PW.divergence <= 0.10) & (PW.seg_bp != 600))):
         pos = PW[sel]; neg = PW[PW.truth == 'NEG']
         rows.append(dict(index=name, pos_n=int(pos.n.sum()), pos_called=int(pos.called.sum()), neg_n=int(neg.n.sum()), neg_called=int(neg.called.sum()), sensitivity=round(pos.called.sum() / max(1, pos.n.sum()), 3),
-                         false_positive_rate=round(neg.called.sum() / max(1, neg.n.sum()), 3), method_validation=ES.method_validation(pos.called.sum(), int(pos.n.sum()), neg.called.sum(), int(neg.n.sum()))))
+                         false_positive_rate=round(neg.called.sum() / max(1, neg.n.sum()), 3), method_validation=ES.validate_frame(pos, neg, 'called', ('control', 'seg_bp', 'divergence'))['validation']))    # per-cell rule (author, 2026-11-29)
+    if len(tcw):
+        pos = tcw[(tcw.truth == 'POS') & (tcw.divergence <= 0.10) & (tcw.seg_bp != 600)]; neg = tcw[tcw.truth == 'NEG']; V = ES.validate_frame(pos, neg, 'called', ('control', 'seg_bp', 'divergence'))
+        rows.append(dict(index='BSI_tc (shared block or shared junction >= 1.5 kb beyond a shared tandem family, divergence <= 10 %)', pos_n=int(pos.n.sum()), pos_called=int(pos.called.sum()), neg_n=int(neg.n.sum()), neg_called=int(neg.called.sum()),
+                         sensitivity=round(pos.called.sum() / max(1, pos.n.sum()), 3), false_positive_rate=round(neg.called.sum() / max(1, neg.n.sum()), 3), method_validation=V['validation'], failing_cells='; '.join(V['failing'])))
     return pd.DataFrame(rows)
 
 
@@ -326,20 +435,20 @@ def main():
     cp = CK.Checkpoint(a.out, f'rec04_sequence_nulls{a.tag}', fresh=a.fresh or None,
                        params=dict(settings=C.settings_fingerprint(), code=code, inputs=C.input_fingerprint(), loci=sorted(ids)))
     D, T = between(loci, ids, cp=cp); cp.finish(); T.update(units_saved=len(cp), units_new_in_this_call=cp.new)
-    for sp, d in D.groupby('species'): C.write_tsv(d, os.path.join(a.out, f'MSSP_BETWEEN_SEQ_v2{a.tag}_{sp}_{C.DATE}.tsv.gz'))
-    C.write_tsv(pd.DataFrame([T]), os.path.join(a.out, f'TIMING_sequence{a.tag}_{C.DATE}.tsv')); print(T)
+    for sp, d in D.groupby('species'): C.write_tsv(d, os.path.join(a.out, C.fname(f'MSSP_BETWEEN_SEQ_v2{a.tag}_{sp}', '.tsv.gz')))
+    C.write_tsv(pd.DataFrame([T]), os.path.join(a.out, C.fname(f'TIMING_sequence{a.tag}'))); print(T); C.run_info(a.out, 'sequence' + a.tag)
     if a.benchmark_pairs:
         cand = D[D.candidate].copy(); cand['len'] = cand.A.map(loci.span_bp) + cand.B.map(loci.span_bp)
         cand = cand.sort_values('len'); pick = cand.iloc[np.unique(np.linspace(0, len(cand) - 1, min(a.benchmark_pairs, len(cand))).astype(int))]
         fas = {s: C.Fasta(p) for s, p in C.FA.items()}
         get = lambda nm: fas[loci.loc[nm, 'species']].codes(loci.loc[nm, 'chrom'], int(loci.loc[nm, 'start0']), int(loci.loc[nm, 'end']))
         B, PH, AG, V1, V2 = benchmark([(r.A, r.B) for r in pick.itertuples()], get)
-        C.write_tsv(B, os.path.join(a.out, f'BENCHMARK_mp04_before_after_{C.DATE}.tsv')); C.write_tsv(PH, os.path.join(a.out, f'BENCHMARK_mp04_phases_{C.DATE}.tsv'))
-        C.write_tsv(AG, os.path.join(a.out, f'AGREEMENT_mp04_v1_v2_{C.DATE}.tsv')); print(B.T.to_string()); print(PH.to_string()); print(AG.to_string())
+        C.write_tsv(B, os.path.join(a.out, C.fname('BENCHMARK_mp04_before_after'))); C.write_tsv(PH, os.path.join(a.out, C.fname('BENCHMARK_mp04_phases')))
+        C.write_tsv(AG, os.path.join(a.out, C.fname('AGREEMENT_mp04_v1_v2'))); print(B.T.to_string()); print(PH.to_string()); print(AG.to_string())
     cpc = CK.Checkpoint(a.out, 'rec04_sequence_controls', fresh=a.fresh or None, params=dict(settings=C.settings_fingerprint(), code=code, inputs=C.input_fingerprint(), n_cell=a.n_cell))
-    Ct = controls(n_cell=a.n_cell, loci=loci.reset_index(), cp=cpc); cpc.finish(); C.write_tsv(Ct, os.path.join(a.out, f'CONTROLS_RAW_seq_{C.DATE}.tsv'))
-    PW = control_power(Ct, max([C.p_threshold_bh(d.BSI_P) for _, d in D.groupby('species')] + [0.0]) or C.ALPHA); C.write_tsv(PW, os.path.join(a.out, f'CONTROLS_POWER_seq_{C.DATE}.tsv'))
-    V = control_validation(PW); C.write_tsv(V, os.path.join(a.out, f'METHOD_VALIDATION_seq_{C.DATE}.tsv')); print(PW.to_string()); print(V.to_string())
+    Ct = controls(n_cell=a.n_cell, loci=loci.reset_index(), cp=cpc); cpc.finish(); C.write_tsv(Ct, os.path.join(a.out, C.fname('CONTROLS_RAW_seq')))
+    PW = control_power(Ct, max([C.p_threshold_bh(d.BSI_P) for _, d in D.groupby('species')] + [0.0]) or C.ALPHA); C.write_tsv(PW, os.path.join(a.out, C.fname('CONTROLS_POWER_seq')))
+    V = control_validation(PW); C.write_tsv(V, os.path.join(a.out, C.fname('METHOD_VALIDATION_seq'))); print(PW.to_string()); print(V.to_string())
 
 
 if __name__ == '__main__':

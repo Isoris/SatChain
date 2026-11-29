@@ -308,7 +308,8 @@ def module_scan(fam, G, S, tau, d4, FA, catal):
         col = lambda t: re.sub(r'x\d+', '', t).split()
         collapse = lambda t: [e for i, e in enumerate(col(t)) if i == 0 or e != col(t)[i - 1]]
         ch_exact = sum(x != y for x, y in zip(to, tn)); ch_order = sum(collapse(x) != collapse(y) for x, y in zip(to, tn))
-        mrows.append(dict(genome=G, family=fam, block=b, chrom=chrom, start0=a0, end=a1, catalogue_class=cr['class'], modules=len(to), v4_family_copies=len(fam_cp),
+        mrows.append(dict(genome=G, family=fam, block=b, chrom=chrom, start0=a0, end=a1, catalogue_class=cr['class'], catalogue_promoted_class=cr.get('promoted_class') or 'NOT_PROMOTED', modules=len(to),      # round F1c: promoted view carried beside the class
+ v4_family_copies=len(fam_cp),
                           hmm_calls_kept=len(added), v4_copies_without_hmm_call=len(lost), hmm_calls_without_v4_copy=len(gained),
                           hmm_calls_conflicting_other_element=sum(1 for c in kept if c['bookkeeping'].startswith('not added')),
                           modules_changed_exact=ch_exact, modules_changed_order_collapsed=ch_order, element_order_v4=' | '.join(to[:12]), element_order_hmm=' | '.join(tn[:12])))
@@ -318,7 +319,12 @@ def module_scan(fam, G, S, tau, d4, FA, catal):
               conflicts=sum(r['hmm_calls_conflicting_other_element'] for r in mrows),
               modules_changed_exact=sum(r['modules_changed_exact'] for r in mrows), modules_changed_order=sum(r['modules_changed_order_collapsed'] for r in mrows),
               confirmed_candidate_blocks_order_changed=sum(1 for r in mrows if r['catalogue_class'] in ('CONFIRMED', 'CANDIDATE') and r['modules_changed_order_collapsed']),
-              confirmed_candidate_blocks_exact_changed=sum(1 for r in mrows if r['catalogue_class'] in ('CONFIRMED', 'CANDIDATE') and r['modules_changed_exact']))
+              confirmed_candidate_blocks_exact_changed=sum(1 for r in mrows if r['catalogue_class'] in ('CONFIRMED', 'CANDIDATE') and r['modules_changed_exact']),
+              # round F1c (2026-11-29): the same two counts on the PROMOTED view, ADDED. The counts above (observed class CONFIRMED / CANDIDATE) are unchanged and
+              # still drive the PROVISIONAL flag of the family (evaluate()): there the class is a caution trigger, and reading the promoted view would switch the
+              # caution off while nothing is promoted. Which of the two a report states = open decision (receipt F1c).
+              promoted_confirmed_blocks_order_changed=sum(1 for r in mrows if r['catalogue_promoted_class'] == 'CONFIRMED' and r['modules_changed_order_collapsed']),
+              promoted_confirmed_blocks_exact_changed=sum(1 for r in mrows if r['catalogue_promoted_class'] == 'CONFIRMED' and r['modules_changed_exact']))
     say(fam, 'modules', ms)
     return dict(calls=calls, mod_rows=mrows, mod_summary=ms)
 

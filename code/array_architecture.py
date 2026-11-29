@@ -226,7 +226,8 @@ def load_tracks(G, a, spans):
     F = satpaths.genome_dir(a.func, G)
     for l in open(satpaths.gaps_bed(a.func, G)):                # v5.0: the gap BED named for this genome in config/genomes.toml
         f = l.split('\t')
-        if len(f) >= 3 and int(f[2]) >= int(f[1]): T['gap'].add(f[0], int(f[1]), max(int(f[2]), int(f[1]) + 1), None)
+        if len(f) >= 3 and int(f[2]) == int(f[1]) == 0: continue          # 2026-11-29 (lane F3 finding): a 0-0 row marks a chromosome start, not a gap; widened to 1 bp it flagged base 0 as N
+        if len(f) >= 3 and int(f[2]) >= int(f[1]): T['gap'].add(f[0], int(f[1]), int(f[2]), None)   # 2026-11-30 (lane WIRING, decision HOR10, request of lanes F3 / F5): a zero-length row (contig join) stays zero-length. It was widened to 1 bp: a base of N that does not exist (gap_bp + 1) and a join at the end of a stretch seen one base off. interruption() queries [a - 1, b + 1), so a join at a, inside, or at b is seen (the closed test of gaps.Gaps.blocks) and carries 0 bp
     p = satpaths.func_path(a.func, G, '_repeats_EDTA', f'fClaHyb_{G}.TEanno.sorted.gff3.gz'); n = 0
     for l in gzip.open(p, 'rt'):
         if l.startswith('#'): continue
@@ -400,7 +401,9 @@ def process(G, a):
     T = load_tracks(G, a, spans)
     I59 = {(r['chrom'], int(r['start0']), int(r['end'])): r for r in rd(os.path.join(R, 'cat59', f'59e_interruptions_{G}.tsv'))} if os.path.exists(os.path.join(R, 'cat59', f'59e_interruptions_{G}.tsv')) else {}
     old_idx = {r['array_id']: r for r in rd(a.v46_index) if r['species'] == G} if os.path.exists(a.v46_index) else {}
-    p = a.v46_types.replace('{G}', G); old_typ = {r['array_id']: r for r in rd(p)} if os.path.exists(p) else {}
+    p = a.v46_types.replace('{G}', G)
+    if p and not os.path.exists(p): sys.exit(f'--v46-types {p} does not exist: before 2026-11-29 a missing file was read as an empty table without a word. Give the right path, or --v46-types "" to run without the v4.6 array types (the columns then stay empty, on purpose)')
+    old_typ = {r['array_id']: r for r in rd(p)} if p else {}
     fa = None if a.no_kmer else Fasta(satpaths.genome_fasta(a.func, G))
 
     def run_info(r):
@@ -628,7 +631,10 @@ def main():
     ap.add_argument('--v46-index', default=sc5.path('v46_index', ''))
     ap.add_argument('--v46-types', default=sc5.path('v46_types', ''))
     ap.add_argument('--only', default=''); ap.add_argument('--no-kmer', action='store_true'); ap.add_argument('--tag', default='')
+    ap.add_argument('--min-locus-bp', type=int, default=None, help='2026-11-30 (lane WIRING, decision RC4 phase B): run bp a locus needs to enter the tables; default = TH MIN_LOCUS_BP (10000, the table of record). '
+                    'A lower value writes a WIDER locus table for the recurrence phase B: give it its own output folder, never the architecture folder of record')
     a = ap.parse_args(); a.only = set(x for x in a.only.split(',') if x); os.makedirs(a.out, exist_ok=True)
+    if a.min_locus_bp is not None: TH['MIN_LOCUS_BP'] = a.min_locus_bp      # written in thresholds<tag>.tsv of the output folder
     ALL = dict(LOC=[], FEAT=[], UNITS=[], STR=[], CHR=[], MODES=[])
     for G in a.genomes:
         for k, v in zip(ALL, process(G, a)): ALL[k] += v

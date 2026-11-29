@@ -2,7 +2,11 @@
 in the manuscript (main figure, Extended Data, Supplementary) and on disk (SatChain figures and galleries), and what is missing.
 Author: "we have the Extended Data figures for monomers and topology but we lack them for many levels; look in the manuscript and in
 SatChain: we have them but forgot to put them". Output: docs/levels/levels_figure_map.tsv and .xlsx (house style).
-Manuscript items as of manuscript v122 (2026-11-19). Paths relative to the project folder unless absolute."""
+Manuscript items as of manuscript v122 (2026-11-19). Paths relative to the project folder unless absolute.
+A DATED SNAPSHOT: the manuscript labels typed in MS are those of v122 and the folders in DISK are v4.8 folders of 2026-11-17. They are not
+figure identities. Since decision DG3 (2026-11-28) a figure is identified by its stable id in the figure library (code/figure_library.py,
+00_inventory/figure_ids.tsv) and its manuscript place by figure_placement_map.tsv; this script is kept to regenerate the v122 map.
+usage: python -B -P -X utf8 code/levels_figure_map.py"""
 import os, csv, sys
 R = (os.environ.get('SATCHAIN_ROOT') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); TAB = chr(9)
 MS = {   # what the manuscript (v122) shows today for each level
@@ -45,21 +49,27 @@ def exists(spec):
         p = os.path.join(R, first.replace('<G>', G))
         if os.path.exists(p): return 'yes'
     return 'NOT FOUND'
-rows = []
-for r in csv.DictReader(open(f'{R}/docs/levels/SatChain_levels.tsv', encoding='utf-8'), delimiter=TAB):
-    lv = r['level']; ms = MS.get(lv, ''); dk = DISK.get(lv, '')
-    gap = 'in manuscript' if ms else ('figure exists, not in manuscript' if dk else 'no figure yet')
-    rows.append(dict(scale=r['scale'], level=lv, example=r['example_name'], status_of_definition=r['status'], in_manuscript_v122=ms or '-',
-                     satchain_figure_on_disk=dk or '-', figure_found=exists(dk) if dk else '-', gap=gap))
-out = f'{R}/docs/levels/levels_figure_map.tsv'
-with open(out, 'w', newline='', encoding='utf-8') as fh:
-    w = csv.writer(fh, delimiter=TAB, lineterminator='\n'); w.writerow(list(rows[0])); [w.writerow(list(x.values())) for x in rows]
-try:
-    sys.path.insert(0, r'F:\data\manuscript_ready\_style'); import house_xlsx_style as hx
-    wb = hx.new_workbook(); hx.add_table_sheet(wb, 'Levels and figures', list(rows[0]), [list(x.values()) for x in rows]); hx.save(wb, out.replace('.tsv', '.xlsx'))
-except ImportError: pass
-import collections
-print(dict(collections.Counter(x['gap'] for x in rows)))
-for x in rows:
-    if x['figure_found'] == 'NOT FOUND': print('  missing file for', x['level'], ':', x['satchain_figure_on_disk'][:90])
-print('written', out)
+def main():
+    """reads docs/levels/SatChain_levels.tsv and writes the map; nothing runs on import (2026-11-29: the script used to read and write at import)"""
+    import collections
+    rows = []
+    for r in csv.DictReader(open(f'{R}/docs/levels/SatChain_levels.tsv', encoding='utf-8'), delimiter=TAB):
+        lv = r['level']; ms = MS.get(lv, ''); dk = DISK.get(lv, '')
+        gap = 'in manuscript' if ms else ('figure exists, not in manuscript' if dk else 'no figure yet')
+        rows.append(dict(scale=r['scale'], level=lv, example=r['example_name'], status_of_definition=r['status'], in_manuscript_v122=ms or '-',
+                         satchain_figure_on_disk=dk or '-', figure_found=exists(dk) if dk else '-', gap=gap))
+    out = f'{R}/docs/levels/levels_figure_map.tsv'
+    with open(out, 'w', newline='', encoding='utf-8') as fh:
+        w = csv.writer(fh, delimiter=TAB, lineterminator='\n'); w.writerow(list(rows[0])); [w.writerow(list(x.values())) for x in rows]
+    try:
+        sys.path.insert(0, r'F:\data\manuscript_ready\_style'); import house_xlsx_style as hx
+        wb = hx.new_workbook(); hx.add_table_sheet(wb, 'Levels and figures', list(rows[0]), [list(x.values()) for x in rows]); hx.save(wb, out.replace('.tsv', '.xlsx'))
+    except ImportError: pass
+    print(dict(collections.Counter(x['gap'] for x in rows)))
+    for x in rows:
+        if x['figure_found'] == 'NOT FOUND': print('  missing file for', x['level'], ':', x['satchain_figure_on_disk'][:90])
+    print('written', out)
+
+
+if __name__ == '__main__':
+    main()

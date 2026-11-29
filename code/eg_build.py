@@ -110,7 +110,7 @@ for G in GENOMES:
                           supported='yes' if ident != '' and ident >= SUPPORT_IDENTITY else 'no',
                           model_confidence=mc, hmm_v1_status=hmm_status.get(r['element'], 'not_in_HMM_lane'), informative_bases=ib if ib is not None else '', informative_core=icore,
                           block=f"{G}_{r['motif']}:{r['block']}", module_ID=f"{G}_{r['motif']}:{r['block']}.M{mod}", module_position=0,
-                          block_class=bclass))
+                          block_class=bclass, block_promoted_class=(cb.get('promoted_class') or 'NOT_PROMOTED') if cb else 'NOT_PROMOTED'))   # round F1c (2026-11-29): promoted view carried beside the observed class
     # module positions (rank inside module, by start)
     cnt = collections.Counter()
     for t in table:
@@ -124,7 +124,7 @@ for G in GENOMES:
 
 H = ['species', 'LG', 'SAT_array', 'SAT_family', 'SAT_array_main_family', 'SAT_seq_cluster', 'SAT_run', 'host_distance_bp', 'E_family',
      'E_status', 'E_motif', 'E_reference', 'E_start', 'E_end', 'strand', 'E_identity', 'supported', 'model_confidence', 'hmm_v1_status', 'informative_bases',
-     'informative_core', 'block', 'module_ID', 'module_position', 'block_class']
+     'informative_core', 'block', 'module_ID', 'module_position', 'block_class', 'block_promoted_class']
 write_tsv(f'{RES}/E_GENOME_TABLE_2026-11-22.tsv', table, H, comments=[
     f'E_GENOME_TABLE_2026-11-22 ({STAMP}). One row per E copy of compounds_v4 (Gar = C. gariepinus, Mac = C. macrocephalus).',
     'SAT_array / SAT_family / SAT_seq_cluster / SAT_run = v4.9 cat59 run of record overlapping the copy (largest overlap), else the nearest run within 2.5 kb (host_distance_bp); none = no run.',
@@ -135,6 +135,7 @@ write_tsv(f'{RES}/E_GENOME_TABLE_2026-11-22.tsv', table, H, comments=[
     'model_confidence: validated_v1 = PASS in the HMM lane LIBRARY_INDEX (if present); pilot_core = MSA-pilot core supported; motif_like = informative_core no or MSA not refinable; else provisional.',
     'module_ID = block + module index from catalogue module boundaries (compound blocks); one module otherwise. module_position = rank of the copy in its module (by start).',
     'block_class = catalogue class (CONFIRMED / CANDIDATE / UNRESOLVED) for compound blocks; not_in_catalogue (+ compounds_v4 class) otherwise.',
+    'block_promoted_class = promoted_class of the catalogue (CONFIRMED only with four axes SUPPORTED by VALIDATED controls; gate gpromote), else NOT_PROMOTED: the column a report states; block_class is the observed class of the rule in force.',
     hmm_note])
 write_tsv(f'{RES}/SAT_arrays_v49_spans.tsv', arr_rows, list(arr_rows[0].keys()), comments=[f'v4.9 cat59 arrays: span = min/max of their runs ({STAMP})'])
 print('table rows', len(table))

@@ -62,6 +62,15 @@ def markov(s, rng):
     out = [rng.choice(s)]
     while len(out) < len(s): out.append(rng.choice(nx[out[-1]]))
     return ''.join(out)
+def sdirs(G, R):
+    """the step-03 folders (existing set, new set) of a genome, from the genome config (sc5: the prefix of the genome) and no longer a
+    fixed 'fClaHyb_<G>' (2026-11-29, RUN1: any configured genome); a genome that is not in the config keeps the old pattern"""
+    import os, sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path: sys.path.insert(0, here)      # the driver runs python -P: the script folder is not on the path
+    import sc5
+    try: return sc5.out_dir(G, R), sc5.new_dir(G, R)
+    except (KeyError, FileNotFoundError): return f'{R}/out/fClaHyb_{G}_satellites', f'{R}/new03_{G}'
 if __name__ == '__main__':
     G, SUP, OUT = sys.argv[1:4]; W = int(sys.argv[4]) if len(sys.argv) > 4 else 4; MINC = int(sys.argv[5]) if len(sys.argv) > 5 else 8
     os.makedirs(OUT, exist_ok=True); t0 = time.time(); log = open(f'{OUT}/summary.txt', 'w'); rng = random.Random(17)
@@ -147,7 +156,7 @@ if __name__ == '__main__':
     for k, (a, b) in key.items(): fmem[a].append(k); lmem[b].append(k)
     fbp = {a: sum(rec[k]['good_bp'] for k in m) for a, m in fmem.items()}; lbp = {a: sum(rec[k]['good_bp'] for k in m) for a, m in lmem.items()}
     v45 = {}
-    for d in (f'{R}/out/fClaHyb_{G}_satellites', f'{R}/new03_{G}'):
+    for d in sdirs(G, R):
         for r in csv.DictReader(open(d + '/famcirc.tsv'), delimiter='\t'):
             k = r['array_id'] + '|' + r['monomer_class']
             if k in key and r['hit_subgenome'] == G and r['circ_identity'] != 'NA' and float(r['circ_identity']) >= 75: v45[k] = r['best_family']

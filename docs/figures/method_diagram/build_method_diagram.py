@@ -5,7 +5,12 @@ Two levels from ONE content table (CONTENT below), so they never disagree:
   level 2  Extended Data version: the same boxes + method details, the control that validates the step, and the ED figure it points to
 House style: satellite_style.py (Arial 7 pt, navy text, hairlines), numbered-story banners (one conclusion per row), 183 mm wide,
 A4-friendly height; PNG 500 dpi + PDF + SVG. Notes and sources go to the caption file, not into the picture.
-usage: python -B -P -X utf8 build_method_diagram.py   (writes method_diagram_level1.* / _level2.* and the caption stub next to this script)"""
+LAYOUT (decision DG1, 2026-11-28, layout only): the level-1 page was 237.3 mm high, 7 mm above its bound. Layout 'dg1' (default) takes the
+height back under H_BOUND_MM by vertical spacing alone (gaps between lane boxes, banner and section spacing): no text, box, arrow,
+label or picture is changed or removed. Layout 'v2026-11-27' reproduces the earlier spacing. Every render is measured from its SVG and
+written to method_diagram_layout_check.tsv; a page above its bound makes the script exit 1.
+usage: python -B -P -X utf8 build_method_diagram.py [--layout dg1|v2026-11-27] [--out DIR]
+       (writes method_diagram_level1.* / _level2a.* / _level2b.*, the caption stub and the layout check; default folder: next to this script)"""
 import os, sys, textwrap, pathlib
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / 'code'))
@@ -119,6 +124,14 @@ LH = {6.8: 2.75, 6.0: 2.45, 5.6: 2.25}
 def height_of(lines): return 2.4 + sum(LH[l[1]] for l in lines)
 
 
+# ---- vertical spacing presets (mm). 'v2026-11-27' = the first render; 'dg1' = decision DG1 (spacing only)
+LAYOUTS = {'v2026-11-27': dict(title=6.0, banner=5.6, section=3.0, lane_gap=3.4, ladder_gap=3.0, pre_valid=3.5, tail=1.5),
+           'dg1':         dict(title=5.6, banner=5.0, section=3.0, lane_gap=2.4, ladder_gap=3.0, pre_valid=3.0, tail=0.5)}
+SP = dict(LAYOUTS['dg1']); LAYOUT = ['dg1']
+# bound of the page height: the decision states 237 mm = 7 mm above the bound of the A4 composition, i.e. 230 mm (the journal page height
+# itself is not in the repository: see the receipt). Level 2 pages have no stated bound: measured and reported only.
+H_BOUND_MM = {'level1': 230.0}
+W_MM = 183.0
 ICON_SIDE_MIN_W = 55.0      # boxes at least this wide get the picture on the right; narrower boxes get it under the text
 ICON_H = 10.0               # picture height beside the text
 ICON_H_BELOW = 7.5          # picture height under the text (narrow boxes)
@@ -165,7 +178,8 @@ def ladder(ax, W, y, level):
     ax.text(0, y, 'One copy, all its labels', fontsize=7.0, fontweight='bold', va='top'); y += 3.6
     ax.text(42, y - 3.6, '(illustrative: real label forms, one example locus)', fontsize=5.6, color=MUTED, style='italic', va='top')
     hh = 9.0 if level == 1 else 10.0
-    for items, yy in ((LADDER, y), (LADDER_E, y + hh + 3.0)):
+    lg = SP['ladder_gap']
+    for items, yy in ((LADDER, y), (LADDER_E, y + hh + lg)):
         n = len(items); gap = 3.2; w = (W - gap * (n - 1)) / n
         for i, (lab, meth, sec) in enumerate(items):
             x = i * (w + gap); c = SECT[sec]
@@ -173,8 +187,8 @@ def ladder(ax, W, y, level):
             ax.text(x + w / 2, yy + 2.0, lab, fontsize=6.6, fontweight='bold', color=c['edge'], ha='center', va='top')
             for k, t in enumerate(wrap(meth, w - 2, 5.4)[:2]): ax.text(x + w / 2, yy + 4.8 + 2.2 * k, t, fontsize=5.4, color=MUTED, ha='center', va='top')
             if i: arrow(ax, x - gap + 0.3, yy + hh / 2, x - 0.3, yy + hh / 2)
-    ax.text(W, y + hh + 1.5, 'the same copy also lies in an E-way chain read from the same coordinates', fontsize=5.4, color=MUTED, style='italic', ha='right', va='center')
-    return 3.6 + 2 * hh + 3.0
+    ax.text(W, y + hh + lg / 2, 'the same copy also lies in an E-way chain read from the same coordinates', fontsize=5.4, color=MUTED, style='italic', ha='right', va='center')
+    return 3.6 + 2 * hh + lg
 
 
 def banner(ax, W, y, num, text):
@@ -192,7 +206,8 @@ def row(ax, W, y, boxes, sec, level, gap=3.0):
     return h, [(i * (w + gap), w) for i in range(n)]
 
 
-def lane(ax, x, y, w, lane_def, level, gap=3.4):
+def lane(ax, x, y, w, lane_def, level, gap=None):
+    gap = SP['lane_gap'] if gap is None else gap
     sec, boxes = lane_def; L = [box_lines(b, text_width(b[0], w), level) for b in boxes]; ty = y
     c = SECT[sec]; ax.text(x, ty, c['name'], fontsize=7.0, fontweight='bold', color=c['edge'], va='top'); ty += 3.6
     for i, (b, l) in enumerate(zip(boxes, L)):
@@ -219,7 +234,7 @@ def validation(ax, W, y, level):
     return h
 
 
-def build(level, part=None):
+def build(level, part=None, out=None):
     """part None = the whole diagram on one page; 'a' = rows 1-2 + label ladder; 'b' = rows 3-4 + validation (level 2 is two ED pages)"""
     W = 183.0
     # pass 1: measure height on a scratch figure, pass 2: draw
@@ -231,26 +246,26 @@ def build(level, part=None):
                  'a': 'SatChain v5.0, methods in detail (1 of 2): finding the copies and the two library builders',
                  'b': 'SatChain v5.0, methods in detail (2 of 2): rejoin, architecture, comparisons and validation'}[part]
         ax.text(0, y, title, fontsize=8.4, fontweight='bold', va='top')
-        y += 6.0
+        y += SP['title']; BN = SP['banner']; SE = SP['section']
         if part in (None, 'a'):
-            num, txt, sec, boxes = ROW1; banner(ax, W, y, num, txt); y += 5.6
+            num, txt, sec, boxes = ROW1; banner(ax, W, y, num, txt); y += BN
             h1, pos1 = row(ax, W, y, boxes, sec, level); y += h1
-            y += 3.0; num, txt, _, _ = ROW2; banner(ax, W, y, num, txt); y += 5.6
+            y += SE; num, txt, _, _ = ROW2; banner(ax, W, y, num, txt); y += BN
             lw_ = (W - 8.0) / 2
             hl = lane(ax, 0, y, lw_, LANE_MONO, level); hr = lane(ax, lw_ + 8.0, y, lw_, LANE_EWAY, level)
             ax.text(lw_ + 4.0, y + 2.0, 'same\ncopies', fontsize=5.6, color=MUTED, ha='center', va='top')
             y += max(hl, hr)
-            y += 3.0; y += ladder(ax, W, y, level)
+            y += SE; y += ladder(ax, W, y, level)
         if part in (None, 'b'):
-            y += 3.0 if part is None else 0; num, txt, sec, boxes = ROW3; banner(ax, W, y, num, txt); y += 5.6
+            y += SE if part is None else 0; num, txt, sec, boxes = ROW3; banner(ax, W, y, num, txt); y += BN
             h3, _ = row(ax, W, y, boxes, sec, level, gap=2.4); y += h3
-            y += 3.0; num, txt, sec, boxes = ROW4; banner(ax, W, y, num, txt); y += 5.6
+            y += SE; num, txt, sec, boxes = ROW4; banner(ax, W, y, num, txt); y += BN
             h4, _ = row(ax, W, y, boxes, sec, level); y += h4
-            y += 3.5; hv = validation(ax, W, y, level); y += hv + 1.5
+            y += SP['pre_valid']; hv = validation(ax, W, y, level); y += hv + SP['tail']
         Htot = y
         if passno == 1:
             import matplotlib.pyplot as plt; plt.close(fig)
-    base = str(HERE / f'method_diagram_level{level}{part or ""}')
+    base = str(pathlib.Path(out or HERE) / f'method_diagram_level{level}{part or ""}')
     ST.save(fig, base, dpi=500)
     import matplotlib.pyplot as plt; plt.close(fig)
     return base, Htot
@@ -282,12 +297,29 @@ ED pointers to number (placeholders in the figure, by topic):
 
 Numbers shown in the level-2 controls are test-tree values of 2026-11-26 / 27 (not a production run): evidence labels POS- 600 / 600,
 NEG- 4 / 936; recurrence local POS- 421 / 424. Update them from the run of record before submission.
-Code: F:/data/satellite_FISH/satchain_v5.0/docs/figures/method_diagram/build_method_diagram.py (content table CONTENT at the top).
+Code: docs/figures/method_diagram/build_method_diagram.py of the SatChain repository (content table CONTENT at the top; layout presets LAYOUTS,
+page-height bound H_BOUND_MM, measured sizes in method_diagram_layout_check.tsv).
 """
 
+def svg_size_mm(path):
+    """(width, height) in mm, read from the rendered SVG (pt -> mm)"""
+    import re
+    head = open(path, encoding='utf-8').read(2000); w = re.search(r'width="([0-9.]+)pt"', head); h = re.search(r'height="([0-9.]+)pt"', head)
+    return (round(float(w.group(1)) * 25.4 / 72, 2), round(float(h.group(1)) * 25.4 / 72, 2)) if w and h else (None, None)
+
+
 if __name__ == '__main__':
+    import argparse, time
+    ap = argparse.ArgumentParser(); ap.add_argument('--layout', default='dg1', choices=sorted(LAYOUTS)); ap.add_argument('--out', default=''); a = ap.parse_args()
+    SP.update(LAYOUTS[a.layout]); LAYOUT[0] = a.layout; OUT = pathlib.Path(a.out) if a.out else HERE; OUT.mkdir(parents=True, exist_ok=True); rows = []; over = 0
     for lv, part in ((1, None), (2, 'a'), (2, 'b')):
-        b, h = build(lv, part); print(f'level {lv}{part or ""}: {b}.png / .pdf / .svg  ({183} x {h:.0f} mm)')
+        b, h = build(lv, part, OUT); name = f'level{lv}{part or ""}'; w_svg, h_svg = svg_size_mm(b + '.svg'); bound = H_BOUND_MM.get(name)
+        state = 'NO_BOUND_STATED' if bound is None else ('WITHIN_BOUND' if h_svg <= bound and abs(w_svg - W_MM) < 0.1 else 'OVER_BOUND'); over += state == 'OVER_BOUND'
+        rows.append((os.path.basename(b), a.layout, w_svg, h_svg, '' if bound is None else bound, state, time.strftime('%Y-%m-%d')))
+        print(f'level {lv}{part or ""}: {b}.png / .pdf / .svg  ({w_svg} x {h_svg} mm; bound {bound if bound is not None else "none stated"}: {state})')
+    with open(OUT / 'method_diagram_layout_check.tsv', 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write('file\tlayout\twidth_mm\theight_mm\theight_bound_mm\tstate\trendered\n' + ''.join('\t'.join(str(x) for x in r) + '\n' for r in rows))
     for old in ('method_diagram_level2.png', 'method_diagram_level2.pdf', 'method_diagram_level2.svg'):   # the one-page level 2 of earlier renders of this script
-        if (HERE / old).exists(): (HERE / old).unlink()
-    open(HERE / 'method_diagram_caption.md', 'w', encoding='utf-8').write(CAPTION)
+        if (OUT / old).exists(): (OUT / old).unlink()
+    open(OUT / 'method_diagram_caption.md', 'w', encoding='utf-8').write(CAPTION)
+    sys.exit(1 if over else 0)

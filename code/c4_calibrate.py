@@ -30,7 +30,16 @@ v5.0 checkpoint (2026-11-27, author rule "long steps save progressively and resu
  replicates of a genome, so replicate r of a motif drew what the motifs before it had left. The NEG- shuffles and the Monte-Carlo draws
  are therefore other draws from the same distributions: the expected NEG- rates and calibrated cuts are unchanged, single values move by
  sampling noise. Needed for a resume that does not depend on the order of work (and for C4_WORKERS = 2).
- C4_WORKERS (1 or 2, default 1): units run in that many processes; only the parent writes; results do not depend on it."""
+ C4_WORKERS (1 or 2, default 1): units run in that many processes; only the parent writes; results do not depend on it.
+
+v5.0 closure (2026-11-29, decision EW6: deterministic per-unit draws ACCEPTED; provenance and tests added):
+ - every row of neg_tests_<G><TAG>.tsv and pos_tests.tsv carries seed_key, seed_value and seed_algo (SEED_ALGO): the semantic key of its
+   unit ('<G>|<motif>|<replicate>', 'pos|<copies>|<replicate>'), the 32-bit seed derived from it and the versioned rule that derives it;
+ - a provenance file beside each table (<table>.provenance.json): base seed, generator, replicates, PYTHONHASHSEED, md5 of the code and of
+   the input tables, the draw schedule of the scanner (DRAWS_MODE). c4_calib_summary.py pools a neg_tests file only when its provenance
+   matches the current inputs and code and its base seed differs from the files already pooled (the same key is never counted twice);
+ - C4_STOP_AFTER=N (test hook): the process stops hard after N saved units, as a killed run; tests/test_e_calibration.py compares 1 worker
+   against 2 workers and an interrupted-then-resumed run against an uninterrupted one, byte for byte."""
 import os as _os5, sys as _sys5; _sys5.path.insert(0, _os5.path.dirname(_os5.path.abspath(__file__))); import sc5   # v5.0: genomes and paths from config
 import sys, os, collections, random, time, math
 import numpy as np, edlib
@@ -45,6 +54,22 @@ OUT = f'{C.C4}/calibration'; os.makedirs(OUT, exist_ok=True)
 NREP = int(os.environ.get('C4_NREP', 4)); NPOS = 20; ALPHAS = (0.02, 0.05, 0.10)
 WORKERS = max(1, min(2, int(os.environ.get('C4_WORKERS', 1) or 1)))                   # machine rule: at most 2 worker processes
 HERE = os.path.dirname(os.path.abspath(__file__))
+SEED_ALGO = 'md5(f"{base}|{key}")[:8] as int (checkpoint.seed_of) v1; generator random.Random (MT19937), reseeded per unit'      # EW6: the key rule, versioned
+_STOP = [0, int(os.environ.get('C4_STOP_AFTER', '0') or 0)]
+
+
+def _saved():
+    """test hook (C4_STOP_AFTER): a hard stop after N saved units, as a killed process"""
+    _STOP[0] += 1
+    if _STOP[1] and _STOP[0] >= _STOP[1]: print(f'!! c4_calibrate: stopped after {_STOP[0]} saved units (C4_STOP_AFTER)', flush=True); os._exit(9)
+
+
+def write_provenance(path, G, rows, cp):
+    """EW6: what a reader (and c4_calib_summary.py) needs to trust a calibration table: seeds, generator, schedule, code and inputs"""
+    import json
+    d = dict(table=os.path.basename(path), genome=G or 'all (POS- planted modules)', rows=len(rows), base_seed=BASE, seed_algo=SEED_ALGO, replicates=NREP if G else NPOS, tag=TAG if G else '',
+             units=len(cp), hashseed=os.environ.get('PYTHONHASHSEED', ''), draws_mode=S.get('DRAWS_MODE', ''), n_cap=S.get('N_CAP', ''), workers_of_this_call=WORKERS, **{k: v for k, v in _params(G).items() if k in ('code', 'inputs', 'fasta')})
+    with open(path + '.provenance.json', 'w', encoding='utf-8', newline='\n') as fh: fh.write(json.dumps(d, sort_keys=True, indent=1) + '\n')
 
 
 def fingerprints(idx, ref, ints, motif, win):
@@ -68,7 +93,8 @@ def pipeline(ints, motif, win, jpos_of):
         jtop = collections.Counter({c: jt['cands'][c] for c in jt['cset']}).most_common(1)[0][0]
         mem = [i for i in jt['mem'] if lab[i] == jtop]; fp = fingerprints(mem, ref[jtop], ints, motif, win)
         nv, obs, vmed, Pv, srcv = S['variant_order'](jt['mem'], lab, jtop, jt['tok'], jt['aidx'], jpos_of(bid), ints, fp)
-        out.append(dict(bid=bid, P=jt['P'], Pv=Pv if obs else float('nan'), tokens=len(jt['x']), cands=len(jt['cset']), modules=jt['modules'], src=srcv))
+        pi_ = S['P_INFO'] if obs else {}      # round F1d: how the variant P was read and its empirical P (variant_order leaves P_INFO empty when there is no test)
+        out.append(dict(Pe=jt.get('P_emp', ''), Ph=jt.get('P_how', ''), Pve=pi_.get('emp', ''), Pvh=pi_.get('how', ''), bid=bid, P=jt['P'], Pv=Pv if obs else float('nan'), tokens=len(jt['x']), cands=len(jt['cset']), modules=jt['modules'], src=srcv))
     return out
 
 
@@ -93,13 +119,14 @@ def neg_unit(task):
         w = _flank(G, sh[i]); return w[:15] + sh[i]['seq'] + w[len(w) - 15:]
     res = pipeline(sh, motif, win, lambda bid: jbm.get(bid, []))
     qo = S['bh']([x['P'] for x in res]); qv = S['bh']([x['Pv'] for x in res]); rows = []
-    for x, a, b in zip(res, qo, qv): rows.append((G, motif, rep, x['bid'], x['tokens'], x['cands'], x['modules'], x['src'], round(x['P'], 5), round(x['Pv'], 5) if x['Pv'] == x['Pv'] else '', round(a, 4), round(b, 4) if b == b else ''))
+    for x, a, b in zip(res, qo, qv): rows.append((G, motif, rep, x['bid'], x['tokens'], x['cands'], x['modules'], x['src'], round(x['P'], 5), round(x['Pv'], 5) if x['Pv'] == x['Pv'] else '', round(a, 4), round(b, 4) if b == b else '',
+                                                  key, CK.seed_of(key, BASE), SEED_ALGO, x['Pe'], x['Ph'], x['Pve'], x['Pvh']))
     return key, rows, f'{G} {motif} rep {rep} {len(res)} NEG- tests {sum(1 for x in res if x["P"] < 0.05)} P<0.05 (unit {time.time() - t1:.0f}s)'
 
 
 def _params(G=None):
-    p = dict(step='c4_calibrate', nrep=NREP, npos=NPOS, seed=BASE, hashseed=os.environ.get('PYTHONHASHSEED', ''),
-             code={f: CK.md5_of(os.path.join(HERE, f)) for f in ('c4_calibrate.py', 'c4_common.py', 'checkpoint.py', 'e_compound_scan.py')})
+    p = dict(step='c4_calibrate', nrep=NREP, npos=NPOS, seed=BASE, hashseed=os.environ.get('PYTHONHASHSEED', ''), draws=S.get('DRAWS_MODE', ''), seed_algo=SEED_ALGO,
+             code={f: CK.md5_of(os.path.join(HERE, f)) for f in ('c4_calibrate.py', 'c4_common.py', 'checkpoint.py', 'e_compound_scan.py', 'mc_tail.py')})
     if G:
         p['genome'] = G; p['fasta'] = CK.stat_of(C.FASTA.format(G=G))
         p['inputs'] = {n: CK.md5_of(f'{C.src(G)}/{G}_{n}.tsv') if os.path.exists(f'{C.src(G)}/{G}_{n}.tsv') else 'absent' for n in ('interruptions', 'module_boundaries')}
@@ -114,10 +141,10 @@ def _run_units(cp, tasks, fn):
         import multiprocessing as mp
         with mp.get_context('spawn').Pool(WORKERS) as pool:
             for key, rows, msg in pool.imap_unordered(fn, [t[1] for t in tasks]):
-                cp.save(key, rows); print(msg, f'{time.time() - t0:.0f}s', flush=True)
+                cp.save(key, rows); print(msg, f'{time.time() - t0:.0f}s', flush=True); _saved()
     else:
         for _, t in tasks:
-            key, rows, msg = fn(t); cp.save(key, rows); print(msg, f'{time.time() - t0:.0f}s', flush=True)
+            key, rows, msg = fn(t); cp.save(key, rows); print(msg, f'{time.time() - t0:.0f}s', flush=True); _saved()
 
 
 def neg_runs(G):
@@ -169,7 +196,8 @@ def pos_unit(task):
         r = ints[i]; w = s[r['start0'] - 15:r['end'] + 15]; return C.sq.rc(w) if r['strand'] == '-' else w
     res = pipeline(ints, 'AC', win, lambda bid: []) if len(ints) >= 3 else []
     best = min(res, key=lambda x: x['P']) if res else None
-    row = (ncopy, rep, len(ints), len(res), round(best['P'], 5) if best else '', round(best['Pv'], 5) if best and best['Pv'] == best['Pv'] else '', best['tokens'] if best else '', best['modules'] if best else '')
+    row = (ncopy, rep, len(ints), len(res), round(best['P'], 5) if best else '', round(best['Pv'], 5) if best and best['Pv'] == best['Pv'] else '', best['tokens'] if best else '', best['modules'] if best else '',
+           key, CK.seed_of(key, BASE), SEED_ALGO, best['Pe'] if best else '', best['Ph'] if best else '', best['Pve'] if best else '', best['Pvh'] if best else '')
     return key, [row], f'POS- {ncopy} copies rep {rep}'
 
 
@@ -185,10 +213,12 @@ if __name__ == '__main__':
     if MODE != 'pos':
         for G in (sc5.genomes() if MODE == 'both' else [MODE]):
             rows, cp = neg_runs(G)
-            C.io.write_table(f'{OUT}/neg_tests_{G}{TAG}.tsv', rows, C.TAB.join(['genome', 'motif', 'replicate', 'block', 'tokens', 'candidates', 'module_copies', 'variant_module_source', 'P_joint_order', 'P_joint_variant', 'q_order_within_replicate', 'q_variant_within_replicate']))
+            C.io.write_table(f'{OUT}/neg_tests_{G}{TAG}.tsv', rows, C.TAB.join(['genome', 'motif', 'replicate', 'block', 'tokens', 'candidates', 'module_copies', 'variant_module_source', 'P_joint_order', 'P_joint_variant', 'q_order_within_replicate', 'q_variant_within_replicate', 'seed_key', 'seed_value', 'seed_algo', 'P_joint_order_empirical', 'P_joint_order_how', 'P_joint_variant_empirical', 'P_joint_variant_how']))      # the last two: round F1d
+            write_provenance(f'{OUT}/neg_tests_{G}{TAG}.tsv', G, rows, cp)
             cp.finish(); print(f'{G}: {len(cp)} units ({cp.new} computed in this call, {len(cp) - cp.new} from the checkpoint); {len(rows)} NEG- tests', flush=True)
     if MODE in ('pos', 'both'):
         rows, cp = pos_runs()
-        C.io.write_table(f'{OUT}/pos_tests.tsv', rows, C.TAB.join(['module_copies', 'replicate', 'interruptions', 'joint_tests', 'P_joint_order', 'P_joint_variant', 'tokens', 'anchor_module_copies']))
+        C.io.write_table(f'{OUT}/pos_tests.tsv', rows, C.TAB.join(['module_copies', 'replicate', 'interruptions', 'joint_tests', 'P_joint_order', 'P_joint_variant', 'tokens', 'anchor_module_copies', 'seed_key', 'seed_value', 'seed_algo', 'P_joint_order_empirical', 'P_joint_order_how', 'P_joint_variant_empirical', 'P_joint_variant_how']))      # the last two: round F1d
+        write_provenance(f'{OUT}/pos_tests.tsv', None, rows, cp)
         cp.finish(); print(f'POS-: {len(cp)} units ({cp.new} computed in this call)', flush=True)
     print('done', f'{time.time() - t0:.0f}s')

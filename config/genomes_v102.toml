@@ -1,0 +1,160 @@
+# genomes_v102.toml (2026-11-29, evening): the genome config of the DE NOVO run on the corrected assembly fClaHyb v1.0.2, which SUPERSEDES
+# v1.0.1 (hand-off F:/data/_WL_SatChain_v50_closure_2026-11-29/HANDOFF_from_WL10_genome_v1.0.2_2026-11-29.md; author: "mask Mac too").
+# MADE BY A SCRIPT from config/genomes_v101.toml. Differences from config/genomes.toml:
+#  1 Gar AND Mac: source_fasta = the v1.0.2 FASTA (Gar LG15 1,806,486-4,039,272 and Mac LG15 26,034,390-26,947,880 are N; lengths and
+#    coordinates unchanged); fasta and gaps are written by stage prep_genome under D:/satchain_genomes/<G>_v1.0.2.
+#  2 NO pinned candidate arrays and NO pinned scan: the candidate stages run from the FASTA (TRF and step 03 run in WSL).
+#  3 seeds are re-keyed by coordinate (seeds_source + stage seeds_rekey); hmm56_params removed (trained on this run);
+#    evidence_baseline_classes and baseline rerun_list removed (keyed by v4.9 array ids); baseline count comparisons are reported, not gated.
+#  4 intervals36_pinned = the v4.5 intervals without the rows in the masked intervals (tools/make_inputs_excluding.py --apply once before
+#    the run, output D:/satchain_inputs_v1.0.2_2026-11-29); library04_pinned = the v4.5 library of the built tree (names only).
+# With both intervals masked in the FASTA, the 31-Oct exclusion BED is no longer needed to keep sequence out; it stays as a check
+# (settings.toml assembly_exclude_bed): nothing may be reported inside those intervals.
+# The annotation folders (func_dir) are unchanged: same coordinates; features inside the masked intervals are still listed there.
+# Use:  python code/satchain_v5.py dry-run --genomes-toml config/genomes_v102.toml --run-root D:/satchain_v5.0_run_v1.0.2_<date>
+
+# config/genomes.toml -- SatChain v5.0 (2026-11-25): every genome and every genome-specific path. Stage code holds none of these.
+# Add a genome = add one [genome.<id>] table. Nothing else in the tree is edited (see docs/ADD_A_GENOME.md).
+# use = false keeps a genome out of every run until its inputs exist; `satchain_v5.py check-config` lists what is missing.
+#
+# Keys (all paths; {run} = the run root, {root} = this tree):
+#   species, assembly, assembly_label, name_abbr   labels (figures, library manifest, display names CgaSat001-...)
+#   fasta (+ .fai next to it), gaps                genome and its assembly-gap BED. gaps has NO default (the old Gar default was the wrong file)
+#   func_dir, prefix                               annotation folder of this genome in the standard layout <func_dir>/<prefix>_<layer>/<prefix>.<file>
+#   overlays                                       folder with rRNA / tRNA / miRNA / Rfam / ncRNA / SINE tracks
+#   centromeres, centromeres_confidence            candidate-centromere BED files (catalogue flags; candidates, not validated centromeres)
+#   trf_bed, te_gff                                TRF and EDTA annotation (benchmark band test, catalogue)
+#   arrays_sat_pinned, arrays_new_pinned, scan57_pinned, intervals36_pinned, library04_pinned   INPUTS OF RECORD (pinned, md5 in inputs/INPUTS_MD5.txt).
+#                                                  A genome without them gets them from the upstream stages (up01 > up02, scan57 > 58 > 58b > 58c).
+#   seeds                                          step-03 detector seed units ("" or absent = step 03 without seeds)
+#   hmm56_params                                   fixed step-56 HMM parameters (absent = trained on this run)
+#   names_prev                                     definitions of the previous release whose family names are kept where the sequence is the same
+#   v45_out, telomere_blocks, rdna45s_hits         older tables still read by the benchmark, IGV and ideogram stages
+#   [genome.<id>.baseline]                         what the gates compare against (previous and older run); absent = structural checks only
+
+[pairs]
+# two-genome stages run once per pair listed here
+library = [["Gar", "Mac"]]            # 59h homologs, library release v1, pair check (two-genome tools; N genomes: the xsp library)
+rearrangement = [["Gar", "Mac"]]      # the final chromosome-correspondence test
+
+[genome.Gar]
+use = true
+# fork_evidence real-class controls (optional). The table names classes by (set, array_id, monomer_class), so it is valid only
+# while the step-03 tables equal those of the v4.9b run; a class not in the table is simply not a control.
+evidence_pos_families = "GarSat04"
+species = "Clarias gariepinus"
+assembly = "GCA_048129225.1"
+assembly_label = "GCA_048129225.1 (fClaHyb_Gar, fClaHyb v1.0.2: LG15 1,806,486-4,039,272 masked)"
+name_abbr = "Cga"
+prefix = "fClaHyb_Gar"
+func_dir = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Gar"
+source_fasta = "D:/fClaHyb_v1.0.2_2026-11-29/fClaHyb_v1.0.2_Gar_LG.fa"     # v1.0.2: LG15 1,806,486-4,039,272 replaced by N, coordinates unchanged
+fasta = "D:/satchain_genomes/Gar_v1.0.2/fClaHyb_Gar_genome/fClaHyb_Gar_LG.fa"   # written by stage prep_genome from source_fasta
+gaps = "D:/satchain_genomes/Gar_v1.0.2/fClaHyb_Gar_genome/fClaHyb_Gar_LG.gaps.fromFASTA.bed"   # written by stage prep_genome: the N runs of the v1.0.2 FASTA, the masked interval included
+overlays = "F:/data/satellite_FISH/annotation_overlays/Gar"
+centromeres = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Gar/fClaHyb_Gar_centromeres_satellites/fClaHyb_Gar.centromeres.bed"
+centromeres_confidence = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Gar/fClaHyb_Gar_centromeres_satellites/fClaHyb_Gar.centromeres.confidence.bed"
+trf_bed = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Gar/fClaHyb_Gar_TR/TRF/fClaHyb_Gar.TRF.bed.gz"
+intervals36_pinned = "D:/satchain_inputs_v1.0.2_2026-11-29/Gar/36_characterized_intervals.bed"     # v4.5 characterised intervals without the rows in the excluded intervals (tools/make_inputs_excluding.py)
+library04_pinned = "F:/data/satellite_FISH/satchain_v5.0/inputs/Gar/04_satellite_family_consensuses.v45.fa"     # names of record (sequences only): the file of the built tree
+seeds_source = "F:/data/satellite_FISH/satchain_v5.0/inputs/Gar/seeds_v2_Gar.tsv"     # seed units of the v4.9 run, keyed by its array ids
+seeds = "{run}/seeds/Gar/seeds_rekeyed.tsv"                      # the same seeds under the array ids of this run (stage seeds_rekey)
+names_prev = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15/denovo_final_2026-11-17"
+v45_out = "F:/data/satellite_FISH/pipeline_v4_5_fixed/out/fClaHyb_Gar_satellites"
+telomere_blocks = "F:/data/satellite_FISH/pipeline_v4_5_fixed/out/fClaHyb_Gar_satellites/11_telomere_blocks.tsv"
+# ADDED 2026-12-01 (coordinator): telomere rule of record of 19 Nov 2026 recomputed on v1.0.2 (identical to the v1.0 table: Gar 7 / 8 / 13, Mac 5 / 14 / 8);
+# 46 ends with a validated boundary; an end without telomere is NOT a confident chromosome end. One file serves both genomes (the loader filters).
+telomere_boundaries = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L08_telomere_boundaries/RESULTS/telomere_boundaries_fClaHyb_v1.0.2_2026-11-30.tsv"
+telomere_arrays = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L08_telomere_boundaries/RESULTS/telomere_arrays_all_fClaHyb_v1.0.2_2026-11-30.tsv"
+rdna45s_hits = "F:/data/satellite_FISH/rDNA_45S/hits_Gar.tsv"
+
+[genome.Gar.baseline]      # the literals of gates_v49b.py (REF, V8, V9, PILOT), now data
+compare_counts = "info"     # de novo run on a corrected assembly: the family / subfamily / letter counts are compared with the older runs and REPORTED, not gated (gdefs)
+prev_tree = "F:/data/satellite_FISH/satchain_v4.9_2026-11-18"
+prev_defs = "denovo_final_v49"
+old_tree = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15"
+pilot = "F:/data/satellite_FISH/satchain_v4.9_2026-11-18/pilot_evidence_2026-11-20/pilot_frozen2"
+copies_old = 1039546
+copies_prev = 1289860
+confbp_old = 24658455
+runs_old = 4550
+runs_prev = 6737
+fam_old = 2792
+sub_old = 2814
+let_old = 3186
+verdict_changed_prev = 2
+
+[genome.Mac]
+use = true
+# fork_evidence real-class controls (optional). The table names classes by (set, array_id, monomer_class), so it is valid only
+# while the step-03 tables equal those of the v4.9b run; a class not in the table is simply not a control.
+evidence_pos_families = "MacSat03"
+species = "Clarias macrocephalus"
+assembly = "GCA_048129245.1"
+assembly_label = "GCA_048129245.1 (fClaHyb_Mac, fClaHyb v1.0.2: LG15 26,034,390-26,947,880 masked)"
+name_abbr = "Cma"
+prefix = "fClaHyb_Mac"
+func_dir = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac"
+source_fasta = "D:/fClaHyb_v1.0.2_2026-11-29/fClaHyb_v1.0.2_Mac_LG.fa"     # v1.0.2: LG15 26,034,390-26,947,880 (inverted copy of LG11 861,760-1,775,243) replaced by N, coordinates unchanged
+fasta = "D:/satchain_genomes/Mac_v1.0.2/fClaHyb_Mac_genome/fClaHyb_Mac_LG.fa"   # written by stage prep_genome from source_fasta
+gaps = "D:/satchain_genomes/Mac_v1.0.2/fClaHyb_Mac_genome/fClaHyb_Mac_LG.gaps.fromFASTA.bed"   # written by stage prep_genome: the N runs of the v1.0.2 FASTA, the masked interval included
+overlays = "F:/data/satellite_FISH/annotation_overlays/Mac"
+centromeres = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac/fClaHyb_Mac_centromeres_satellites/fClaHyb_Mac.centromeres.bed"
+centromeres_confidence = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac/fClaHyb_Mac_centromeres_satellites/fClaHyb_Mac.centromeres.confidence.bed"
+trf_bed = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac/fClaHyb_Mac_TR/TRF/fClaHyb_Mac.TRF.bed.gz"
+intervals36_pinned = "D:/satchain_inputs_v1.0.2_2026-11-29/Mac/36_characterized_intervals.bed"     # v4.5 characterised intervals without the rows in the excluded intervals (tools/make_inputs_excluding.py)
+library04_pinned = "F:/data/satellite_FISH/satchain_v5.0/inputs/Mac/04_satellite_family_consensuses.v45.fa"     # names of record (sequences only): the file of the built tree
+seeds_source = "F:/data/satellite_FISH/satchain_v5.0/inputs/Mac/seeds_v2_Mac.tsv"     # seed units of the v4.9 run, keyed by its array ids
+seeds = "{run}/seeds/Mac/seeds_rekeyed.tsv"                      # the same seeds under the array ids of this run (stage seeds_rekey)
+names_prev = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15/denovo_final_2026-11-17"
+v45_out = "F:/data/satellite_FISH/pipeline_v4_5_fixed/out/fClaHyb_Mac_satellites"
+telomere_blocks = "F:/data/satellite_FISH/pipeline_v4_5_fixed/out/fClaHyb_Mac_satellites/11_telomere_blocks.tsv"
+telomere_boundaries = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L08_telomere_boundaries/RESULTS/telomere_boundaries_fClaHyb_v1.0.2_2026-11-30.tsv"     # ADDED 2026-12-01, see the Gar block
+telomere_arrays = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L08_telomere_boundaries/RESULTS/telomere_arrays_all_fClaHyb_v1.0.2_2026-11-30.tsv"
+rdna45s_hits = "F:/data/satellite_FISH/rDNA_45S/hits_Mac.tsv"
+
+[genome.Mac.baseline]
+compare_counts = "info"     # de novo run on a corrected assembly: the family / subfamily / letter counts are compared with the older runs and REPORTED, not gated (gdefs)
+prev_tree = "F:/data/satellite_FISH/satchain_v4.9_2026-11-18"
+prev_defs = "denovo_final_v49"
+old_tree = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15"
+pilot = "F:/data/satellite_FISH/satchain_v4.9_2026-11-18/pilot_evidence_2026-11-20/pilot_frozen2"
+copies_old = 1704830
+copies_prev = 2425668
+confbp_old = 23334661
+runs_old = 5991
+runs_prev = 10807
+fam_old = 2855
+sub_old = 2877
+let_old = 3059
+verdict_changed_prev = 4
+
+# ---- the two other clariid catfish of the frozen four-genome scope. use = false: inputs are not complete (2026-11-25).
+[genome.Cfu]
+use = false
+species = "Clarias fuscus"
+assembly = "GCA_046453815.1"
+assembly_label = "GCA_046453815.1 (ASM4645381v1)"
+name_abbr = "Cfu"
+prefix = "fClaHyb_Cfu"          # file-name prefix of this genome's annotation folder and run folders (a layout label, not a species claim)
+note = "decided assembly GCA_046453815.1 is NOT on disk: download it (large files to a dated folder on D:). C_fuscus.fa in the panel is the OLD assembly GCA_030347435.1 and must not be used; its gap, size and miniprot files belong to the old assembly too."
+func_dir = "D:/satchain_genomes/Cfu"
+fasta = "D:/satchain_genomes/Cfu/fClaHyb_Cfu_genome/fClaHyb_Cfu_LG.fa"
+gaps = "D:/satchain_genomes/Cfu/fClaHyb_Cfu_genome/fClaHyb_Cfu_LG.gaps.fromFASTA.bed"
+overlays = "D:/satchain_genomes/Cfu/overlays"
+te_library = "F:/data/Siluriformes_comparative_v1.0/_TE_crossspecies_EDTA/libraries/C_fuscus.TElib.fa"   # consensuses from the OLD assembly: state this wherever it is used
+
+[genome.Cap]
+use = false
+species = "Channallabes apus"
+assembly = "GCA_030522415.1"
+assembly_label = "GCA_030522415.1"
+name_abbr = "Cap"
+prefix = "fClaHyb_Cap"
+note = "FASTA and gap file are on disk (panel copy; sequence names like 'C_apus|1': rename to names without '|' when the annotation folder is built). Not found: genome-wide TE annotation, TRF tables, ncRNA overlays, candidate centromeres."
+source_fasta = "F:/data/Siluriformes_comparative_v1.0/_panel_genomes/genomes/C_apus.fa"
+func_dir = "D:/satchain_genomes/Cap"
+fasta = "D:/satchain_genomes/Cap/fClaHyb_Cap_genome/fClaHyb_Cap_LG.fa"
+gaps = "D:/satchain_genomes/Cap/fClaHyb_Cap_genome/fClaHyb_Cap_LG.gaps.fromFASTA.bed"
+overlays = "D:/satchain_genomes/Cap/overlays"
+te_library = "F:/data/Siluriformes_comparative_v1.0/_TE_crossspecies_EDTA/libraries/C_apus.TElib.fa"

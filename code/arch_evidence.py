@@ -15,6 +15,8 @@ writes NEW tables only. No class, threshold or legacy column is changed: arch_cl
                                BH on the permutation p, Bonferroni) and an evidence status per edge
   arch_evidence_confusion.tsv  existing class x structure x evidence status (counts per genome)
   arch_evidence_promoted.tsv   the SUPPORTED rows: the only rows a later stage may copy
+  arch_evidence_block_pairs.tsv  (decision AR2) one row per pair of units (adjacent, and two apart): interruption identity and
+                               extent, junction phases, orientation, unit length ratio, testable flag; keyed genome + locus_id + unit_i + unit_j
   arch_evidence_assoc_real_null.tsv  NEG-real-composition-shuffled-order (with --assoc-null N): edges called when every locus string
                                is shuffled once; and the check that the copied test reproduces the stored edge table
   arch_evidence_copy_check.tsv (with --fasta-check N) the copied 13-mer measurement against the stored same_sequence_share
@@ -33,13 +35,17 @@ import evidence_status as ES
 import arch_planted as AP
 import array_architecture as AA
 import array_levels as AL
+import arch_block_homology as BH
+import module_order as MO
 csv.field_size_limit(1 << 30)
 MIN_EDGE_LOCI = 3   # an adjacency is given a status only when it is seen in at least as many loci as the planted adjacency (3): one array repeating a unit is one observation
 MIN_CELL_N = 20     # planted POS- cases a cell needs before its recovery is used for an absence statement (the gate checks the same number)
 STRUCTURES = ['recurrent_spacer_sequence', 'regular_unit_length', 'recurrent_composite_unit', 'recurrent_spacer_flag', 'unit_period_vs_random_positions', 'unit_period_given_interruption_lengths',
-              'spacer_orientation_coupled', 'unit_grammar', 'alternating_unit_types', 'multi_block_unit', 'multi_family_motif', 'over_represented_adjacency', 'adjacent_runs_one_array']
+              'spacer_orientation_coupled', 'unit_composition_similarity', 'alternating_unit_types', 'multi_block_unit', 'multi_family_motif', 'over_represented_adjacency', 'adjacent_runs_one_array', 'architecture_order_recurrence',
+              'adjacent_interruptions_same_extent', 'shared_junction_architecture', 'repeated_composite_unit_sequence']   # the last three: decisions AR2 / AR3 (arch_block_homology.py)
+LEGACY_STRUCTURE = {'unit_composition_similarity': 'unit_grammar'}      # decision AR5: renamed structures keep their old name in a column
 LOC_COLS = ['genome', 'locus_id', 'chrom', 'arch_class', 'class_subtype', 'structure', 'observed', 'measured', 'tested', 'test_passed', 'evidence_status', 'status_reason', 'method', 'method_validation', 'validation_size',
-            'cell', 'cell_power', 'cell_power_n']
+            'cell', 'cell_power', 'cell_power_n', 'structure_legacy_name']
 
 
 def rd(p): return list(csv.DictReader(open(p, newline='', encoding='utf-8'), delimiter='\t'))
@@ -62,13 +68,15 @@ def load_controls(a):
         if not os.path.exists(mf): sys.exit(f'{mf} missing: no controls there')
         M = json.load(open(mf))
         if M['fingerprint'] != fp: sys.exit(f'controls in {a.controls} were computed with other thresholds (fingerprint {M["fingerprint"]}, code {fp}): rerun arch_planted.py')
+        pnc = os.path.join(a.controls, 'arch_evidence_neg_categories.tsv'); NEGCAT[:] = rd(pnc) if os.path.exists(pnc) else []
         CT = rd(os.path.join(a.controls, 'arch_evidence_controls.tsv')); PW = rd(os.path.join(a.controls, 'arch_evidence_power.tsv')); src = dict(M, source=os.path.abspath(a.controls))
         for r in PW:
             for k in ('units', 'divergence_pct', 'jitter_pct', 'spacer_bp', 'n', 'called'): r[k] = int(r[k]) if r[k] not in ('', None) else ''
         for r in CT:
-            for k in ('pos_n', 'pos_recovered', 'worst_neg_n', 'worst_neg_called'): r[k] = int(r[k] or 0)
+            if 'weakest_pos_cell_n' not in r: sys.exit(f'controls in {a.controls} predate the per-cell validation rule (2026-11-29): rerun arch_planted.py')
+            for k in ('pos_n', 'pos_recovered', 'worst_neg_n', 'worst_neg_called', 'weakest_pos_cell_n', 'weakest_pos_cell_recovered'): r[k] = int(float(r[k] or 0))
     else:
-        REC, PW, CT, AS = AP.run_controls(a.reps, a.seed, a.quick, log); src = dict(fingerprint=fp, reps=a.reps, seed=a.seed, quick=a.quick, planted_loci=len(REC), source='computed in this call')
+        REC, PW, CT, AS = AP.run_controls(a.reps, a.seed, a.quick, log); NEGCAT[:] = AP.neg_category_table(REC, AS); src = dict(fingerprint=fp, reps=a.reps, seed=a.seed, quick=a.quick, planted_loci=len(REC), source='computed in this call')
     return CT + AP.missing_control_rows(CT), PW, src
 
 
@@ -107,7 +115,9 @@ def effective_validation(CT, method, n=None, genome=None):
 
 
 # ------------------------------------------------------------------------------------------------ per-locus evidence
-def evidence_rows(D, CT, PW, runpair=None, rng=None):
+def evidence_rows(D, CT, PW, runpair=None, rng=None, seqget=None, seq_reason=''):
+    """seqget = {genome: get(chrom, a, b)} for the sequence evidence of arch_block_homology.py; None (or a genome missing) = those three
+    structures are NOT_TESTED with seq_reason: the observation needs the genome sequence, a missing input is never a negative."""
     T = AA.TH; LT = AL.TH; P = Power(PW); rng = rng or np.random.default_rng(1); dmax = AP.DESIGN['div_max']; jmax = AP.DESIGN['jit_max']
     LOC = rd(os.path.join(D, 'loci.tsv')); opt = lambda f: rd(os.path.join(D, f)) if os.path.exists(os.path.join(D, f)) else None
     L5 = {(r['genome'], r['locus_id']): r for r in (opt('level5_loci.tsv') or [])}; PER = {(r['genome'], r['locus_id']): r for r in (opt('unit_period.tsv') or [])}
@@ -125,6 +135,9 @@ def evidence_rows(D, CT, PW, runpair=None, rng=None):
         if e: LE[(r['genome'], r['locus_id'])].append(e)
     RP = collections.defaultdict(list)
     for r in (runpair or []): RP[(r['genome'], r['locus_id'])].append(r)
+    FEAT = collections.defaultdict(list); PAIRS = []
+    if os.path.exists(os.path.join(D, 'features.tsv')):          # CHANGED 2026-11-29: read with or without the genome sequence (the order test of 13b needs no sequence; 14-16 stay behind the sequence getter)
+        for r in rd(os.path.join(D, 'features.tsv')): FEAT[(r['genome'], r['locus_id'])].append(r)
     out = []
     def add(m, structure, method, observed, measured, tested, passed, n_size, cell, why_not_tested='', genome=None, extra_reason=''):
         val, vsize = effective_validation(CT, method, n_size, genome or m['genome']); rate, n, ctxt = cell if cell else (None, 0, '')
@@ -140,7 +153,7 @@ def evidence_rows(D, CT, PW, runpair=None, rng=None):
         if extra_reason: why += '; ' + extra_reason
         out.append(dict(genome=m['genome'], locus_id=m['locus_id'], chrom=m['chrom'], arch_class=m['arch_class'], class_subtype=(L5.get((m['genome'], m['locus_id'])) or {}).get('class_subtype', ''), structure=structure,
                         observed='yes' if observed else 'no', measured=measured, tested='yes' if tested else 'no', test_passed=('yes' if passed else 'no') if tested else '', evidence_status=st, status_reason=why, method=method,
-                        method_validation=val, validation_size=vsize, cell=ctxt, cell_power='' if rate is None else round(rate, 3), cell_power_n=n or ''))
+                        method_validation=val, validation_size=vsize, cell=ctxt, cell_power='' if rate is None else round(rate, 3), cell_power_n=n or '', structure_legacy_name=LEGACY_STRUCTURE.get(structure, '')))
     for m in LOC:
         k = (m['genome'], m['locus_id']); n = int(fnum(m.get('n_units'), 0) or 0); ss = fnum(m.get('same_sequence_share'), 0.0); ur = fnum(m.get('unit_regularity'), 0.0); ir = fnum(m.get('interruption_regularity'), 0.0)
         ib = fnum(m.get('interruption_bp_median'), 0) or 0; t4 = n >= T['P_MIN_UNITS']; few = f'{n} units without gap < P_MIN_UNITS ({T["P_MIN_UNITS"]})'
@@ -165,25 +178,25 @@ def evidence_rows(D, CT, PW, runpair=None, rng=None):
         tp = pr is not None and R is not None and z is not None and ns >= LT['PERIOD_MIN_N']; pp = tp and R >= LT['PERIOD_MIN_R'] and z >= AP.PERIOD_Z
         add(m, 'unit_period_vs_random_positions', 'levels.unit_period', pp, f'n_unit_starts={ns}; unit_period_bp={(pr or {}).get("unit_period_bp", "")}; R={(pr or {}).get("unit_period_strength_R", "")}; z={(pr or {}).get("z", "")}', tp, pp, max(0, ns - 1),
             P.cell('levels.unit_period', max(0, ns - 1), ib, jit_max=jmax), 'unit_period.tsv absent' if pr is None else f'{ns} unit starts < PERIOD_MIN_N ({LT["PERIOD_MIN_N"]}) or no period value')
-        # 6 PROPOSED: unit lengths against random insertion positions given the interruption lengths
+        # 6 (decision AR3: adopted as a call, with its own planted controls): unit lengths against random insertion positions given the interruption lengths
         cu = [u for u in CU.get(k, []) if u.get('has_gap') in ('0', 0) and (fnum(u.get('interruption_bp'), 0) or 0) > 0]
         pg = AP.period_given_spacers([float(u['sat_bp']) for u in cu], [float(u['interruption_bp']) for u in cu], rng, 2000) if len(cu) >= 4 else None
-        add(m, 'unit_period_given_interruption_lengths', 'proposed.period_given_spacers', bool(pg) and pg['p'] <= AP.PGS_ALPHA, (f'units={len(cu)}; unit_cv={pg["cv"]:.3f}; null_cv_median={pg["null_cv_median"]:.3f}; p={pg["p"]:.4f}' if pg else f'units={len(cu)}'),
-            pg is not None, bool(pg) and pg['p'] <= AP.PGS_ALPHA, len(cu), P.cell('proposed.period_given_spacers', len(cu), ib, jit_max=jmax),
-            'composite_units.tsv absent' if not have['composite_units.tsv'] else f'{len(cu)} units without gap < 4', extra_reason='PROPOSED test (not a v5.0 call)')
-        # 7 PROPOSED: orientation of the shared interruption sequence
+        add(m, 'unit_period_given_interruption_lengths', 'arch.period_given_spacers', bool(pg) and pg['p'] <= AP.PGS_ALPHA, (f'units={len(cu)}; unit_cv={pg["cv"]:.3f}; null_cv_median={pg["null_cv_median"]:.3f}; p={pg["p"]:.4f}' if pg else f'units={len(cu)}'),
+            pg is not None, bool(pg) and pg['p'] <= AP.PGS_ALPHA, len(cu), P.cell('arch.period_given_spacers', len(cu), ib, jit_max=jmax),
+            'composite_units.tsv absent' if not have['composite_units.tsv'] else f'{len(cu)} units without gap < 4')
+        # 7 (decision AR3: adopted as a call): orientation of the shared interruption sequence
         op = AP.orientation_p(cu, T) if cu else None; nsh = sum(1 for u in cu if str(u.get('is_reference_interruption', '')) != '1' and (fnum(u.get('seq_containment'), 0) or 0) >= T['SEQ_MIN_CONT'])
-        add(m, 'spacer_orientation_coupled', 'proposed.orientation_binomial', bool(op) and op['p'] <= AP.ORI_ALPHA, (f'sharing_interruptions={op["n"]}; same_orientation={op["same"]}; p={op["p"]:.2e}' if op else f'sharing_interruptions={nsh}'),
-            op is not None, bool(op) and op['p'] <= AP.ORI_ALPHA, (op['n'] + 1) if op else len(cu), P.cell('proposed.orientation_binomial', (op['n'] + 1) if op else len(cu), ib, div_max=dmax),
-            f'{nsh} interruptions share the reference sequence (reference left out) < {AP.ORI_MIN_N}', extra_reason='PROPOSED test (not a v5.0 call)')
+        add(m, 'spacer_orientation_coupled', 'arch.orientation_binomial', bool(op) and op['p'] <= AP.ORI_ALPHA, (f'sharing_interruptions={op["n"]}; same_orientation={op["same"]}; p={op["p"]:.2e}' if op else f'sharing_interruptions={nsh}'),
+            op is not None, bool(op) and op['p'] <= AP.ORI_ALPHA, (op['n'] + 1) if op else len(cu), P.cell('arch.orientation_binomial', (op['n'] + 1) if op else len(cu), ib, div_max=dmax),
+            f'{nsh} interruptions share the reference sequence (reference left out) < {AP.ORI_MIN_N}')
         # 8 unit grammar (array_levels.py; nominal criterion)
         l5 = L5.get(k); ng = int(fnum((l5 or {}).get('L3_units_without_gap'), 0) or 0); gz = fnum((l5 or {}).get('grammar_z')); ge = fnum((l5 or {}).get('grammar_mean_edit_distance')); gn = fnum((l5 or {}).get('grammar_null_edit_distance'))
         deg = gz is not None and ge is not None and gn is not None and gz == 0 and ge == gn; tg = l5 is not None and ng >= LT['MIN_UNITS'] and gz is not None and not deg; ppu = fnum((l5 or {}).get('L2_parts_per_unit_median'), 0) or 0
         vfn = (lambda v: v.startswith('4 part') and '30 %' not in v) if ppu >= 3 else (lambda v: v.startswith('2 part') and '30 %' not in v)
-        add(m, 'unit_grammar', 'levels.grammar_z', tg and gz <= AP.GRAMMAR_Z, f'units={ng}; parts_per_unit_median={(l5 or {}).get("L2_parts_per_unit_median", "")}; edit={(l5 or {}).get("grammar_mean_edit_distance", "")}; null={(l5 or {}).get("grammar_null_edit_distance", "")}; z={(l5 or {}).get("grammar_z", "")}',
+        add(m, 'unit_composition_similarity', 'levels.grammar_z', tg and gz <= AP.GRAMMAR_Z, f'units={ng}; parts_per_unit_median={(l5 or {}).get("L2_parts_per_unit_median", "")}; edit={(l5 or {}).get("grammar_mean_edit_distance", "")}; null={(l5 or {}).get("grammar_null_edit_distance", "")}; z={(l5 or {}).get("grammar_z", "")}',
             tg, tg and gz <= AP.GRAMMAR_Z, ng, P.cell('levels.grammar_z', ng, variant=vfn),
             'level5_loci.tsv absent' if l5 is None else ('degenerate null: shuffling the parts among the units changes nothing (uninformative, not H0)' if deg else f'{ng} units without gap < MIN_UNITS ({LT["MIN_UNITS"]}) or no z'),
-            extra_reason='criterion z <= %g is nominal (no threshold in array_levels.py)' % AP.GRAMMAR_Z)
+            extra_reason='criterion z <= %g is nominal (no threshold in array_levels.py); this statistic compares the COMPOSITION of the units (parts shuffled among units), not their order (decision AR5; legacy name unit_grammar)' % AP.GRAMMAR_Z)
         # 9 alternating unit types (second-order period)
         l4 = L4.get(k); nt = int(fnum((l4 or {}).get('n_types'), 0) or 0); p2 = (l4 or {}).get('second_order_period_units', ''); p2p = fnum((l4 or {}).get('second_order_p')); t9 = l4 is not None and nt >= 2 and ng >= 6
         add(m, 'alternating_unit_types', 'levels.second_order_period', p2 != '', f'units={ng}; unit_types={nt}; second_order_period_units={p2}; second_order_p={(l4 or {}).get("second_order_p", "")}', t9, p2 != '' and p2p is not None and p2p <= AP.P2_ALPHA, ng,
@@ -207,19 +220,61 @@ def evidence_rows(D, CT, PW, runpair=None, rng=None):
         rp = RP.get(k, []); tr = [r for r in rp if r.get('combined_call') not in ('NOT_TESTED', '', None)]; cc = collections.Counter(r['combined_call'] for r in tr)
         add(m, 'adjacent_runs_one_array', 'runpair.combined', bool(tr) and cc.get('within-array-like', 0) == len(tr), f'pairs={len(rp)}; tested={len(tr)}; ' + '; '.join(f'{c}={v}' for c, v in cc.most_common()), bool(tr),
             bool(tr) and cc.get('within-array-like', 0) == len(tr), None, (None, 0, 'no power cell: the planted run pairs do not carry S5'),
-            'run-pair table not given' if runpair is None else ('no adjacent same-family run pair in the locus' if not rp else 'both runs of every pair must be >= 1,500 bp'), extra_reason='lane table on v4.9 coordinates (READ ONLY); passed = every tested pair within-array-like')
-    return LOC, out, EDG
+            'run-pair table not given' if runpair is None else ('no adjacent same-family run pair in the locus' if not rp else 'both runs of every pair must be >= 1,500 bp'), extra_reason='run-pair table of this run (stage runpair); passed = every tested pair within-array-like')
+        # 13b order recurrence of the token string of the locus (decisions AR4 / AR5; module_order.py): a block of features repeated in the same
+        #     relative order, against orders of the same composition. Order only: no homology of the blocks is claimed here (that is 14-16).
+        orr = MO.measure_segments(MO.tokens_from_features(FEAT.get(k, [])), random.Random(f'order|{m["genome"]}|{m["locus_id"]}')) if FEAT.get(k) else None
+        if orr is None: add(m, MO.STRUCTURE, MO.METHOD, False, '', False, False, None, (None, 0, ''), 'features.tsv has no row of this locus')
+        else:
+            nb = (orr['copy1'][1] - orr['copy1'][0] + 1) if orr['copy1'] != '' else 0; per = (orr['copy2'][0] - orr['copy1'][0]) if nb else 0
+            # CHANGED 2026-11-29: block copies = tokens of the repeated region / offset between the two aligned copies (the self-alignment of n copies
+            # of a block pairs copies 1..n-1 with 2..n, so the aligned block is not one copy; the earlier tokens / (2 x block tokens) gave 2 for six copies)
+            ncp = max(2, round((orr['copy2'][1] - orr['copy1'][0] + 1) / per)) if (nb and per > 0) else None
+            add(m, MO.STRUCTURE, MO.METHOD, orr['n_pairs'] >= MO.TH['MIN_PAIRS'], f"tokens={orr['n_tokens']}; labels={orr['n_labels']}; segments_between_gaps={orr['segments']}; score={orr['score']}; null_median={orr['null_median']}; p={orr['p']}; "
+                f"draws={orr['n_draws']}; null={orr['null']}; aligned_pairs={orr['n_pairs']}; pair_labels={orr['n_pair_labels']}; block_tokens={nb}; copy_offset_tokens={per}; block_copies_estimated={ncp or ''}; lost={orr['lost1']}/{orr['lost2']}", orr['tested'], orr['passed'], ncp,
+                P.cell(MO.METHOD, ncp) if (orr['tested'] and ncp) else (None, 0, ''), orr['reason'] or 'not tested',
+                extra_reason='order of the features only (longest gap-free segment of the locus); block copies estimated as tokens of the repeated region / offset between the two aligned copies; no sequence homology and no mechanism is claimed')
+        # 14-16 sequence evidence of a repeated composite unit (decisions AR2 / AR3): same interruption end to end, shared junction
+        #       architecture, and both together; measured on the genome sequence, never from feature labels
+        get = (seqget or {}).get(m['genome']); br = None; why_seq = seq_reason or 'genome sequence not given'
+        if get is not None and FEAT.get(k):
+            try:
+                prs, br = BH.measure(BH.locus_from_features(m, FEAT[k], get)); bt, bclaim = BH.tests(br, rng=rng)
+                for x in prs: PAIRS.append(dict(genome=m['genome'], locus_id=m['locus_id'], chrom=m['chrom'], arch_class=m['arch_class'], **{kk: ('' if vv is None else (round(vv, 6) if isinstance(vv, float) else vv)) for kk, vv in x.items()}))
+            except Exception as e: br = None; why_seq = f'sequence evidence not computed: {e!r}'
+        elif get is not None: why_seq = 'no feature rows of this locus in features.tsv'
+        if br is not None:
+            nu = br['n_units_testable']; isp = br['int_bp_median'] or 0; sh = br['share_same_extent']; few2 = bclaim['reason'] or bt['ABH1']['reason'] or bt['ABH2']['reason']
+            ms = (f"units={br['n_units']}; testable_units={nu}; adjacent_pairs={br['n_adjacent_pairs']}; matching_sequence={br['pairs_matching_interruption_sequence']}; same_extent={br['pairs_same_interruption_extent']}; "
+                  f"pairs_with_phase={br['pairs_with_phase']}; shared_junction_phase={br['pairs_shared_junction_phase']}; monomer_bp={br['monomer_bp']}; p0={br['p0_phase']:.4f}; "
+                  f"P_junction_phase={'' if br['P_junction_phase'] is None else format(br['P_junction_phase'], '.3g')}; lag2_same_extent={br['lag2_same_extent']}/{br['lag2_pairs']}")
+            add(m, 'adjacent_interruptions_same_extent', 'abh.same_extent', sh is not None and sh >= BH.TH['SHARE_MIN'], ms, bt['ABH1']['tested'], bt['ABH1']['passed'], nu, P.cell('abh.same_extent', nu, isp, div_max=dmax, jit_max=jmax), bt['ABH1']['reason'],
+                extra_reason='an observation of sequence: independent insertions of one element family also give it')
+            add(m, 'shared_junction_architecture', 'abh.junction_phase', br['pairs_shared_junction_phase'] >= 1, ms, bt['ABH2']['tested'], bt['ABH2']['passed'], nu, P.cell('abh.junction_phase', nu, isp, div_max=dmax, jit_max=jmax), bt['ABH2']['reason'])
+            add(m, 'repeated_composite_unit_sequence', 'abh.claim', bool(bt['ABH1']['passed'] and bt['ABH2']['passed']) or (sh is not None and sh >= BH.TH['SHARE_MIN'] and br['pairs_shared_junction_phase'] >= 1), ms, bclaim['tested'], bclaim['passed'], nu,
+                P.cell('abh.claim', nu, isp, div_max=dmax, jit_max=jmax), few2, extra_reason='rule = same extent AND junction architecture; no mechanism is inferred')
+        else:
+            for s_, m_ in (('adjacent_interruptions_same_extent', 'abh.same_extent'), ('shared_junction_architecture', 'abh.junction_phase'), ('repeated_composite_unit_sequence', 'abh.claim')):
+                add(m, s_, m_, False, '', False, False, None, (None, 0, ''), why_seq)
+    return LOC, out, EDG, PAIRS
+
+
+NEGCAT = []        # rows of arch_evidence_neg_categories.tsv of the controls in use (decision AR1)
 
 
 def edge_rows(D, CT):
     """the stored genome-wide edges (scope all) with the correction columns and a status per edge; nothing is recomputed"""
     E = [r for r in rd(os.path.join(D, 'assoc_edges_fine.tsv')) if r['scope'] == 'all']; out = []
+    PL = collections.defaultdict(list); ppl = os.path.join(D, 'assoc_edges_per_locus_fine.tsv')          # decision AR7: every observed edge is kept, with the loci it was seen in
+    if os.path.exists(ppl):
+        for r in rd(ppl): PL[(r['genome'], r['edge'])].append((r['locus_id'], int(r['observed'])))
     for G in sorted({r['genome'] for r in E}):
         rows = []
         for r in E:
             if r['genome'] != G: continue
             zo = float('inf') if r['z_order'] == 'inf' else float(r['z_order']); zs = float('inf') if r['z_strand'] == 'inf' else float(r['z_strand'])
-            rows.append(dict(genome=G, edge=r['edge'], from_kind=r.get('from_kind', ''), to_kind=r.get('to_kind', ''), observed=int(r['observed']), n_loci=int(r['n_loci']), loci_scope='one locus' if int(r['n_loci']) == 1 else 'several loci', null_order_mean=r['null_order_mean'], null_order_sd=float(r['null_order_sd']), z_order=zo, p_order=float(r['p_order']), null_strand_sd=float(r['null_strand_sd']),
+            rows.append(dict(genome=G, edge=r['edge'], from_kind=r.get('from_kind', ''), to_kind=r.get('to_kind', ''), observed=int(r['observed']), n_loci=int(r['n_loci']), loci_scope='one locus' if int(r['n_loci']) == 1 else ('two loci' if int(r['n_loci']) == 2 else '>= 3 loci'), locus_ids=';'.join(sorted(l for l, _ in PL.get((G, r['edge']), []))) if os.path.exists(ppl) else '',
+                             n_within_locus_occurrences_max=max((n for _, n in PL.get((G, r['edge']), [])), default='') if os.path.exists(ppl) else '', null_order_mean=r['null_order_mean'], null_order_sd=float(r['null_order_sd']), z_order=zo, p_order=float(r['p_order']), null_strand_sd=float(r['null_strand_sd']),
                              z_strand=zs, p_strand=float(r['p_strand']), over_represented_script=r['over_represented']))
         AP.edge_calls(rows); v1, _ = effective_validation(CT, 'assoc.edge_z_script', None, G); v2, _ = effective_validation(CT, 'assoc.edge_BH_normal', None, G)
         for r in rows:
@@ -227,7 +282,7 @@ def edge_rows(D, CT):
             r['null_degenerate'] = int(deg); r['evidence_status'] = ES.status(tested, r['call_script_order'] == 1, v1); r['method'] = 'assoc.edge_z_script'; r['method_validation'] = v1
             r['evidence_status_BH_normal'] = ES.status(tested, r['call_BH_normal'] == 1, v2); r['method_validation_BH_normal'] = v2
             r['status_reason'] = ('observed < 5' if r['tested'] != 1 else ('degenerate order null (sd 0): the shuffle cannot change this edge; uninformative, not H0' if deg else
-                                  f'{r["n_loci"]} locus / loci < {MIN_EDGE_LOCI}: outside the planted range (adjacency planted in >= {MIN_EDGE_LOCI} loci); the units of one array are not independent observations of an adjacency')) if not tested else (
+                                  f'insufficient cross-locus replication: {r["n_loci"]} locus / loci < {MIN_EDGE_LOCI}: outside the planted range (adjacency planted in >= {MIN_EDGE_LOCI} loci); the units of one array are not independent observations of an adjacency')) if not tested else (
                 'no power cell per edge (count and composition differ per edge)' if r['evidence_status'] == 'UNRESOLVED' else f'script call; method {v1}')
             r['z_order'] = 'inf' if not math.isfinite(r['z_order']) else r['z_order']; r['z_strand'] = 'inf' if not math.isfinite(r['z_strand']) else r['z_strand']
         out += rows
@@ -275,8 +330,9 @@ def real_null_control_rows(RN, CT):
             obs = [r for r in RN if r['genome'] == G and r['kind'].startswith('copy check')]; neg = [r for r in RN if r['genome'] == G and r['kind'].startswith('NEG-')]
             if not obs or not neg: continue
             called = obs[0][col]; fc = round(float(np.mean([r[col] for r in neg])), 2); pn = int(base[0]['pos_n']) if base else 0; pr = int(base[0]['pos_recovered']) if base else 0
-            val = ES.method_validation(pr, pn, fc, called) if called else 'PROVISIONAL'
-            out.append(dict(method=meth, structure=AP.STRUCTURE.get(meth, meth), size=f'NEG-real-composition-shuffled-order:{G}', criterion=AP.CRITERION.get(meth, ''), design_range='the stored features.tsv of the run', pos_n=pn, pos_recovered=pr,
+            wn = int(base[0].get('weakest_pos_cell_n') or 0) if base else 0; wr = int(base[0].get('weakest_pos_cell_recovered') or 0) if base else 0
+            val = ES.method_validation(wr, wn, fc, called) if called else 'PROVISIONAL'                       # weakest POS- cell of the row all + this one NEG- category
+            out.append(dict(method=meth, structure=AP.STRUCTURE.get(meth, meth), size=f'NEG-real-composition-shuffled-order:{G}', criterion=AP.CRITERION.get(meth, ''), design_range='the stored features.tsv of the run', pos_n=pn, pos_recovered=pr, weakest_pos_cell=base[0].get('weakest_pos_cell', '') if base else '', weakest_pos_cell_n=wn, weakest_pos_cell_recovered=wr,
                             sensitivity=round(pr / pn, 4) if pn else '', neg_cases=len(neg), worst_neg_case=f'edges called in {len(neg)} shuffled draws: ' + ', '.join(str(r[col]) for r in neg), worst_neg_n=called, worst_neg_called=round(fc, 2),
                             worst_neg_call_rate=round(fc / called, 4) if called else '', min_power=ES.MIN_POWER, max_false=ES.MAX_FALSE, method_validation=val,
                             note='NEG- unit = a called edge: worst_neg_call_rate = mean edges called under the shuffled real composition / edges called in the stored table = the estimated share of false calls among the called edges; POS- from the row all'))
@@ -316,17 +372,33 @@ def confusion(LOC, rows):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); ap.add_argument('--arch', required=True); ap.add_argument('--out', required=True); ap.add_argument('--controls', default=''); ap.add_argument('--reps', type=int, default=20)
     ap.add_argument('--seed', type=int, default=1); ap.add_argument('--runpair', default=''); ap.add_argument('--assoc-null', type=int, default=0); ap.add_argument('--perm', type=int, default=300); ap.add_argument('--fasta-check', type=int, default=0)
+    ap.add_argument('--no-block-homology', action='store_true', help='skip the sequence evidence of arch_block_homology.py (its three structures become NOT_TESTED)')
     ap.add_argument('--quick', action='store_true', help='small control grid (unit tests only)'); a = ap.parse_args(); D = a.arch; O = a.out; os.makedirs(O, exist_ok=True)
     CT, PW, src = load_controls(a); log('controls:', src.get('source'), 'fingerprint', src['fingerprint'])
     RN = []
     if a.assoc_null and os.path.exists(os.path.join(D, 'features.tsv')) and os.path.exists(os.path.join(D, 'assoc_edges_fine.tsv')):
         RN = assoc_real_null(D, a.assoc_null, a.perm, 1); CT = CT + real_null_control_rows(RN, CT); AP.wr(os.path.join(O, 'arch_evidence_assoc_real_null.tsv'), RN)
     rp = rd(a.runpair) if a.runpair else None
-    LOC, rows, EDG = evidence_rows(D, CT, PW, rp, np.random.default_rng(a.seed))
+    seqget = {}; seq_reason = 'skipped (--no-block-homology)' if a.no_block_homology else ''
+    if not a.no_block_homology:
+        try:
+            import sc5, satpaths
+            for G in sorted({m['genome'] for m in rd(os.path.join(D, 'loci.tsv'))}):
+                try: seqget[G] = AA.Fasta(satpaths.genome_fasta(sc5.path('func_root', ''), G)).get
+                except Exception as e: log(f'block homology: FASTA of {G} not opened ({e!r}): its loci are NOT_TESTED for the sequence evidence'); seq_reason = 'genome FASTA not available'
+        except Exception as e: log(f'block homology: configuration not available ({e!r})'); seq_reason = 'genome FASTA not available'
+    LOC, rows, EDG, PAIRS = evidence_rows(D, CT, PW, rp, np.random.default_rng(a.seed), seqget, seq_reason)
+    if PAIRS:
+        pc = []
+        for r in PAIRS:
+            for kk in r:
+                if kk not in pc: pc.append(kk)
+        AP.wr(os.path.join(O, 'arch_evidence_block_pairs.tsv'), PAIRS, pc)
     ccols = []
     for r in CT:
         for k in r:
             if k not in ccols: ccols.append(k)
+    AP.wr(os.path.join(O, 'arch_evidence_neg_categories.tsv'), NEGCAT, AP.NEGCAT_COLS)
     AP.wr(os.path.join(O, 'arch_evidence_controls.tsv'), CT, ccols); AP.wr(os.path.join(O, 'arch_evidence_power.tsv'), PW); AP.wr(os.path.join(O, 'arch_evidence_loci.tsv'), rows, LOC_COLS)
     AP.wr(os.path.join(O, 'arch_evidence_promoted.tsv'), [r for r in rows if ES.promotable(r)], LOC_COLS); CF = confusion(LOC, rows); AP.wr(os.path.join(O, 'arch_evidence_confusion.tsv'), CF)
     if EDG: AP.wr(os.path.join(O, 'arch_evidence_edges.tsv'), EDG, [c for c in EDG[0].keys() if c != 'key'])
@@ -336,7 +408,7 @@ def main():
         p = os.path.join(D, f); inputs[f] = md5(p) if os.path.exists(p) else 'ABSENT'
     if a.runpair: inputs['runpair:' + os.path.basename(a.runpair)] = md5(a.runpair)
     json.dump(dict(written=time.strftime('%Y-%m-%d %H:%M:%S'), arch=os.path.abspath(D), inputs=inputs, controls=src, loci=len(LOC), structures=STRUCTURES, rows=len(rows), promoted=sum(1 for r in rows if ES.promotable(r)),
-                   class_counts=dict(collections.Counter(m['genome'] + ':' + m['arch_class'] for m in LOC)), min_power=ES.MIN_POWER, max_false=ES.MAX_FALSE, seed=a.seed,
+                   class_counts=dict(collections.Counter(m['genome'] + ':' + m['arch_class'] for m in LOC)), claim_control_inventory=AP.claim_control_inventory(), min_power=ES.MIN_POWER, max_false=ES.MAX_FALSE, seed=a.seed,
                    methods={f"{r['method']}@{r['size']}": r['method_validation'] for r in CT}), open(os.path.join(O, 'arch_evidence_MANIFEST.json'), 'w'), indent=1)
     c = collections.Counter((r['structure'], r['evidence_status']) for r in rows)
     for s in STRUCTURES: log(s, ' | '.join(f'{k} {c[(s, k)]}' for k in ES.STATUS if c[(s, k)]))

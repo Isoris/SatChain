@@ -51,7 +51,10 @@ REG_SPAN = 0.75         # tandem long-unit span: first positions of one offset s
 TAN_GAP = 2000          # ... with no gap between consecutive anchors above this (a repeat between the copies, not unrelated sequence)
 OFF_TOL = 0.03
 N_MARKOV = 19           # descriptive Markov column: draws
-METHOD = dict(local_inverted='rec01.local_inverted_v1 (own-shuffle null, longest inverted-periodic subregion)', global_inverted='rec01.global_inverted_v1 (own-shuffle null, modal arm-unit share)',
+MAX_INTERVALS = 5000    # intervals written per locus and kind (the counts in the profile table are complete)
+ICOLS = ['_local_intervals', '_dispersed_blocks']
+METHOD = dict(local_period_gt3='rec01.local_gt3_v1 (own-shuffle null, longest periodic subregion without the windows of fundamental period 2-3 bp)',
+              local_inverted='rec01.local_inverted_v1 (own-shuffle null, longest inverted-periodic subregion)', global_inverted='rec01.global_inverted_v1 (own-shuffle null, modal arm-unit share)',
               local='rec01.local_v2 (own-shuffle null, longest periodic subregion)', glob='rec01.global_v2 (own-shuffle null, modal-period share)',
               dispersed='rec01.dispersed_v2 (tandem-conditioned anchor chains, tandem-preserving null)')
 
@@ -431,6 +434,10 @@ def _locus(job):
     rec, iv, blocks = analyse(c, r['locus_id'], n_max=n_max, n_max_inv=n_max_inv)
     rec.update(locus_id=r['locus_id'], species=r['species'], arch_class=r['arch_class'], chrom=r['chrom'], start0=int(r['start0']), end=int(r['end']),
                dominant_family=r.get('dominant_family'), rss_mb=round(C.rss_mb()))
+    # RC1 (2026-11-29): the coordinates of what was measured are kept (they were computed and dropped): periodic subregions of the LOCAL
+    # reading and the two sides of every DISPERSED block, locus-relative, 0-based half-open; main() writes them to RECURRENCE_LOCAL_INTERVALS
+    rec['_local_intervals'] = [[int(s_), int(e_)] for s_, e_ in iv][:MAX_INTERVALS]
+    rec['_dispersed_blocks'] = [[int(b[0]), int(b[1]), int(b[2]), int(b[3])] for b in blocks][:MAX_INTERVALS]
     return rec
 
 
@@ -498,8 +505,22 @@ def escalate(P, loci, log=print, cp=None, workers=1):
     return add_calls(P)
 
 
+def interval_table(P):
+    """RECURRENCE_LOCAL_INTERVALS: one row per periodic subregion (LOCAL) and per side of a DISPERSED block, with genome coordinates"""
+    rows = []
+    for r in P.to_dict('records'):
+        base = dict(locus_id=r['locus_id'], species=r['species'], chrom=r['chrom']); s0 = int(r['start0'])
+        for k, iv in enumerate(r.get('_local_intervals') if isinstance(r.get('_local_intervals'), list) else []):
+            rows.append(dict(base, kind='local_periodic_subregion', interval=k + 1, side='', rel_start0=iv[0], rel_end=iv[1], start0=s0 + iv[0], end=s0 + iv[1], scale='nucleotide_sequence', method=METHOD['local']))
+        for k, b in enumerate(r.get('_dispersed_blocks') if isinstance(r.get('_dispersed_blocks'), list) else []):
+            for side, (x, y) in (('first', b[:2]), ('second', b[2:])):
+                rows.append(dict(base, kind='dispersed_block', interval=k + 1, side=side, rel_start0=x, rel_end=y, start0=s0 + x, end=s0 + y, scale='nucleotide_sequence', method=METHOD['dispersed']))
+    return pd.DataFrame(rows, columns=['locus_id', 'species', 'chrom', 'kind', 'interval', 'side', 'rel_start0', 'rel_end', 'start0', 'end', 'scale', 'method'])
+
+
 def attach_v1(P):
     """v1 readings of the same loci from the stored baseline run (columns renamed *_v1)"""
+    if not C.PATHS['baseline']: return P                    # optional regression input (SATCHAIN_REC_BASELINE): absent in a de novo run
     p = os.path.join(C.PATHS['baseline'], 'RECURRENCE_PROFILE_2026-11-23.tsv')
     if not os.path.exists(p): return P
     b = pd.read_csv(p, sep='\t', usecols=['locus_id', 'local_cov', 'block_cov', 'P_local_cov', 'q_local_cov', 'Pws_local_cov', 'P_block_cov', 'q_block_cov', 'local_recurrence',
@@ -526,16 +547,18 @@ def main():
     P = run_loci(L, workers=a.workers, cp=cp)
     P = escalate(P, L, cp=cp, workers=a.workers)
     cp.finish()
+    C.write_tsv(interval_table(P), os.path.join(a.out, C.fname(f'RECURRENCE_LOCAL_INTERVALS{a.tag}'))); P = P.drop(columns=[c for c in ICOLS if c in P.columns])
     P = attach_v1(P)
     P['null_local'] = 'own sequence, bases shuffled inside 100-bp windows'; P['null_dispersed'] = 'own sequence, local-unit domains and regular spans kept, rest order-2 Markov'
     P['unit_of_replication'] = 'locus'; P['rec_version'] = C.VERSION
     # seconds and memory differ from run to run: they go to the timing tables, so the profile table of a resumed run is byte-identical
     TCOL = ['seconds_local', 'seconds_dispersed', 'rss_mb']
-    C.write_tsv(P[['locus_id', 'span_bp'] + TCOL], os.path.join(a.out, f'TIMING_profile_per_locus{a.tag}_{C.DATE}.tsv'))
-    C.write_tsv(P.drop(columns=TCOL), os.path.join(a.out, f'RECURRENCE_PROFILE_v2{a.tag}_{C.DATE}.tsv'))
+    C.write_tsv(P[['locus_id', 'span_bp'] + TCOL], os.path.join(a.out, C.fname(f'TIMING_profile_per_locus{a.tag}')))
+    C.write_tsv(P.drop(columns=TCOL), os.path.join(a.out, C.fname(f'RECURRENCE_PROFILE_v2{a.tag}')))
     C.write_tsv(pd.DataFrame([dict(loci=len(P), seconds=round(time.time() - t0), workers=a.workers, mb=round(P.span_bp.sum() / 1e6, 2), seconds_local=P.seconds_local.sum(),
                                    seconds_dispersed=P.seconds_dispersed.sum(), max_worker_rss_mb=P.rss_mb.max(), loci_units_saved=len(cp), units_new_in_this_call=cp.new)]),
-                os.path.join(a.out, f'TIMING_profile{a.tag}_{C.DATE}.tsv'))
+                os.path.join(a.out, C.fname(f'TIMING_profile{a.tag}')))
+    C.run_info(a.out, 'profile' + a.tag)
     print(f'rec01 done: {len(P)} loci, {time.time() - t0:.0f}s; LOCAL {int(P.local_call_v2.sum())}, GLOBAL {int(P.global_call_v2.sum())}, DISPERSED {int(P.dispersed_call_v2.sum())}')
 
 

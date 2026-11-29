@@ -15,6 +15,29 @@ What the gate guarantees (evidence_status.py):
   ghor_supported_complete_<G>   a SUPPORTED row has an order within the tested range, a unit length from genomic distance (never
                             order x nominal unit) and no disagreement with the k-mer spectrum
   ghor_promotion_<G>        hor_promoted_<G>.tsv holds exactly the SUPPORTED rows (the promotion rule)
+Added 2026-11-29 (decisions HOR1-HOR7, HOR10):
+  ghor_slot_validation_<tier>   the validation of the slot test (hor_slot_v50) per unit tier is RECOMPUTED from hor_controls.tsv = stored
+  ghor_holds_<G>            no SUPPORTED row in unit tier S (HOR5), without a passed slot test of a VALIDATED slot method (HOR4), or
+                            below the stated copy range (HOR3); a held row is SUPPORTED_PROVISIONAL with its reason and the status
+                            of the old rule; decision_label is one of the six words and agrees with the status
+  ghor_promotion_<G>        now: hor_promoted_<G>.tsv = the SUPPORTED satellite runs, hor_promoted_gene_arrays_<G>.tsv = the SUPPORTED
+                            runs of every other array type (HOR1); hor_candidates_<G>.tsv = the report-only calls
+  ghor_gaps_<G>             no tested run holds an assembly gap or a contig join; run_N_bp = 0 in every tested run (INFO when the
+                            HOR stage ran without --gaps)
+  ghor_slots_<G>            every row with a slot test has its slot rows in hor_slots_<G>.tsv
+  ghor_strand_frame_validation_<tier>   validation of the copy frame (copy_frame_v50, HOR12) RECOMPUTED from hor_strand_frame_controls.tsv = stored
+  ghor_strand_frame_<G>     a run with several classes read in the copy frame is SUPPORTED / NOT_DETECTED only where the copy frame is
+                            VALIDATED; hor_strand_frame_<G>.tsv has one row per class of every such run; no run holding a gap is read
+  ghor_strand_array_gaps_<G>    no array segment holds an assembly gap or N bases (HOR10)
+Whole-unit comparison (hor_units_v50.py, decision HOR11; checked when hor_units_summary_<G>.tsv is in the folder):
+  ghor_units_validation     method_validation of hor_unit_compare_v50 per unit-length class RECOMPUTED from hor_units_controls.tsv = stored
+  ghor_units_<G>            one status of the vocabulary per parent and per orientation change; SUPPORTED / NOT_DETECTED only with a
+                            VALIDATED method inside the unit-length range of the controls; every row says mechanism = unresolved and
+                            assembly_error_possible = yes (no inversion call); a gap-associated change is never a reversed block and
+                            is UNRESOLVED; a unit holding a gap is not compared; pair rows = the pairs each parent reports
+E reconciliation (hor_e_reconcile.py, decision HOR5; checked when hor_e_reconcile_<G>.tsv is in the folder):
+  ghor_e_reconcile_<G>      one row per HOR call; a call explained by an E module, with an unresolved relation, or not SUPPORTED is
+                            never counted as an independent structure; no tier-S call is counted
 Orientation reading (hor_strand_v50.py, 2026-11-27; checked when hor_strand_<G>.tsv is in the folder, INFO when it is not):
   ghor_strand_power_recomputed   hor_strand_power.tsv / hor_strand_cut_power.tsv equal the tables recomputed from hor_strand_controls.tsv
   ghor_strand_validation_<tier>  method_validation of hor_orientation_v50 and of strand_two_domain_v50 per unit tier RECOMPUTED = stored
@@ -67,10 +90,16 @@ def ghor(a):
                 txt = f"unit tier {ut}: {t} called {x['called_or_recovered']} / {x['n']} (limit <= {ES.MAX_FALSE})"
                 if VAL.get(ut) == 'VALIDATED': g.check(float(x['rate']) <= ES.MAX_FALSE, f'ghor_neg_{t}_{ut}', txt)
                 else: g.say('INFO', f'ghor_neg_{t}_{ut}', txt + f'; tier is {VAL.get(ut)}')
-        g.data.update(method_validation=VAL, controls=len(C))
+        SVAL = meth.get('slot_validation', {})
+        for ut in sorted(set(SVAL) | set(m2.get('slot_validation', {}))):
+            sx = {x['set']: x for x in SUM if x['unit_tier'] == ut}; a_ = sx.get('slot test: POS-planted reference cells', {}); b_ = sx.get('slot test: NEG- all types (passes at a fixed order)', {})
+            g.check(SVAL.get(ut) == m2['slot_validation'].get(ut) and SVAL.get(ut) in ES.METHOD_VALIDATION, f'ghor_slot_validation_{ut}',
+                    f"unit tier {ut}: {H.METHOD_SLOT} {SVAL.get(ut)} (recomputed {m2['slot_validation'].get(ut)}); POS- reference cells passed {a_.get('called_or_recovered')} / {a_.get('n')} "
+                    f"({a_.get('per_cell', '')}); NEG- arrays passing at a fixed order {b_.get('called_or_recovered')} / {b_.get('n')}")
+        g.data.update(method_validation=VAL, slot_validation=SVAL, controls=len(C))
     else:
         g.say('INFO', 'ghor_controls_present', f'controls missing in {D}: method_validation = PROVISIONAL, no row may be SUPPORTED or NOT_DETECTED')
-    counts = {}
+    counts = {}; SVAL = json.load(open(need[2])).get('slot_validation', {}) if have else {}
     for G in a.genome:
         pc, ph, pp = os.path.join(CD, f'59_catalogue_{G}.tsv'), os.path.join(D, f'hor_calls_{G}.tsv'), os.path.join(D, f'hor_promoted_{G}.tsv')
         if not (os.path.exists(pc) and os.path.exists(ph)):
@@ -103,12 +132,85 @@ def ghor(a):
             except ValueError: ok = False
             if not ok: badsup.append(r['run_id'])
         g.check(not badsup, f'ghor_supported_complete_{G}', f'SUPPORTED rows {len(sup)} (gene arrays among them {sum(r["is_gene_array"] == "yes" for r in sup)}), incomplete {len(badsup)} {badsup[:3]}')
-        prom = [r['run_id'] for r in rd(pp)] if os.path.exists(pp) else None
-        g.check(prom is not None and sorted(prom) == sorted(r['run_id'] for r in sup), f'ghor_promotion_{G}',
-                f'hor_promoted_{G}.tsv rows {len(prom) if prom is not None else "file missing"}, SUPPORTED rows {len(sup)}: only SUPPORTED rows may be promoted')
+        new = bool(R) and 'array_type' in R[0]                                             # tables written by the code of 2026-11-29 (older tables: the old promotion check only)
+        if new:
+            T = lambda r: H.unit_tier(int(float(r['median_copy_bp'] or 0)))
+            def slot_ok(r): return r['slot_evidence'] == 'passes' and SVAL.get(T(r)) == 'VALIDATED' and r['slot_method_validation'] == 'VALIDATED'
+            def need_slot(r): return H.SLOT_EVIDENCE_REQUIRED == 'all' or (H.SLOT_EVIDENCE_REQUIRED == 'harmonic' and H.is_harmonic_call(r))
+            b1 = [r['run_id'] for r in sup if H.TIER_S_HOLD and T(r) == 'S']
+            b2 = [r['run_id'] for r in sup if need_slot(r) and not slot_ok(r)]
+            b3 = [r['run_id'] for r in sup if H.RANGE_HOLD and (int(r['call_copies'] or r['copies_usable']) < H.REFERENCE['copies_min'] or int(r['hor_order']) < H.order_min(T(r)))]
+            b4 = [r['run_id'] for r in R if r['promotion_hold'] and (r['evidence_status'] != 'SUPPORTED_PROVISIONAL' or r['status_before_holds'] not in ('SUPPORTED', 'SUPPORTED_PROVISIONAL'))]
+            lab = {'SUPPORTED': ('SUPPORTED',), 'SUPPORTED_PROVISIONAL': ('CANDIDATE',), 'NOT_DETECTED_WITH_VALIDATED_POWER': ('FAILED_CALIBRATED_TEST',), 'UNRESOLVED': ('UNRESOLVED', 'INSUFFICIENT_POWER'),
+                   'NOT_TESTED': ('INSUFFICIENT_POWER', 'NOT_TESTABLE')}
+            b5 = [r['run_id'] for r in R if r['decision_label'] not in H.DECISION_LABELS or r['decision_label'] not in lab.get(r['evidence_status'], ())]
+            g.check(not (b1 or b2 or b3 or b4 or b5), f'ghor_holds_{G}',
+                    f'SUPPORTED rows {len(sup)}: in unit tier S {len(b1)} {b1[:3]}; slot test required ({H.SLOT_EVIDENCE_REQUIRED}) and not passed with a VALIDATED slot method {len(b2)} {b2[:3]}; below {H.REFERENCE["copies_min"]} copies or below the order range of the tier {len(b3)} {b3[:3]}; '
+                    f'held rows {sum(bool(r["promotion_hold"]) for r in R)} (not SUPPORTED_PROVISIONAL or without the old status: {len(b4)}); rows whose decision_label does not follow the status {len(b5)} {b5[:3]}')
+            sat = sorted(r['run_id'] for r in sup if r['array_type'] in H.SATELLITE_TYPES); oth = sorted(r['run_id'] for r in sup if r['array_type'] not in H.SATELLITE_TYPES)
+            pg, pcand = os.path.join(D, f'hor_promoted_gene_arrays_{G}.tsv'), os.path.join(D, f'hor_candidates_{G}.tsv')
+            prom = sorted(r['run_id'] for r in rd(pp)) if os.path.exists(pp) else None; promg = sorted(r['run_id'] for r in rd(pg)) if os.path.exists(pg) else None
+            cand = sorted(r['run_id'] for r in rd(pcand)) if os.path.exists(pcand) else None
+            g.check(prom == sat and promg == oth and cand == sorted(r['run_id'] for r in R if r['decision_label'] == 'CANDIDATE'), f'ghor_promotion_{G}',
+                    f'hor_promoted_{G}.tsv rows {len(prom) if prom is not None else "file missing"} = SUPPORTED satellite runs {len(sat)}; hor_promoted_gene_arrays_{G}.tsv rows '
+                    f'{len(promg) if promg is not None else "file missing"} = SUPPORTED runs of other array types {len(oth)} (gene arrays are reported apart, HOR1); '
+                    f'hor_candidates_{G}.tsv rows {len(cand) if cand is not None else "file missing"} (report-only): only SUPPORTED rows may be promoted')
+            if any(r['gap_in_run'] == 'table_not_given' for r in R): g.say('INFO', f'ghor_gaps_{G}', 'the HOR stage ran without --gaps: runs are gap-free only by construction (step 56), not checked here')
+            else:
+                bg = [r['run_id'] for r in R if r['evidence_status'] != 'NOT_TESTED' and (r['gap_in_run'] != 'no' or str(r['run_N_bp']) not in ('0', ''))]
+                g.check(not bg, f'ghor_gaps_{G}', f"runs holding an assembly gap or a contig join {sum(r['gap_in_run'] == 'yes' for r in R)} (all NOT_TESTED); tested runs with a gap or with N bases: {len(bg)} {bg[:3]}")
+            ps = os.path.join(D, f'hor_slots_{G}.tsv'); have_s = {r['run_id'] for r in rd(ps)} if os.path.exists(ps) else None; want_s = {r['run_id'] for r in R if r['slot_tested'] == 'yes'}
+            g.check(have_s == want_s, f'ghor_slots_{G}', f'hor_slots_{G}.tsv: runs with slot rows {len(have_s) if have_s is not None else "file missing"}, runs with a slot test {len(want_s)}')
+        else:
+            prom = [r['run_id'] for r in rd(pp)] if os.path.exists(pp) else None
+            g.check(prom is not None and sorted(prom) == sorted(r['run_id'] for r in sup), f'ghor_promotion_{G}',
+                    f'hor_promoted_{G}.tsv rows {len(prom) if prom is not None else "file missing"}, SUPPORTED rows {len(sup)}: only SUPPORTED rows may be promoted (tables written before 2026-11-29)')
     g.data['status_counts'] = counts
     strand_checks(g, a, D, CD)
+    units_checks(g, a, D)
     g.done()
+
+
+def units_checks(g, a, D):
+    """the whole-unit comparison (HOR11) and the E reconciliation view (HOR5), checked when their tables are in the folder"""
+    P_ = lambda f: os.path.join(D, f)
+    if any(os.path.exists(P_(f'hor_units_summary_{G}.tsv')) for G in a.genome):
+        import hor_units_v50 as HU
+        need = [P_('hor_units_controls.tsv'), P_('hor_units_method.json')]; VAL = {}
+        if all(os.path.exists(p) for p in need):
+            PW, SUM, m2 = HU.u_power(rd(need[0])); VAL = json.load(open(need[1])).get('method_validation', {})
+            g.check(VAL == m2['method_validation'] and all(v in ES.METHOD_VALIDATION for v in VAL.values()), 'ghor_units_validation',
+                    f"{HU.METHOD}: {VAL} (recomputed {m2['method_validation']}); " + '; '.join(f"{x['unit_class']}: {x['per_cell']}" for x in SUM if x.get('per_cell')))
+        else: g.say('INFO', 'ghor_units_validation', f'unit-comparison controls missing in {D}: every relation is at most SUPPORTED_PROVISIONAL')
+        for G in a.genome:
+            ps, pb, pp, pu = (P_(f'hor_{x}_{G}.tsv') for x in ('units_summary', 'unit_blocks', 'unit_pairs', 'units'))
+            if not os.path.exists(ps): continue
+            if not all(os.path.exists(p) for p in (pb, pp, pu)): g.check(False, f'ghor_units_{G}', 'a table of the unit comparison is missing'); continue
+            S = rd(ps); B = rd(pb); PR = rd(pp); U = rd(pu)
+            strong = lambda r: r['evidence_status'] in ('SUPPORTED', 'NOT_DETECTED_WITH_VALIDATED_POWER')
+            b1 = [r['parent_id'] for r in S if r['evidence_status'] not in ES.STATUS or not r['status_reason'] or (strong(r) and (r['method_validation'] != 'VALIDATED' or VAL.get(r['unit_class']) != 'VALIDATED' or r['unit_class_range'] != 'inside'))]
+            b2 = [r['run_id'] for r in B if r['evidence_status'] not in ES.STATUS or r['block_class'] not in HU.BLOCK_CLASSES or (strong(r) and (r['method_validation'] != 'VALIDATED' or VAL.get(r['unit_class']) != 'VALIDATED'))]
+            b3 = [r.get('parent_id') or r.get('run_id') for r in S + B if r['mechanism'] != 'unresolved' or r['assembly_error_possible'] != 'yes']
+            def near_gap(r):
+                try: return float(r['dist_assembly_gap_bp']) <= float(r['gap_pad_bp'])
+                except ValueError: return False
+            b4 = [r['run_id'] for r in B if (near_gap(r) and r['block_class'] != HU.BLOCK_CLASSES[2]) or (r['block_class'] == HU.BLOCK_CLASSES[2] and r['evidence_status'] != 'UNRESOLVED')]
+            b5 = [r['hor_unit_id'] for r in U if r['gap_in_unit'] == 'yes' and r['compared'] == 'yes']
+            npair = collections.Counter((r['source'], r['parent_id']) for r in PR); b6 = [r['parent_id'] for r in S if int(r['pairs'] or 0) != npair.get((r['source'], r['parent_id']), 0)]
+            b7 = [r['parent_id'] for r in PR if r['relation'] not in HU.RELATIONS]
+            g.check(not (b1 or b2 or b3 or b4 or b5 or b6 or b7), f'ghor_units_{G}',
+                    f"parents {len(S)} ({' '.join(f'{k}={v}' for k, v in sorted(collections.Counter(r['evidence_status'] for r in S).items()))}), units {len(U)}, pairs {len(PR)}, orientation changes {len(B)} "
+                    f"({' '.join(f'{k}={v}' for k, v in sorted(collections.Counter(r['block_class'] for r in B).items()))}); status beyond the controls: parents {len(b1)} {b1[:3]}, changes {len(b2)} {b2[:3]}; rows with a mechanism "
+                    f"decided {len(b3)}; gap-associated changes not kept apart {len(b4)} {b4[:3]}; units holding a gap that were compared {len(b5)}; parents whose pair rows do not match {len(b6)}; unknown relations {len(b7)}")
+    else: g.say('INFO', 'ghor_units', f'no hor_units_summary_<G>.tsv in {D}: the whole-unit comparison was not run')
+    for G in a.genome:
+        pe, pc = P_(f'hor_e_reconcile_{G}.tsv'), P_(f'hor_calls_{G}.tsv')
+        if not os.path.exists(pe): g.say('INFO', f'ghor_e_reconcile_{G}', 'no hor_e_reconcile table: HOR calls are not reconciled with the E layers; tier-S calls stay report-only either way'); continue
+        E = rd(pe); calls = {r['run_id'] for r in rd(pc) if r['hor_order']} if os.path.exists(pc) else set(); ids = collections.Counter(r['run_id'] for r in E)
+        bad = [r['run_id'] for r in E if r['counted_as_independent_structure'] == 'yes' and (r['hor_evidence_status'] != 'SUPPORTED' or r['e_reconciliation'] in ('E_MODULE_EXPLAINED', 'UNRESOLVED_RELATION') or r['unit_tier'] == 'S')]
+        g.check(set(ids) == calls and max(ids.values(), default=1) == 1 and not bad, f'ghor_e_reconcile_{G}',
+                f"HOR calls {len(calls)}, rows {len(E)} ({' '.join(f'{k}={v}' for k, v in sorted(collections.Counter(r['e_reconciliation'] for r in E).items()))}); counted as independent structures "
+                f"{sum(r['counted_as_independent_structure'] == 'yes' for r in E)}; counted although explained by an E module, unresolved, not SUPPORTED or tier S: {len(bad)} {bad[:3]}")
 
 
 def strand_checks(g, a, D, CD):
@@ -143,7 +245,15 @@ def strand_checks(g, a, D, CD):
             if x: g.say('INFO', f'ghor_strand_inverted_half_{ut}', f"unit tier {ut}: sequence HOR with an inverted half: same sequence order on the whole array and both spans in {x['called_or_recovered']} / {x['n']}; classes {x['classes']}")
     else:
         g.say('INFO', 'ghor_strand_validation', f'orientation controls missing in {D}: method_validation = PROVISIONAL, no orientation row may be SUPPORTED or NOT_DETECTED, no breakpoint SUPPORTED')
-    g.data.update(orientation_method_validation=VAL, cut_method_validation=CVAL); cls_counts = {}
+    fneed = [os.path.join(D, f) for f in ('hor_strand_frame_controls.tsv', 'hor_strand_frame_method.json')]; FVAL = {}
+    if all(os.path.exists(p) for p in fneed):
+        FP, FSUM, fm2 = HS.f_power(rd(fneed[0])); FVAL = json.load(open(fneed[1])).get('method_validation', {})
+        for ut in sorted(set(FVAL) | set(fm2['method_validation'])):
+            x = next((y for y in FSUM if y['unit_tier'] == ut and y.get('per_cell')), {})
+            g.check(FVAL.get(ut) == fm2['method_validation'].get(ut) and FVAL.get(ut) in ES.METHOD_VALIDATION, f'ghor_strand_frame_validation_{ut}',
+                    f"unit tier {ut}: {HS.F_METHOD} {FVAL.get(ut)} (recomputed {fm2['method_validation'].get(ut)}); {x.get('per_cell', '')}")
+    else: g.say('INFO', 'ghor_strand_frame_validation', f'frame controls missing in {D}: the copy frame is PROVISIONAL; runs with several classes are at most SUPPORTED_PROVISIONAL')
+    g.data.update(orientation_method_validation=VAL, cut_method_validation=CVAL, frame_method_validation=FVAL); cls_counts = {}
     for G in a.genome:
         pc, ph, pp = os.path.join(CD, f'59_catalogue_{G}.tsv'), os.path.join(D, f'hor_strand_{G}.tsv'), os.path.join(D, f'hor_strand_promoted_{G}.tsv')
         if not (os.path.exists(pc) and os.path.exists(ph)):
@@ -175,6 +285,16 @@ def strand_checks(g, a, D, CD):
         g.check(not badp and not badt and not calls_elsewhere and not bp_elsewhere, f'ghor_strand_classes_consistent_{G}',
                 f'periodic_orientation rows {len(per)} (without order, unit bp or a pattern with both strands: {len(badp)}); two_domains rows {len(two)} (called periodic, without breakpoint and spans, '
                 f'cut test not passed or breakpoint status not from the {HS.METHOD_CUT} controls: {len(badt)} {badt[:3]}); orientation calls outside the periodic class {len(calls_elsewhere)}; breakpoints outside two_domains {len(bp_elsewhere)}')
+        if R and 'orientation_frame' in R[0]:                                              # tables of 2026-11-29 (HOR12, HOR10)
+            multi = [r for r in R if r['n_classes'] and int(r['n_classes']) > 1 and r['orientation_frame'] == 'copies']
+            bf = [r['run_id'] for r in multi if r['evidence_status'] in ('SUPPORTED', 'NOT_DETECTED_WITH_VALIDATED_POWER') and (FVAL.get(r['unit_tier']) != 'VALIDATED' or r['frame_method_validation'] != 'VALIDATED')]
+            pf = os.path.join(D, f'hor_strand_frame_{G}.tsv'); fr = collections.Counter(x['run_id'] for x in rd(pf)) if os.path.exists(pf) else None
+            wantf = {r['run_id']: int(r['n_classes']) for r in R if r['n_classes'] and int(r['n_classes']) > 1}
+            bgap = [r['run_id'] for r in R if r['gap_in_run'] == 'yes' and r['evidence_status'] != 'NOT_TESTED']
+            g.check(not bf and fr is not None and dict(fr) == wantf and not bgap, f'ghor_strand_frame_{G}',
+                    f"runs with several classes read in the copy frame {len(multi)} (frame disagrees with the class-consensus frame in {sum(r['frame_disagree'] not in ('', '0') for r in multi)}; a class not identifiable in "
+                    f"{sum(bool(r['frame_nonidentifiable']) for r in multi)}); SUPPORTED / NOT_DETECTED with a copy frame that is not VALIDATED {len(bf)} {bf[:3]}; hor_strand_frame_{G}.tsv rows "
+                    f"{sum(fr.values()) if fr is not None else 'file missing'} for {len(wantf)} runs; runs holding a gap that were read {len(bgap)}")
         sup = sorted(r['run_id'] for r in R if r['evidence_status'] == 'SUPPORTED'); prom = sorted(r['run_id'] for r in rd(pp)) if os.path.exists(pp) else None
         g.check(prom == sup, f'ghor_strand_promotion_{G}', f'hor_strand_promoted_{G}.tsv rows {len(prom) if prom is not None else "file missing"}, SUPPORTED orientation rows {len(sup)}: only SUPPORTED rows may be promoted')
         pb = os.path.join(D, f'hor_strand_breakpoints_{G}.tsv'); bps = sorted(r['run_id'] for r in rd(pb)) if os.path.exists(pb) else None
@@ -224,6 +344,13 @@ def array_checks(g, a, D, CD):
             per = r['array_pattern_class'] == 'periodic_orientation_unit'
             if per != (r['unit_status'] in ('SUPPORTED', 'SUPPORTED_PROVISIONAL')) or (per and not (r['array_orientation_unit_bp'] and r['array_unit_composition'])): bad.append((r['array_segment'], 'class'))
         g.check(not bad, f'ghor_strand_arrays_status_{G}', f'segments whose test statuses do not follow their p values, their controls or their class: {len(bad)} {bad[:3]}')
+        if R and 'gap_rows_in_segment' in R[0]:
+            if any(r['gap_rows_in_segment'] == 'table_not_given' for r in R): g.say('INFO', f'ghor_strand_array_gaps_{G}', 'the orientation stage ran without --gaps: segments are not checked against the gap BED')
+            else:
+                unread = lambda r: r['run_with_gap_inside'] == 'yes' and r['runs'] == '1' and r['array_pattern_class'] == 'uncertain' and r['unit_tested'] == r['insertion_tested'] == r['block_tested'] == 'no'   # a run holding a gap: alone, not read
+                bg = [r['array_segment'] for r in R if (r['gap_rows_in_segment'] not in ('0', '') or r['segment_N_bp'] not in ('0', '') or r['run_with_gap_inside'] == 'yes') and not unread(r)]
+                g.check(not bg, f'ghor_strand_array_gaps_{G}', f"array segments {len(R)}, started after an assembly gap {sum(r['gap_boundary_before'] == 'yes' for r in R)} (strand differs across the gap in "
+                        f"{sum(r['gap_boundary_strand_change'] == 'yes' for r in R)}: never a flip); segments holding a gap row or N bases {len(bg)} {bg[:3]}")
         U = rd(pu) if os.path.exists(pu) else None; want = {r['array_segment']: int(r['array_orientation_units']) for r in R if r['array_pattern_class'] == 'periodic_orientation_unit'}
         have = collections.Counter(u['array_segment'] for u in U) if U is not None else None
         g.check(have is not None and dict(have) == want, f'ghor_strand_array_units_{G}', f'hor_strand_array_units_{G}.tsv: {sum(have.values()) if have else 0} unit rows for {len(have or {})} segments; '

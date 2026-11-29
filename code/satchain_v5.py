@@ -10,6 +10,12 @@ usage (Windows, Git Bash or PowerShell):   python -B -P -X utf8 code/satchain_v5
   run [stages...]           run the stages (default: every enabled stage) in DAG order; resumable (logs/done/<stage>.<unit>.json)
   dag                       write docs/DAG.mmd, docs/DAG.tsv, docs/DAG_edges.tsv and docs/DAG.html from the same data
   check-config              genomes, missing input files per genome, settings
+  freeze                    write FREEZE_MANIFEST_<date>.tsv / .json (sha256 of code, tests, tools, config, dag, every input of record;
+                            git state, read only) + the frozen stage plan, into --out-dir (default <run root>/freeze). Never commits
+  freeze-verify             compare the tree and the inputs with the freeze manifest (exit 8 on a difference)
+  readiness                 real check-config + dry-run + input / freeze / git / test-status checks -> GO_NOGO_MANIFEST_<date>.md / .tsv:
+                            one row per RUN1 / RUN2 checklist line (PASS / FAIL / NOT_TESTED / AUTHOR). It lists; the GO is the author's
+  run-tests [patterns...]   run tests/test_*.py one by one (5 minutes each at most) -> TEST_STATUS_<date>.tsv tied to the code digest
 options:
   --genome G [G ...]        only these genomes. Joint stages are then SKIPPED (their table holds all genomes) unless named on the command line
   --run-root PATH           overrides settings.run_root
@@ -20,11 +26,31 @@ options:
   --allow-missing-upstream  run named stages although an upstream stage has no done file in this run root (test trees)
   --jobs N                  run the per-genome units of one stage side by side (python stages only; WSL stages always one at a time)
   --keep-going              dry-run only: do not stop at the first genome with missing inputs (default for dry-run)
+  --freeze FILE             the freeze manifest (.json) of this run; default <run root>/freeze/FREEZE_CURRENT.json when it exists.
+                            With a freeze, `run` refuses (exit 8) when a file of code/ config/ dag/ (parsed values for .toml: comments
+                            do not count), or a frozen input, differs from it; checked at the start and before every unit
+  --freeze-deep             re-read every frozen input (default: an input with unchanged size and date is accepted)
+  --no-freeze               `run` without a freeze manifest. A freeze is REQUIRED for `run --wsl-go` and (2026-12-01) for every `run` on a
+                            config of record (settings.toml [freeze] configs_of_record); this is the way back for test trees
+  --accept-prefreeze        in a frozen run, accept done files written before the fingerprint covered imported modules and config values
+  --no-receipt-hash         run receipt without sha256 of inputs / outputs (sizes only)
+  --out-dir DIR             freeze / readiness / run-tests: where the manifests are written (default <run root>/freeze)
+  --min-free-gb N           readiness: free space the run-root drive must have (default: settings.toml [freeze] min_free_gb = 100,
+                            a PROPOSAL, printed with the line; a negative value = nothing is judged)
+  --benchmark FILE [...]    readiness: benchmark files to list as evidence of the projected wall time
 
 Template variables in stages.toml: {code} {root} {run} {py} {g} (genome id) {g.<key>} (a key of that genome in genomes.toml)
 {out} = <run>/out/<g.prefix>_satellites   {new} = <run>/new03_<g>   {s.<key>} (settings.toml [paths] or [switches])
 {a} {b} {a.<key>} {b.<key>} in pair stages.  An argument "@each:<text>" in a joint stage expands to one argument per genome.
-An input that starts with "?" is optional (reported, never blocking)."""
+An input that starts with "?" is optional (reported, never blocking).
+
+Stops of `run` (2026-12-01). A stage with the key `acceptance_exit = N` whose FIRST command exits N is NOT STARTED (the acceptance it
+waits for is absent): only its downstream stages (DAG `after`, transitively) are held back, every other stage still runs, and the
+call ends with exit N unless another stage fails. Any other stop ends the run at that stage, as before. In both cases the summary
+and <run root>/logs/receipts/RUN_RECEIPT_<id>_not_run.tsv list EVERY stage that was not run with its reason: NOT_RUN_UPSTREAM,
+NOT_RUN_STAGE_STOPPED, NOT_REACHED (planned units), NOT_ENABLED, NOT_SELECTED, NO_UNIT (stages outside the plan).
+settings.toml [stages] enable = ["id", ...] switches optional stages on for every call (the recorded form of --with).
+A stage env key that the driver also sets (PYTHONHASHSEED, SATCHAIN_ROOT, ...) no longer stops the driver: the stage value is used."""
 import argparse, datetime, hashlib, json, os, re, shutil, subprocess, sys, time, tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -94,8 +120,15 @@ class Ctx:
         return text
 
 
+GENOMES_TOML = os.path.join(ROOT, 'config', 'genomes.toml')      # --genomes-toml replaces it for one call (2026-11-29: a second genome set, e.g. a corrected assembly, without editing the config of record)
+
+
 def load_all(args):
-    cfg = load_toml(os.path.join(ROOT, 'config', 'genomes.toml'))
+    global GENOMES_TOML
+    if getattr(args, 'genomes_toml', None):
+        GENOMES_TOML = os.path.abspath(args.genomes_toml)
+        if not os.path.exists(GENOMES_TOML): die(f'--genomes-toml {GENOMES_TOML} does not exist')
+    cfg = load_toml(GENOMES_TOML)
     settings = load_toml(os.path.join(ROOT, 'config', 'settings.toml'))
     dag = load_toml(os.path.join(ROOT, 'dag', 'stages.toml'))
     ctx = Ctx(cfg, settings, getattr(args, 'run_root', None))
@@ -126,7 +159,40 @@ def load_all(args):
         if not hit: die(f'--with {sid}: no such stage')
         if hit[0]['state'] == 'retired': die(f'--with {sid}: the stage is retired ({hit[0]["reason"]})')
         hit[0]['enabled'] = True
+    # [2026-12-01, request 2 of receipt WIRING] settings.toml [stages] enable = ["id", ...]: optional / decision stages switched on for
+    # every call on this tree (the recorded form of --with; same checks). An empty or absent list changes nothing.
+    for sid in settings.get('stages', {}).get('enable', []) or []:
+        hit = [s for s in stages if s['id'] == sid]
+        if not hit: die(f'config/settings.toml [stages] enable names "{sid}": no such stage in dag/stages.toml')
+        if hit[0]['state'] == 'retired': die(f'config/settings.toml [stages] enable names "{sid}": the stage is retired ({hit[0]["reason"]})')
+        hit[0]['enabled'] = True; hit[0]['_by_settings'] = True
     return ctx, stages
+
+
+DRIVER_ENV = ('PYTHONHASHSEED', 'PYTHONIOENCODING', 'PYTHONDONTWRITEBYTECODE', 'SATCHAIN_ROOT', 'SATCHAIN_CONFIG', 'SATCHAIN_SETTINGS', 'SATCHAIN_GENOMES', 'SATCHAIN_FREEZE_ID')
+
+
+def stage_environment(base, driver, env):
+    """[2026-12-01, request 1 of receipt WIRING] the environment of a stage command -> (dict, keys of the stage env that the driver
+    also sets). The stage env is merged LAST with update(), so a key named on both sides can never raise (dict(..., **env) raised a
+    TypeError before the stage started: found for PYTHONHASHSEED on 2026-11-30). The stage value wins, as written in stages.toml."""
+    e = {k: v for k, v in base.items() if k not in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONUSERBASE')}   # what -E kept out
+    e.update(driver); both = sorted(k for k in env if k in driver)
+    e.update(env)
+    return e, both
+
+
+def config_of_record(settings):
+    """[2026-12-01, coordinator decision 25] is the genome config of this call a config of record? The list is settings.toml [freeze]
+    configs_of_record (paths relative to the tree); when the key is absent: tools/freeze_checklist.py CONFIG_OF_RECORD."""
+    lst = settings.get('freeze', {}).get('configs_of_record')
+    if lst is None:
+        p = os.path.join(ROOT, 'tools', 'freeze_checklist.py'); lst = []
+        if os.path.isfile(p):
+            m = re.search(r'^CONFIG_OF_RECORD\s*=\s*[\'"]([^\'"]+)[\'"]', open(p, encoding='utf-8').read(), re.M)
+            if m: lst = [m.group(1)]
+    here = os.path.normcase(os.path.abspath(GENOMES_TOML))
+    return any(os.path.normcase(os.path.abspath(os.path.join(ROOT, x))) == here for x in lst)
 
 
 def pool_of(ctx, s):
@@ -254,8 +320,45 @@ UPDATED = {}      # path -> ids of the stages that rewrite it in place (declared
 ANC = {}          # stage id -> ids of its upstream stages
 
 
+_FREEZE = []
+
+
+def freeze_lib():
+    """tools/freeze_lib.py (fingerprint v2, freeze manifest, guard, run receipt, readiness), loaded on first use without touching sys.path"""
+    if not _FREEZE:
+        p = os.path.join(ROOT, 'tools', 'freeze_lib.py')
+        if not os.path.isfile(p): die(f'{p} is missing: the stage fingerprint, the freeze and the run receipt need it')
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('freeze_lib', p); m = importlib.util.module_from_spec(spec); sys.modules['freeze_lib'] = m
+        spec.loader.exec_module(m); _FREEZE.append(m)
+    return _FREEZE[0]
+
+
+def fingerprint2(ctx, s, kw, cmds, ins, env):
+    """FINGERPRINT v2 (2026-11-30) of a unit -> (hash, parts). parts = {name: hash}, kept in the done file so that a mismatch names
+    what changed. Covered: the commands and the environment; every script of code/ the commands name AND everything of code/ those
+    scripts load, transitively (imports, scripts named in string constants; sc5 / satpaths / sizerule always); the config VALUES
+    attributed to the stage (tools/freeze_lib.py config_parts: parsed toml, comments never count; the [genome.<G>] tables of the
+    unit); the inputs by size and date, with the 'updates' rule of the v1 fingerprint below. NOT covered here: a config key read
+    under a computed name, folders, input content (the freeze guard covers the whole config; the run receipt hashes the content)."""
+    F = freeze_lib(); here = HERE.replace('\\', '/')
+    parts = {'cmd': F.h16(json.dumps(cmds)), 'env': F.h16(json.dumps(env, sort_keys=True))}
+    scripts = {tok for c in cmds for tok in c if os.path.isfile(tok) and tok.replace('\\', '/').startswith(here)}
+    scripts |= {os.path.join(HERE, core) for core in ('sc5.py', 'satpaths.py', 'sizerule.py')}
+    files = F.closure(sorted(scripts), HERE)
+    for p in files: parts['code:' + os.path.relpath(p, HERE).replace('\\', '/')] = F.file_info(p, HERE)['sha'][:16]
+    gids = [kw[k].id for k in ('g', 'a', 'b') if k in kw] or pool_of(ctx, s)
+    parts.update(F.config_parts(ctx.settings, {k: g.d for k, g in ctx.genomes.items()}, ctx.pairs, gids, files, HERE))
+    for p in sorted(x.lstrip('?') for x in ins):
+        ups = UPDATED.get(norm(p), ())
+        if os.path.isfile(p) and not any(u == s['id'] or u not in ANC.get(s['id'], ()) for u in ups):
+            st = os.stat(p); parts['input:' + p] = f'{st.st_size}|{int(st.st_mtime)}'
+    return 'v2:' + hashlib.sha256(F.canon(parts).encode()).hexdigest()[:32], parts
+
+
 def fingerprint(s, cmds, ins, env):
-    """scripts, commands, switches and inputs of a unit. A file that a later stage REWRITES IN PLACE (declared 'updates') is left out
+    """FINGERPRINT v1 (until 2026-11-29), kept to RECOGNISE old done files: they are reported as PRE-FREEZE, never taken as v2.
+    scripts, commands, switches and inputs of a unit. A file that a later stage REWRITES IN PLACE (declared 'updates') is left out
     of the size / date part ONLY for the stage that rewrites it and for stages that are not downstream of that stage (they read the
     state before the rewrite). A stage downstream of the rewriting stage reads the rewritten file, so it stays in its fingerprint:
     when the definitions or the catalogue are rebuilt, their readers are stale (patch review no. 2).
@@ -320,6 +423,26 @@ def cmd_run(ctx, stages, args):
     report, problems = check(ctx, stages, only)
     hard = [p for p in problems if p[2] in ('CONFIG', 'NOSCRIPT', 'ORDER')]
     if hard: die(f'{len(hard)} configuration / order problems: run dry-run first')
+    # [freeze, 2026-11-30] a frozen run is held against its freeze manifest: at the start (all) and before every unit (code / config / dag)
+    F = freeze_lib(); fz = F.find_freeze(ctx.run, getattr(args, 'freeze', None)); guard = None
+    if fz:
+        if not os.path.isfile(fz): die(f'--freeze {fz} does not exist', 8)
+        guard = F.Guard(fz, ROOT, GENOMES_TOML, ctx.run)
+        pr, notes = guard.check(deep=getattr(args, 'freeze_deep', False))
+        for k_, w_, d_ in notes[:20]: print(f'-- freeze note: {k_} {w_} ({d_})')
+        if pr:
+            print(f'!! FROZEN RUN REFUSED: the tree or the inputs differ from the freeze {guard.id} ({fz}):\n' + guard.text(pr)
+                  + '\n   A change after the freeze starts a new validation and freeze cycle (satchain_v5.py freeze). Nothing was run.')
+            return 8
+        print(f'== frozen run: freeze {guard.id} verified ({fz})', flush=True)
+    elif args.wsl_go and not getattr(args, 'no_freeze', False):
+        die('--wsl-go is the production launch and needs a freeze manifest: run `satchain_v5.py freeze` with this config and run root '
+            '(it writes <run root>/freeze/FREEZE_CURRENT.json), or give --freeze FILE. For a test tree: --no-freeze.', 8)
+    elif config_of_record(ctx.settings) and not getattr(args, 'no_freeze', False):      # [2026-12-01, decision 25] every run on a config of record, not only --wsl-go
+        die(f'{GENOMES_TOML} is a config of record: every `run` on it needs a freeze manifest (run `satchain_v5.py freeze` with this config and '
+            'run root: it writes <run root>/freeze/FREEZE_CURRENT.json; or give --freeze FILE). Nothing was created. For a test tree or a temporary run root: --no-freeze.', 8)
+    else:
+        print('-- NOT FROZEN: no freeze manifest for this run root; code and config are not held against a freeze', flush=True)
     os.makedirs(os.path.join(ctx.run, 'logs', 'done'), exist_ok=True)
     ANC.update(ancestors(stages))
     for s_, u_, kw_, ins_, outs_, ups_, cmds_ in plan(ctx, stages):
@@ -336,28 +459,54 @@ def cmd_run(ctx, stages, args):
         if miss: die('upstream stages of the stages you named have not finished in this run root: ' + ', '.join(sorted(set(miss))[:20])
                      + '. Run them first, or give --allow-missing-upstream if the files come from elsewhere (a test tree).', 5)
 
+    rec = F.Receipt(ctx.run, sys.argv, guard.id if guard else '', hash_files=not getattr(args, 'no_receipt_hash', False), root=ROOT, genomes_toml=GENOMES_TOML)
+    print(f'== run receipt: {rec.path}', flush=True)
+
     def run_unit(row):
+        t_unit = time.time(); rc, state, fp, note = run_core(row)
+        rec.unit(row[0], row[1], state, rc, t_unit, row[3], row[4], fp, note)      # one receipt row per unit, written at once
+        return rc, state
+
+    def run_core(row):
+        """-> (exit code, exit state of the receipt, fingerprint, note)"""
         s, u, kw, ins, outs, ups, cmds = row
         dp = done_path(ctx, s, u); env = {k: ctx.expand(str(v), **kw) for k, v in s['env'].items()}
-        fp = fingerprint(s, cmds, ins, env)
+        fp, parts = fingerprint2(ctx, s, kw, cmds, ins, env)
         if os.path.exists(dp) and not args.force:
             old = json.load(open(dp))
-            if old.get('fingerprint') == fp or s.get('no_fingerprint'): print(f'-- {s["id"]} [{u}] done before ({old.get("finished")}), skipped'); return 0
+            if s.get('no_fingerprint'): print(f'-- {s["id"]} [{u}] done before ({old.get("finished")}), skipped'); return 0, 'SKIPPED_DONE', fp, ''
+            if old.get('fp_version') == 2:
+                if old.get('fingerprint') == fp: print(f'-- {s["id"]} [{u}] done before ({old.get("finished")}), skipped'); return 0, 'SKIPPED_DONE', fp, ''
+                why = F.diff_parts(old.get('fp_parts', {}), parts)
+            elif old.get('fingerprint') == fingerprint(s, cmds, ins, env):       # a done file of before 2026-11-30: v1 fingerprint
+                if guard is None or getattr(args, 'accept_prefreeze', False):
+                    print(f'-- {s["id"]} [{u}] done before ({old.get("finished")}) with a PRE-FREEZE fingerprint (v1: imported modules and config values '
+                          f'were not covered), skipped'); return 0, 'SKIPPED_PREFREEZE', fp, 'done file has a v1 (pre-freeze) fingerprint'
+                why = ['the done file has a PRE-FREEZE (v1) fingerprint: it cannot show that imported modules and config values are those of the freeze (--accept-prefreeze takes it as it is)']
+            else:
+                why = ['the v1 (pre-freeze) fingerprint of the done file differs: stage script, commands, switches, inputs or sc5 / satpaths / sizerule changed']
             if not args.rerun_stale:
-                print(f'!! {s["id"]} [{u}] is done but its scripts, commands, switches or inputs changed since ({old.get("finished")}). '
-                      f'Rerun it and everything downstream with --rerun-stale, or check what changed.'); return 6
+                print(f'!! {s["id"]} [{u}] is done ({old.get("finished")}) but what it depends on changed since:\n' + '\n'.join('     ' + w for w in why)
+                      + '\n   Rerun it and everything downstream with --rerun-stale, or check what changed.'); return 6, 'STALE_REFUSED', fp, '; '.join(why[:4])
         miss = [p for p in ins if not p.startswith('?') and not os.path.exists(p)]
-        if miss: print(f'!! {s["id"]} [{u}]: missing input(s): ' + '; '.join(miss)); return 3
+        if miss: print(f'!! {s["id"]} [{u}]: missing input(s): ' + '; '.join(miss)); return 3, 'MISSING_INPUT', fp, '; '.join(miss[:4])
         if s['runner'] == 'wsl' and not args.wsl_go:
             print(f'== STOP before {s["id"]} [{u}]: this stage runs in WSL and needs the author\'s go (--wsl-go). Commands:')
             for c in cmds: print('   MSYS_NO_PATHCONV=1 wsl.exe -e ' + ' '.join(wslpath(t) for t in c))
-            return 10
+            return 10, 'WSL_STOP', fp, ''
+        if guard:                                # the tree must still equal the freeze when this unit starts (an edit during a long run)
+            pr, _ = guard.check(quick=True)
+            if pr:
+                print(f'!! FROZEN RUN STOPPED before {s["id"]} [{u}]: code or config changed after the freeze {guard.id}:\n' + guard.text(pr)
+                      + '\n   A change after the freeze starts a new validation and freeze cycle.'); return 8, 'FREEZE_REFUSED', fp, '; '.join(f'{k} {w}' for k, w, _ in pr[:4])
         log = os.path.join(ctx.run, 'logs', f'{s["id"]}.{u}.log'); t0 = time.time()
         print(f'== {s["id"]} [{u}] start {datetime.datetime.now():%F %T} -> {log}', flush=True)
-        e = dict({k: v for k, v in os.environ.items() if k not in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONUSERBASE')},   # what -E kept out
+        e, both = stage_environment(os.environ, dict(
                  PYTHONHASHSEED='0', PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', SATCHAIN_ROOT=ctx.run,   # one hash seed for every stage: set / dict order cannot differ between runs
-                 SATCHAIN_CONFIG=os.path.join(ROOT, 'config', 'genomes.toml'), SATCHAIN_SETTINGS=os.path.join(ROOT, 'config', 'settings.toml'),
-                 SATCHAIN_GENOMES=(kw['g'].id if 'g' in kw else f"{kw['a'].id},{kw['b'].id}" if 'a' in kw else ','.join(pool_of(ctx, s))), **env)
+                 SATCHAIN_CONFIG=GENOMES_TOML, SATCHAIN_SETTINGS=os.path.join(ROOT, 'config', 'settings.toml'),
+                 SATCHAIN_GENOMES=(kw['g'].id if 'g' in kw else f"{kw['a'].id},{kw['b'].id}" if 'a' in kw else ','.join(pool_of(ctx, s))),
+                 SATCHAIN_FREEZE_ID=guard.id if guard else ''), env)      # SATCHAIN_FREEZE_ID: code/checkpoint.py refuses a mismatching checkpoint in a frozen run
+        if both: print(f'-- {s["id"]} [{u}]: the stage env sets {", ".join(both)}, which the driver sets too: the stage value is used', flush=True)
         for d in {os.path.dirname(p) for p in outs if p}: os.makedirs(d, exist_ok=True)
         if os.path.exists(log): os.replace(log, log + '.prev')     # the log holds THIS attempt only (gates read it); the attempt before is kept as .prev
         with open(log, 'w', encoding='utf-8') as lf:
@@ -370,39 +519,144 @@ def cmd_run(ctx, stages, args):
                     c2 = ctx.py.split() + [os.path.join(HERE, 'memguard.py'), str(cap), f'{s["id"]}_{u}', '--'] + c2
                 lf.write(f'\n$ {" ".join(c2)}   ({datetime.datetime.now():%F %T})\n'); lf.flush()
                 rc = subprocess.call(c2, stdout=lf, stderr=subprocess.STDOUT, env=e, cwd=ctx.run)
+                if rc != 0 and rc == s.get('acceptance_exit') and c is cmds[0]:      # [2026-12-01] the FIRST command (the start gate) says: not started, the acceptance this stage waits for is absent (stage key acceptance_exit)
+                    print(f'== {s["id"]} [{u}] NOT STARTED (exit {rc}: the acceptance this stage waits for is absent; reason in {log}). '
+                          'Stages that do not depend on it still run; its downstream stages are listed in the summary.', flush=True)
+                    return rc, 'NOT_STARTED_ACCEPTANCE', fp, f'log {log}'
                 if rc != 0:
                     print(f'!! {s["id"]} [{u}] FAILED (exit {rc}) after {(time.time() - t0) / 60:.0f} min; log {log}'
                           + ('  (GATE: a failed check is reported, not loosened; see the gate file)' if s['gate'] else ''))
-                    return rc
+                    return rc, 'FAILED', fp, f'log {log}'
         absent = [p for p in outs if not os.path.exists(p)]
-        if absent: print(f'!! {s["id"]} [{u}] ended without error but declared outputs are absent: ' + '; '.join(absent)); return 7
-        json.dump(dict(stage=s['id'], unit=u, finished=f'{datetime.datetime.now():%F %T}', minutes=round((time.time() - t0) / 60, 1),
-                       fingerprint=fp, env=env, cmds=cmds), open(dp, 'w'), indent=1)
+        if absent: print(f'!! {s["id"]} [{u}] ended without error but declared outputs are absent: ' + '; '.join(absent)); return 7, 'OUTPUT_ABSENT', fp, '; '.join(absent[:4])
+        with open(dp, 'w') as fh:
+            json.dump(dict(stage=s['id'], unit=u, finished=f'{datetime.datetime.now():%F %T}', minutes=round((time.time() - t0) / 60, 1),
+                           fingerprint=fp, fp_version=2, freeze_id=guard.id if guard else '', run_id=rec.run_id, env=env, cmds=cmds, fp_parts=parts), fh, indent=1)
         print(f'== {s["id"]} [{u}] done in {(time.time() - t0) / 60:.0f} min', flush=True)
-        return 0
+        return 0, 'DONE', fp, ''
 
-    rows = plan(ctx, stages, only); i = 0
-    while i < len(rows):                      # the units of one stage (one per genome) are independent of each other
-        j = i
-        while j < len(rows) and rows[j][0]['id'] == rows[i][0]['id']: j += 1
-        group = rows[i:j]; s0 = group[0][0]; i = j
-        par = min(getattr(args, 'jobs', 1) or 1, len(group)) if s0['scope'] in ('genome', 'pair') and s0['runner'] == 'python' and not s0.get('serial') else 1
-        if par > 1:
-            import concurrent.futures as cf
-            with cf.ThreadPoolExecutor(par) as ex: rcs = list(ex.map(run_unit, group))
-        else:
-            rcs = []
-            for r in group:
-                rcs.append(run_unit(r))
-                if rcs[-1]: break
-        bad = [r for r in rcs if r]
-        if bad: return bad[0]
+    # [2026-12-01, task 2] A stage that says NOT STARTED (its acceptance is absent: stage key acceptance_exit) blocks only the stages
+    # DOWNSTREAM of it in the DAG (`after`, transitively), never the stages that merely follow it in the file; every other stop
+    # (FAILED, MISSING_INPUT, STALE_REFUSED, WSL_STOP, FREEZE_REFUSED, OUTPUT_ABSENT) ends the run as before. Every planned unit that
+    # did not run is written in the receipt with its reason and printed in the summary; so is every stage that was not planned.
+    rows = plan(ctx, stages, only); i = 0; final = 0; soft = 0; hard = None
+    stopped = {}                                  # stage id -> (exit state, exit code) of a stage that did not finish in this call
+    outcome = {}                                  # (stage id, unit) -> exit state
+    notrun = []                                   # (stage, unit, state, reason) of planned units that were not run
+    def skip(r, state, why):
+        outcome[(r[0]['id'], r[1])] = state; notrun.append((r[0], r[1], state, why)); rec.unit(r[0], r[1], state, '', time.time(), note=why)
+    try:
+        while i < len(rows):                      # the units of one stage (one per genome) are independent of each other
+            j = i
+            while j < len(rows) and rows[j][0]['id'] == rows[i][0]['id']: j += 1
+            group = rows[i:j]; s0 = group[0][0]; i = j
+            up = [x for x in topo(stages) if x['id'] in ANC[s0['id']] and x['id'] in stopped and stopped[x['id']][0] != 'NOT_RUN_UPSTREAM']      # the stage(s) where the hold-back starts (ANC is transitive)
+            if up:
+                why = 'upstream stage ' + ', '.join(f'{x["id"]} ({stopped[x["id"]][0]}' + (f', exit {stopped[x["id"]][1]}' if stopped[x['id']][1] != '' else '') + ')' for x in up) + ' did not finish in this call'
+                for r in group: skip(r, 'NOT_RUN_UPSTREAM', why)
+                stopped[s0['id']] = ('NOT_RUN_UPSTREAM', ''); continue
+            par = min(getattr(args, 'jobs', 1) or 1, len(group)) if s0['scope'] in ('genome', 'pair') and s0['runner'] == 'python' and not s0.get('serial') else 1
+            if par > 1:
+                import concurrent.futures as cf
+                with cf.ThreadPoolExecutor(par) as ex: res = list(ex.map(run_unit, group))
+            else:
+                res = []
+                for r in group:
+                    res.append(run_unit(r))
+                    if res[-1][0]: break
+            for r, (rc_, st_) in zip(group, res): outcome[(r[0]['id'], r[1])] = st_
+            bad = [(r, rc_, st_) for r, (rc_, st_) in zip(group, res) if rc_]
+            if bad:
+                r_, rc_, st_ = bad[0]; stopped[s0['id']] = (st_, rc_)
+                for r in group[len(res):]: skip(r, 'NOT_RUN_STAGE_STOPPED', f'unit {r_[1]} of this stage stopped first ({st_}, exit {rc_})')
+                if all(x[2] == 'NOT_STARTED_ACCEPTANCE' for x in bad): soft = soft or rc_; continue
+                r_, rc_, st_ = [x for x in bad if x[2] != 'NOT_STARTED_ACCEPTANCE'][0]
+                hard = (s0['id'], r_[1], st_, rc_); final = rc_; break
+        final = final or soft
+        return final
+    except BaseException:
+        final = final or 1; raise
+    finally:                                      # the receipt of this call: per-stage table and summary, also after a stop
+        why = f'the run stopped at {hard[0]} [{hard[1]}] ({hard[2]}, exit {hard[3]})' if hard else 'the run was interrupted before this unit'
+        for r in rows:
+            if (r[0]['id'], r[1]) not in outcome: skip(r, 'NOT_REACHED', why)
+        planned = {r[0]['id'] for r in rows}; off = []
+        for s in topo(stages):                    # stages that were never in the plan of this call, with the reason
+            if s['id'] in planned: continue
+            if not s['enabled']: off.append((s['id'], '', 'NOT_ENABLED', f'state {s["state"]}, off' + (f': {s["reason"]}' if s['reason'] else '')))
+            elif only and s['id'] not in only: off.append((s['id'], '', 'NOT_SELECTED', 'enabled, but not named in this call (stages were named on the command line)'))
+            else: off.append((s['id'], '', 'NO_UNIT', 'no unit for the genomes of this call (a joint stage is skipped with --genome; or no genome has the key the stage needs)'))
+        nr_path = rec.not_run([(s_['id'], u_, st_, w_) for s_, u_, st_, w_ in notrun] + off)
+        cnt = {}
+        for v in outcome.values(): cnt[v] = cnt.get(v, 0) + 1
+        print(f'== run summary: exit {final}; {len(rows)} planned unit(s): ' + (', '.join(f'{k} {v}' for k, v in sorted(cnt.items())) or 'none'), flush=True)
+        by = {}
+        for s_, u_, st_, w_ in notrun: by.setdefault((st_, w_), []).append(f'{s_["id"]} [{u_}]')
+        for (st_, w_), v in by.items(): print(f'   NOT RUN ({st_}): {", ".join(v)}\n      reason: {w_}', flush=True)
+        if not notrun: print('   every planned unit was run or was already done', flush=True)
+        oc = {}
+        for x in off: oc[x[2]] = oc.get(x[2], 0) + 1
+        print(f'   stages outside the plan of this call: ' + (', '.join(f'{k} {v}' for k, v in sorted(oc.items())) or 'none') + f'; every stage not run is listed with its reason in {nr_path}', flush=True)
+        print(f'== run receipt written: {rec.close(final)} (+ _files.tsv, _stages.tsv, _not_run.tsv, .json)', flush=True)
+
+
+def _out_dir(ctx, args):
+    d = getattr(args, 'out_dir', None) or (os.path.join(ctx.run, 'freeze') if ctx.run else None)
+    if not d: die('give --out-dir or --run-root (the manifests go to <run root>/freeze)')
+    return d
+
+
+def cmd_freeze(ctx, stages, args):
+    """the freeze manifest of this tree + config + run root. Reads files to hash them and reads git state; changes nothing else"""
+    F = freeze_lib(); out = _out_dir(ctx, args); os.makedirs(out, exist_ok=True)
+    cache = F.HashCache(os.path.join(out, 'FREEZE_HASH_CACHE.json')); t0 = time.time()
+    man = F.build_manifest(sys.modules[__name__], ctx, stages, ROOT, GENOMES_TOML, cache); cache.save()
+    base = F.write_manifest(man, out); c = man['counts']; g = man['git']
+    print(f'freeze {man["freeze_id"]}  ({time.time() - t0:.0f} s)\n   tree: {c["tree_files"]} files, {c["tree_bytes"] / 1e6:.1f} MB, {man["seconds"]["tree"]} s '
+          f'({man["seconds"]["per_tree_file"]} s per file); code digest {man["code_digest"][:16]} over {man["n_enforced_files"]} enforced files\n'
+          f'   inputs: {c["inputs"]} listed, {c["inputs_hashed"]} hashed ({c["inputs_bytes_hashed"] / 1e9:.2f} GB; read now: {cache.bytes / 1e9:.2f} GB in {cache.seconds:.0f} s'
+          + (f', {cache.bytes / 1e6 / cache.seconds:.0f} MB/s' if cache.seconds > 0.5 else '') + ')\n'
+          f'   plan: {c["stage_instances"]} stage instances, {c["wsl_instances"]} in WSL\n'
+          f'   git (read only): ' + (f'HEAD {g["head"][:10]} on {g["branch"]}, {g["n_uncommitted"]} uncommitted path(s)' if g['available'] else 'not a git working tree') + '\n'
+          f'   wrote {base}.tsv, .json, FREEZE_CURRENT.json and the stage plan in {out}')
+    if not man['complete']:
+        print(f'!! INCOMPLETE FREEZE: {len(man["required_missing_or_empty"])} required input(s) missing or empty; `run` refuses this manifest:')
+        for p in man['required_missing_or_empty'][:30]: print('     ' + p)
+        return 9
     return 0
+
+
+def cmd_freeze_verify(ctx, stages, args):
+    F = freeze_lib(); fz = getattr(args, 'freeze', None) or (os.path.join(args.out_dir, 'FREEZE_CURRENT.json') if getattr(args, 'out_dir', None) else F.find_freeze(ctx.run))
+    if not fz or not os.path.isfile(fz): die('no freeze manifest: give --freeze FILE, or --out-dir / --run-root that holds FREEZE_CURRENT.json', 8)
+    g = F.Guard(fz, ROOT, GENOMES_TOML, ctx.run); pr, notes = g.check(deep=getattr(args, 'freeze_deep', False))
+    for k, w, d in notes: print(f'-- note: {k} {w} ({d})')
+    if pr: print(f'!! {len(pr)} difference(s) from the freeze {g.id} ({fz}):\n' + g.text(pr, 200)); return 8
+    print(f'== the tree and the inputs equal the freeze {g.id} ({fz}); {len(notes)} note(s)')
+    return 0
+
+
+def cmd_readiness(ctx, stages, args):
+    F = freeze_lib(); out = _out_dir(ctx, args)
+    base, rows, cnt, res = F.readiness(sys.modules[__name__], ctx, stages, ROOT, GENOMES_TOML, out, args)
+    print(f'readiness manifest (a LIST, not a verdict; the GO is the author\'s field): {base}.md and .tsv')
+    print(f'   lines: {len(rows)}   PASS {cnt["PASS"]}   FAIL {cnt["FAIL"]}   NOT_TESTED {cnt["NOT_TESTED"]}   AUTHOR {cnt["AUTHOR"]}')
+    for r in rows:
+        if r['status'] == 'FAIL': print(f'   FAIL  {r["line_id"]:<9}{r["detail"][:300]}')
+    return 0
+
+
+def cmd_run_tests(ctx, stages, args):
+    F = freeze_lib(); out = _out_dir(ctx, args)
+    path, rows = F.run_tests(ROOT, out, tmp=os.environ.get('SATCHAIN_TEST_TMP') or os.environ.get('TMP'), only=args.stages or None)
+    bad = [k for k, r in rows.items() if r['state'] != 'PASS']
+    print(f'{len(rows)} test file(s) on record for this code digest, {len(bad)} not passing -> {path}')
+    return 1 if bad else 0
 
 
 def cmd_check_config(ctx, stages, args):
     print(f'tree {ROOT}\nrun root {ctx.run or "(not set)"}')
-    keys = sorted({m for s in stages for t in s['inputs'] + [x for c in s['cmds'] for x in c] for m in re.findall(r'\{g\.(\w+)\}', t)})
+    keys = sorted({m for s in stages for t in s['inputs'] + [x for c in s['cmds'] for x in c] for m in re.findall(r'\{g\.(\w+)(?:\|[^{}]*)?\}', t)})   # 2026-11-30: also keys used with a default ({g.key|}), e.g. intervals36_pinned, library04_pinned
     rc = 0
     for gid, g in ctx.genomes.items():
         print(f'\n[{gid}] {g.get("species", "")}  assembly {g.get("assembly", "?")}  use={g.get("use", True)}  {g.get("note", "")}')
@@ -499,14 +753,22 @@ def cmd_dag(ctx, stages, args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=['list', 'dry-run', 'run', 'dag', 'check-config'])
+    ap.add_argument('command', choices=['list', 'dry-run', 'run', 'dag', 'check-config', 'freeze', 'freeze-verify', 'readiness', 'run-tests'])
     ap.add_argument('stages', nargs='*')
     ap.add_argument('--genome', nargs='+'); ap.add_argument('--run-root'); ap.add_argument('--with', dest='with_', nargs='+')
     ap.add_argument('--force', action='store_true'); ap.add_argument('--rerun-stale', action='store_true')
+    ap.add_argument('--genomes-toml', help='a genome config other than config/genomes.toml (same format); every stage of this call reads it. Use it with its own --run-root')
     ap.add_argument('--wsl-go', action='store_true'); ap.add_argument('--verbose', '-v', action='store_true')
     ap.add_argument('--keep-going', action='store_true'); ap.add_argument('--allow-missing-upstream', action='store_true')
     ap.add_argument('--jobs', type=int, default=1, help='per-genome units of one stage run side by side (python stages only; each unit keeps its own memory cap)')
+    ap.add_argument('--freeze', help='freeze manifest (.json) of this run; default <run root>/freeze/FREEZE_CURRENT.json when it exists')
+    ap.add_argument('--freeze-deep', action='store_true'); ap.add_argument('--no-freeze', action='store_true'); ap.add_argument('--accept-prefreeze', action='store_true')
+    ap.add_argument('--no-receipt-hash', action='store_true'); ap.add_argument('--out-dir'); ap.add_argument('--min-free-gb', type=float)
+    ap.add_argument('--benchmark', nargs='+'); ap.add_argument('--checklists', help='readiness: folder of the RUN1 / RUN2 checklist files')
+    ap.add_argument('--work-control', help='readiness: folder with AUTHOR_DECISIONS.tsv and ITEMS.tsv (read only)')
     args = ap.parse_args()
+    patterns = args.stages if args.command == 'run-tests' else None       # run-tests: the positional words are test-name patterns
+    if patterns is not None: args.stages = []
     ctx, stages = load_all(args)
     ids = {s['id'] for s in stages}
     for x in args.stages:
@@ -515,7 +777,9 @@ def main():
         s = next(s for s in stages if s['id'] == x)
         if s['state'] == 'retired': die(f'stage {x} is retired: {s["reason"]}')
         s['enabled'] = True; s['_named'] = True
-    fn = {'list': cmd_list, 'dry-run': cmd_dry, 'run': cmd_run, 'dag': cmd_dag, 'check-config': cmd_check_config}[args.command]
+    if patterns is not None: args.stages = patterns
+    fn = {'list': cmd_list, 'dry-run': cmd_dry, 'run': cmd_run, 'dag': cmd_dag, 'check-config': cmd_check_config, 'freeze': cmd_freeze,
+          'freeze-verify': cmd_freeze_verify, 'readiness': cmd_readiness, 'run-tests': cmd_run_tests}[args.command]
     sys.exit(fn(ctx, stages, args) or 0)
 
 

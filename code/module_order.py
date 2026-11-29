@@ -1,155 +1,265 @@
-"""module_order.py (2026-11-20, prototype of the author's idea): find larger copied blocks (MODULES) inside a compound from
-  (a) the duplication trace: DNA self-dotplot (k-mer matches, both strands; k-mers that are mostly GT/AC are skipped so the (GT)n
-      background does not fill the plot), and
-  (b) the relative ORDER of the elements: the compound is written as its ordered element string, consecutive copies of the same
-      element collapsed into one token (E3 E3 E3 -> E3, a nested small tandem); the string is aligned to itself (Smith-Waterman,
-      main diagonal excluded) with gaps allowed, so a module that lost some members in later copies still aligns.
-Decisive test (copied block versus the same interruptions forming again and again): slot = element + the (GT)n tract after it;
-a slot must be more like its partner at the same module position than like copies of the same element elsewhere (shared variants
-and tract lengths travel with the copied block). Note: consecutive copies of one element are collapsed, so a pure E1-(GT)n tandem
-has ~1 token and is a nested minisatellite, not tested here.
-Controls (author rule): NEG- the same tokens in shuffled order (200 shuffles) -> empirical P of the order score; NEG- DNA pieces at
-random offsets of the same compound; POS- synthetic: a module of 8 tokens copied 4 times with 25 % of members lost per copy.
-Input: compound_elements.py outputs. Outputs extras/ACn_split_check/<array>_modules.tsv and <array>_module_<start>.png per compound
-with >= MINEL element copies. usage: module_order.py [array=Mac_SAT01513] [min element copies=15]"""
-import sys, csv, random, collections
-import numpy as np, edlib
-sys.path.insert(0, 'F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15/code')
-from satutils import io, plot, seq as sq
-A = sys.argv[1] if len(sys.argv) > 1 else 'Mac_SAT01513'; MINEL = int(sys.argv[2]) if len(sys.argv) > 2 else 15
-G = A.split('_')[0]; TAB = chr(9); V9 = 'F:/data/satellite_FISH/satchain_v4.9_2026-11-18'; OUT = f'{V9}/extras/ACn_split_check'
-K = 14; MA, MI, GP = 2, -2, -1; NSHUF = 200; rng = random.Random(3)
-CH = [r for r in csv.DictReader(open(f'{V9}/run/cat59/59_catalogue_{G}.tsv'), delimiter=TAB) if r['array_id'] == A][0]['chrom']
-fa = io.Fasta(f'F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_{G}/fClaHyb_{G}_genome/fClaHyb_{G}_LG.fa')
-cop = collections.defaultdict(list)
-for r in csv.DictReader(open(f'{OUT}/{A}_element_copies.tsv'), delimiter=TAB): cop[int(r['block'])].append((int(r['start0']), int(r['end']), r['element']))
-comp = {int(r['block']): r for r in csv.DictReader(open(f'{OUT}/{A}_compound_types.tsv'), delimiter=TAB)}
+"""module_order.py (SatChain v5.0, rewritten 2026-11-29; decisions AR4, AR5, AR6): the ONE ordered-token engine of the chain.
+
+A locus, a compound or a run is written as its ordered string of typed tokens (consecutive copies of one label collapsed into one
+token). The string is aligned to itself off the main diagonal (Smith-Waterman, gaps allowed), so a block of tokens that is repeated
+in the same relative order is found even when later copies lost members. The score is compared with ORDER nulls that keep the
+composition (which labels, how many of each) and change only the order. This measures ORDER. It does not measure composition
+(that is the unit-composition statistic of array_levels.py, decision AR5) and it does not show sequence homology of the blocks
+(that is arch_block_homology.py, decision AR2): the same element inserted independently many times gives a string of two alternating
+labels whose order cannot be permuted, so the test is NOT TESTED there (degenerate null), never a positive.
+
+The prototype of 2026-11-20 (one array, fixed v4.8 / v4.9 paths, figure) is kept in retired/module_order_prototype_2026-11-20.py.
+
+API (no path, no global state; every parameter is an argument):
+    Token                      kind, name, strand, start0, end, source_id, parent, n (collapsed copies)
+    label(tok)                 the comparison key: '<kind>:<name><strand>'
+    collapse(tokens)           consecutive tokens of one label -> one token (start of the first, end of the last, n added)
+    sw(x, ...)                 best local self-alignment off the diagonal: (score, aligned index pairs)
+    sw_score(x, ...)           the same score without the traceback (numpy rows; used for the null draws)
+    shuffled(x, rng)           one order-null draw: composition kept; (labels, how)   how = slot | free | free_adjacent_allowed
+    order_recurrence(x, ...)   dict: tested, score, null_median, p, n_draws, null_degenerate, pairs, copy1, copy2, lost1, lost2, reason
+    slot_test(...)             DNA test of aligned partners against the same label elsewhere (needs a slot sequence getter)
+    tokens_from_features(rows) architecture features of one locus (features.tsv, level fine) -> list of token segments split at GAP
+    tokens_from_copies(copies) (start0, end, family, strand) of the copies of a run -> tokens (decision AR6)
+    control_records(...)       planted POS- / NEG- cases in the record form of arch_planted.controls_table
+CLI:  python code/module_order.py            self-test on planted token strings (no file)
+      python code/module_order.py --tokens T.tsv --out O.tsv [--shuffles 199]     T: group, start0, end, name [, kind, strand]"""
+import argparse, collections, csv, random, sys
+import numpy as np
+
+Token = collections.namedtuple('Token', 'kind name strand start0 end source_id parent n')
+TH = dict(MA=2, MI=-2, GP=-1,          # match, mismatch, gap of the token alignment (prototype values, kept)
+          N_SHUFFLE=199,               # order-null draws (P floor 0.005); the draws stop early at H_STOP null scores >= observed
+          H_STOP=10,
+          MIN_TOKENS=6,                # PROPOSAL: fewer tokens than this = NOT TESTED
+          MIN_LABELS=3,                # PROPOSAL: a repeated block must hold >= 3 different labels among its aligned pairs to be called
+          MIN_PAIRS=3,                 # PROPOSAL: aligned token pairs of the block
+          ALPHA=0.01,                  # PROPOSAL: P of the order score for a call
+          DOMINANT=0.40,               # a label holding >= this share of the tokens (the satellite between interruptions) keeps its positions in the null
+          FREE_TRIES=50)
+METHOD = 'order.self_alignment'
+STRUCTURE = 'architecture_order_recurrence'
+CRITERION = (f"self-alignment score of the token string above the composition-preserving order null (P <= {TH['ALPHA']}), aligned block with >= {TH['MIN_PAIRS']} "
+             f"token pairs of >= {TH['MIN_LABELS']} labels; >= {TH['MIN_TOKENS']} tokens; a null that cannot change the order = not tested")
 
 
-def collapse(c):
-    """ordered element copies -> tokens (consecutive same element merged); keeps start/end and member count"""
-    t = []
-    for s0, e0, n in sorted(c):
-        if t and t[-1][2] == n: t[-1][1] = e0; t[-1][3] += 1
-        else: t.append([s0, e0, n, 1])
-    return t
+def label(t): return f'{t.kind}:{t.name}{t.strand}'
 
 
-def sw(x):
-    """best local self-alignment of token list x off the main diagonal; returns score and aligned index pairs"""
+def collapse(tokens):
+    """consecutive tokens with the same label -> one token; n = collapsed copies. Input order = genomic order"""
+    out = []
+    for t in sorted(tokens, key=lambda z: (z.start0, z.end)):
+        if out and label(out[-1]) == label(t): out[-1] = out[-1]._replace(end=max(out[-1].end, t.end), n=out[-1].n + t.n)
+        else: out.append(t)
+    return out
+
+
+def sw(x, MA=TH['MA'], MI=TH['MI'], GP=TH['GP']):
+    """best local self-alignment of the list x off the main diagonal (upper triangle: copy 1 before copy 2): (score, index pairs)"""
     n = len(x); H = np.zeros((n + 1, n + 1)); P = np.zeros((n + 1, n + 1), np.int8)
     for i in range(1, n + 1):
-        for j in range(i + 1, n + 1):                                   # upper triangle only (j > i): copy 1 before copy 2
+        for j in range(i + 1, n + 1):
             d = H[i - 1, j - 1] + (MA if x[i - 1] == x[j - 1] else MI); u = H[i - 1, j] + GP; l = H[i, j - 1] + GP
             m = max(0, d, u, l); H[i, j] = m; P[i, j] = 0 if m == 0 else 1 if m == d else 2 if m == u else 3
     i, j = np.unravel_index(np.argmax(H), H.shape); best = H[i, j]; pairs = []
     while i > 0 and j > 0 and P[i, j]:
-        if P[i, j] == 1: pairs.append((i - 1, j - 1)); i -= 1; j -= 1
+        if P[i, j] == 1: pairs.append((int(i) - 1, int(j) - 1)); i -= 1; j -= 1
         elif P[i, j] == 2: i -= 1
         else: j -= 1
     return float(best), pairs[::-1]
 
 
-def gtrich(k): return sum(1 for a in range(len(k) - 1) if k[a:a + 2] in ('GT', 'TG', 'AC', 'CA')) / (len(k) - 1) >= 0.7
+def encode(x):
+    code = {}; return np.fromiter((code.setdefault(v, len(code)) for v in x), dtype=np.int64, count=len(x))
 
 
-def dotplot(s):
-    idx = collections.defaultdict(list)
-    for i in range(len(s) - K + 1):
-        k = s[i:i + K]
-        if not gtrich(k): idx[k].append(i)
-    fw, rv = [], []
-    for k, v in idx.items():
-        if len(v) > 1:
-            for a in v:
-                for b in v:
-                    if a != b: fw.append((a, b))
-    rc = sq.rc(s); L = len(s)
-    for i in range(len(rc) - K + 1):
-        k = rc[i:i + K]
-        if k in idx:
-            for a in idx[k]: rv.append((a, L - K - i))
-    return fw, rv
+def sw_score(x, MA=TH['MA'], MI=TH['MI'], GP=TH['GP']):
+    """the score of sw() without the traceback: one numpy row per token (the gap chain along a row is a running maximum)"""
+    c = x if isinstance(x, np.ndarray) else encode(x); n = len(c)
+    if n < 2: return 0.0
+    prev = np.zeros(n + 1); best = 0.0; ramp = GP * np.arange(n + 1, dtype=float)
+    for i in range(1, n):                                   # row i, columns j = i + 1 .. n
+        j = np.arange(i + 1, n + 1)
+        d = prev[j - 1] + np.where(c[j - 1] == c[i - 1], MA, MI); u = prev[j] + GP
+        cell = np.maximum(0.0, np.maximum(d, u))
+        row = np.maximum.accumulate(cell - ramp[j]) + ramp[j]          # H[i, j] = max over k <= j of cell[k] + GP * (j - k)
+        cur = np.zeros(n + 1); cur[j] = row; prev = cur
+        m = float(row.max())
+        if m > best: best = m
+    return best
 
 
-def ident(a, b): return 100 * (1 - edlib.align(a, b, mode='NW')['editDistance'] / max(len(a), len(b)))
+def shuffled(x, rng, T=TH):
+    """one draw of the order null: the same labels, the same number of each, another order.
+    slot: a label holding >= DOMINANT of the tokens (the satellite between the interruptions) keeps its positions, the other labels are
+          permuted among the other positions (the question is the order of the interruptions, not where the satellite is);
+    free: all tokens permuted, draws with two equal neighbours rejected (a collapsed string never has them);
+    free_adjacent_allowed: no such permutation found in FREE_TRIES tries."""
+    cnt = collections.Counter(x); top, ntop = cnt.most_common(1)[0]
+    if len(cnt) > 1 and ntop / len(x) >= T['DOMINANT']:
+        pos = [i for i, v in enumerate(x) if v != top]; lab = [x[i] for i in pos]; rng.shuffle(lab); y = list(x)
+        for i, v in zip(pos, lab): y[i] = v
+        return y, 'slot'
+    y = list(x)
+    for _ in range(T['FREE_TRIES']):
+        rng.shuffle(y)
+        if all(a != b for a, b in zip(y, y[1:])): return y, 'free'
+    return y, 'free_adjacent_allowed'
 
 
-rows = []; plt = plot.setup()
-# POS- synthetic order control
-mod = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8']; syn = []
-for _ in range(4): syn += [m for m in mod if rng.random() > 0.25]
-syn_score = sw(syn)[0]; syn_null = [sw(rng.sample(syn, len(syn)))[0] for _ in range(NSHUF)]
-print(f'POS- synthetic module (8 tokens x4, 25 % lost): score {syn_score}, shuffled median {np.median(syn_null)}, P {np.mean([x >= syn_score for x in syn_null]):.3f}')
-for b, c in sorted(cop.items()):
-    if len(c) < MINEL or b not in comp: continue
-    t = collapse(c); x = [z[2] for z in t]; s0, e0 = int(comp[b]['start0']), int(comp[b]['end']); s = fa.get(CH, s0, e0).upper()
-    score, pairs = sw(x); null = [sw(rng.sample(x, len(x)))[0] for _ in range(NSHUF)]; P = (1 + sum(v >= score for v in null)) / (NSHUF + 1)
-    # module copies = the two aligned token ranges; DNA test
-    i0, i1 = pairs[0][0], pairs[-1][0]; j0, j1 = pairs[0][1], pairs[-1][1]
-    m1 = (t[i0][0] - s0, t[i1][1] - s0); m2 = (t[j0][0] - s0, t[j1][1] - s0)
-    # slot test: slot = a token plus the (GT)n tract after it (up to the next token). Aligned partners (same module position) versus
-    # NEG- copies of the same element at a non-aligned position. Overlapping module ranges (a tandem aligns copies 1-3 with 2-4) do not
-    # matter here: each comparison is between two different slots.
-    slot = lambda k: s[t[k][0] - s0:(t[k + 1][0] - s0) if k + 1 < len(t) else (t[k][1] - s0)]
-    al = {i: j for i, j in pairs}; same = [(i, j) for i, j in pairs if x[i] == x[j]]
-    obs = [ident(slot(i), slot(j)) for i, j in same]; mid = float(np.median(obs)) if obs else float('nan')
-    off = []; diffs = []
-    for _ in range(200):
+def order_recurrence(x, rng, T=TH, n_shuffle=None):
+    """x = list of labels (already collapsed). Returns a dict; 'tested' False with a reason when the string is too short or the null
+    cannot change the order. 'passed' = the criterion of this module (CRITERION)."""
+    n_shuffle = n_shuffle or T['N_SHUFFLE']; n = len(x); nl = len(set(x))
+    out = dict(tested=False, passed=False, n_tokens=n, n_labels=nl, score='', null_median='', p='', n_draws=0, null='', null_degenerate='', pairs=[], n_pairs=0, n_pair_labels=0,
+               copy1='', copy2='', lost1='', lost2='', reason='')
+    if n < T['MIN_TOKENS']: out['reason'] = f'{n} tokens < {T["MIN_TOKENS"]}'; return out
+    if nl < 2: out['reason'] = 'one label: no order'; return out
+    score, pairs = sw(x, T['MA'], T['MI'], T['GP']); c = encode(x); codes = {v: k for v, k in zip(x, c)}; h = 0; null = []; how = collections.Counter()
+    for _ in range(n_shuffle):
+        y, hw = shuffled(x, rng, T); how[hw] += 1; s = sw_score(np.array([codes[v] for v in y], dtype=np.int64), T['MA'], T['MI'], T['GP']); null.append(s); h += s >= score - 1e-12
+        if h >= T['H_STOP']: break
+    deg = all(abs(s - score) < 1e-12 for s in null)
+    same = [(i, j) for i, j in pairs if x[i] == x[j]]; npl = len({x[i] for i, _ in same})
+    out.update(score=score, null_median=float(np.median(null)), p=(1 + h) / (1 + len(null)), n_draws=len(null), null=how.most_common(1)[0][0], null_degenerate=int(deg), pairs=pairs, n_pairs=len(same), n_pair_labels=npl)
+    if pairs:
+        i0, i1, j0, j1 = pairs[0][0], pairs[-1][0], pairs[0][1], pairs[-1][1]
+        out.update(copy1=(i0, i1), copy2=(j0, j1), lost1=(i1 - i0 + 1) - len(pairs), lost2=(j1 - j0 + 1) - len(pairs))
+    if deg: out['reason'] = 'degenerate order null: no other order of these labels exists (e.g. one element alternating with the satellite); uninformative, not H0'; return out
+    out['tested'] = True
+    out['passed'] = bool(out['p'] <= T['ALPHA'] and len(same) >= T['MIN_PAIRS'] and npl >= T['MIN_LABELS'])
+    if not out['passed']:
+        out['reason'] = (f'P {out["p"]:.3f} > {T["ALPHA"]}' if out['p'] > T['ALPHA'] else f'aligned block: {len(same)} same-label pairs of {npl} labels (needs >= {T["MIN_PAIRS"]} pairs of >= {T["MIN_LABELS"]} labels)')
+    return out
+
+
+def slot_test(slot_seq, x, pairs, rng, n=200):
+    """decisive DNA test of the prototype: is a token more like its aligned partner (same block position) than like copies of the same
+    label elsewhere? slot_seq(k) -> DNA of token k with the tract after it. Returns (median identity aligned, median identity elsewhere, P, pairs used)"""
+    import edlib
+    ident = lambda a, b: 100 * (1 - edlib.align(a, b, mode='NW')['editDistance'] / max(len(a), len(b), 1))
+    al = dict(pairs); same = [(i, j) for i, j in pairs if x[i] == x[j]]; obs = [ident(slot_seq(i), slot_seq(j)) for i, j in same]
+    if not obs: return float('nan'), float('nan'), float('nan'), 0
+    mid = float(np.median(obs)); off = []; diffs = []
+    for _ in range(n):
         cur = []
         for i, j in same:
             cand = [m for m in range(len(x)) if x[m] == x[i] and m not in (i, j) and al.get(m) != j and al.get(i) != m]
-            if cand: cur.append(ident(slot(i), slot(rng.choice(cand))))
-        if cur: off.extend(cur); diffs.append(np.median(cur))
-    Pdna = (1 + sum(v >= mid for v in diffs)) / (len(diffs) + 1) if diffs else float('nan')
-    lost1 = len(range(i0, i1 + 1)) - len(pairs); lost2 = len(range(j0, j1 + 1)) - len(pairs)
-    rows.append((b, s0, e0, len(c), len(x), score, round(float(np.median(null)), 1), round(P, 4), ' '.join(x[i0:i1 + 1]), ' '.join(x[j0:j1 + 1]), len(pairs), lost1, lost2,
-                 f'{s0 + m1[0]}-{s0 + m1[1]}', f'{s0 + m2[0]}-{s0 + m2[1]}', round(mid, 1), round(float(np.median(off)), 1) if off else '', round(Pdna, 4), len(same)))
-    offm = float(np.median(off)) if off else float('nan')
-    print(f'compound {s0:,}-{e0:,}: {len(c)} copies, {len(x)} tokens; order score {score} vs shuffled {np.median(null):.1f} (P {P:.3f}); module copies {m1} / {m2}; slot identity aligned {mid:.1f} vs same element elsewhere {offm:.1f} (P {Pdna:.3f}, {len(same)} pairs)')
-    # figure
-    fw, rv = dotplot(s); els = sorted({z[2] for z in c}, key=lambda e: int(e[1:])); pal = plt.cm.tab10.colors; EC = {e: pal[k % 10] for k, e in enumerate(els)}
-    fig = plt.figure(figsize=(11.69, 8.27)); gs = fig.add_gridspec(3, 2, width_ratios=[1, 1.2], height_ratios=[0.12, 1, 0.55], hspace=0.35, wspace=0.25)
-    ax = fig.add_subplot(gs[1, 0]); tr = fig.add_subplot(gs[0, 0], sharex=ax)
-    if fw: ax.scatter(*zip(*fw), s=0.3, color='#1F4E79', lw=0, label='same strand')
-    if rv: ax.scatter(*zip(*rv), s=0.3, color='#C2410C', lw=0, label='opposite strand')
-    ax.plot([0, len(s)], [0, len(s)], color='#999', lw=0.5); ax.set_xlim(0, len(s)); ax.set_ylim(len(s), 0)
-    for (a, b_) in (m1, m2): ax.axvspan(a, b_, color='#E0A100', alpha=0.12, lw=0)
-    ax.set_xlabel('position in the compound (bp)', fontsize=8); ax.set_ylabel('position in the compound (bp)', fontsize=8)
-    ax.legend(markerscale=12, fontsize=7, frameon=False, loc='lower left', title=f'shared {K}-mers (mostly-GT k-mers skipped)', title_fontsize=7)
-    ax.set_title('A  Duplication trace: DNA self-dotplot\n(lines off the diagonal = copied blocks; yellow = the two aligned module copies)', loc='left', fontsize=8.5, fontweight='bold')
-    for s_, e_, n in c: tr.add_patch(plt.Rectangle((s_ - s0, 0), max(3, e_ - s_), 1, color=EC[n], lw=0))
-    tr.set_ylim(0, 1); tr.axis('off')
-    bx = fig.add_subplot(gs[1, 1]); slots = pairs
-    for r_, (rng_, lab) in enumerate((((i0, i1), 'module copy 1'), ((j0, j1), 'module copy 2'))):
-        col = 0; pi = 0; seq_ = list(range(rng_[0], rng_[1] + 1)); al = [p[r_] for p in pairs]
-        # draw aligned layout: walk the alignment, gaps where a token has no partner
-        x1 = list(range(i0, i1 + 1)); x2 = list(range(j0, j1 + 1)); cols = []; a_ = b_ = 0; P1 = [p[0] for p in pairs]; P2 = [p[1] for p in pairs]
-        ia, ib = 0, 0; lay1, lay2 = [], []
-        while ia < len(x1) or ib < len(x2):
-            if ia < len(x1) and ib < len(x2) and (x1[ia], x2[ib]) in pairs: lay1.append(x1[ia]); lay2.append(x2[ib]); ia += 1; ib += 1
-            elif ia < len(x1) and x1[ia] not in P1: lay1.append(x1[ia]); lay2.append(None); ia += 1
-            elif ib < len(x2) and x2[ib] not in P2: lay1.append(None); lay2.append(x2[ib]); ib += 1
-            else:
-                if ia < len(x1): lay1.append(x1[ia]); lay2.append(None); ia += 1
-                if ib < len(x2): lay1.append(None); lay2.append(x2[ib]); ib += 1
-        break
-    for row, lay in enumerate((lay1, lay2)):
-        for k_, ti in enumerate(lay):
-            if ti is None: bx.add_patch(plt.Rectangle((k_ + 0.05, row + 0.1), 0.9, 0.8, fill=False, ec='#999', ls='--', lw=0.6)); continue
-            n = t[ti][2]; bx.add_patch(plt.Rectangle((k_ + 0.05, row + 0.1), 0.9, 0.8, color=EC[n], lw=0))
-            bx.text(k_ + 0.5, row + 0.5, n + (f'\nx{t[ti][3]}' if t[ti][3] > 1 else ''), ha='center', va='center', fontsize=6.5, color='white')
-    bx.set_xlim(0, max(len(lay1), 1)); bx.set_ylim(2, 0); bx.set_yticks([0.5, 1.5]); bx.set_yticklabels([f'module copy 1\n{s0 + m1[0]:,}-{s0 + m1[1]:,}', f'module copy 2\n{s0 + m2[0]:,}-{s0 + m2[1]:,}'], fontsize=7); bx.set_xticks([])
-    bx.set_title(f'B  Relative order: the element string aligned to itself\n(dashed box = member lost in that copy; xN = N consecutive copies)', loc='left', fontsize=8.5, fontweight='bold')
-    cx = fig.add_subplot(gs[2, 0]); cx.hist(null, bins=20, color='#1F4E79', alpha=0.8, label='NEG- same elements, shuffled order')
-    cx.axvline(score, color='#C2410C', lw=1.5, label=f'this compound ({score:.0f}; P = {P:.3f})'); cx.axvline(syn_score, color='#2E8B57', lw=1.2, ls='--', label=f'POS- synthetic module, 25 % lost ({syn_score:.0f})')
-    cx.set_xlabel('order score (best self-alignment of the element string)', fontsize=7.5); cx.legend(fontsize=6.5, frameon=False); cx.set_title('C  Order test with controls', loc='left', fontsize=8.5, fontweight='bold')
-    dx = fig.add_subplot(gs[2, 1]); dx.hist(off, bins=20, color='#1F4E79', alpha=0.8, label='NEG- slot vs a copy of the same element at another position')
-    dx.hist(obs, bins=20, color='#C2410C', alpha=0.6, label='slot vs its partner at the same module position')
-    dx.axvline(mid, color='#C2410C', lw=1.5, label=f'median, same module position ({mid:.1f} %; P = {Pdna:.3f})')
-    dx.set_xlabel('DNA identity of slots (element + following (GT)n tract), %', fontsize=7.5); dx.legend(fontsize=6.5, frameon=False); dx.set_title('D  Decisive test: is a member more like its partner in the other copy?', loc='left', fontsize=8.5, fontweight='bold')
-    fig.legend(handles=[plt.matplotlib.patches.Patch(color=EC[e], label=e) for e in els], loc='upper right', ncol=min(len(els), 9), fontsize=7, frameon=False, title='elements (top strip of A; boxes of B)', title_fontsize=7)
-    fig.suptitle(f'{A}, compound {CH} {s0:,}-{e0:,} ({e0 - s0} bp): is a larger block copied?', fontsize=10.5, fontweight='bold', x=0.02, ha='left')
-    plot.provenance(fig, f'elements = compound_elements.py; order = Smith-Waterman on collapsed element tokens (match +{MA}, mismatch {MI}, gap {GP}), {NSHUF} shuffles; code/module_order.py, 2026-11-20. Prototype.')
-    fig.savefig(f'{OUT}/{A}_module_{s0}.png', dpi=plot.DPI); plt.close(fig)
-io.write_table(f'{OUT}/{A}_modules.tsv', rows, TAB.join(['block', 'start0', 'end', 'element_copies', 'tokens', 'order_score', 'shuffled_median', 'P_order', 'module_copy1_tokens', 'module_copy2_tokens', 'aligned_tokens', 'lost_in_copy1', 'lost_in_copy2', 'copy1', 'copy2', 'slot_identity_aligned_median_pct', 'slot_identity_nonaligned_median_pct', 'P_slot', 'aligned_same_element_pairs']))
+            if cand: cur.append(ident(slot_seq(i), slot_seq(rng.choice(cand))))
+        if cur: off.extend(cur); diffs.append(float(np.median(cur)))
+    p = (1 + sum(v >= mid for v in diffs)) / (len(diffs) + 1) if diffs else float('nan')
+    return mid, (float(np.median(off)) if off else float('nan')), p, len(same)
+
+
+# ------------------------------------------------------------------------------------------------ adapters
+def tokens_from_features(rows, level='fine', gap_kinds=('GAP',)):
+    """features.tsv rows of ONE locus (array_architecture.py) -> list of token segments. The string is cut at every assembly gap: tokens
+    on the two sides of a gap are never aligned as neighbours (nothing is joined across N). Returns [[Token, ...], ...] (collapsed)."""
+    segs = [[]]
+    for r in sorted((r for r in rows if r.get('level', level) == level), key=lambda r: (int(r['start0']), int(r['end']))):
+        if r['kind'] in gap_kinds:
+            if segs[-1]: segs.append([])
+            continue
+        segs[-1].append(Token(r['kind'], r.get('sublabel') or r.get('label') or r['kind'], r.get('strand', '') if r.get('strand') in ('+', '-') else '', int(r['start0']), int(r['end']), r.get('feature_id', ''), r.get('locus_id', ''), 1))
+    return [collapse(s) for s in segs if s]
+
+
+def tokens_from_copies(copies, kind='family'):
+    """(start0, end, family, strand, ...) of the confident copies of one run -> collapsed tokens (decision AR6: multi-family runs)"""
+    return collapse([Token(kind, c[2], c[3] if c[3] in ('+', '-') else '', int(c[0]), int(c[1]), '', '', 1) for c in copies])
+
+
+def measure_segments(segs, rng, T=TH):
+    """order_recurrence on the longest gap-free segment of a locus (the others are counted, not tested); adds segment bookkeeping"""
+    if not segs: return dict(order_recurrence([], rng, T), segments=0, tokens_all=0)
+    best = max(segs, key=len); r = order_recurrence([label(t) for t in best], rng, T); r.update(segments=len(segs), tokens_all=sum(len(s) for s in segs), tokens=best)
+    return r
+
+
+# ------------------------------------------------------------------------------------------------ planted controls
+def plant_module(rng, k, copies, loss, sat='SAT'):
+    """POS-: a module of k different interruptions, each followed by the satellite, copied `copies` times; each member is lost with
+    probability `loss` in a copy"""
+    x = [sat]
+    for _ in range(copies):
+        for m in range(k):
+            if rng.random() >= loss: x += [f'E{m + 1}', sat]
+    return x
+
+
+def plant_random_order(rng, k, copies, loss, sat='SAT'):
+    """NEG-: the same composition as plant_module, interruptions in random order (independent insertions of k element families)"""
+    x = plant_module(rng, k, copies, loss, sat); pos = [i for i, v in enumerate(x) if v != sat]; lab = [x[i] for i in pos]; rng.shuffle(lab)
+    for i, v in zip(pos, lab): x[i] = v
+    return x
+
+
+def plant_same_family(rng, n, sat='SAT'):
+    """NEG- (decision AR2 / AR4 hard negative): ONE element family inserted n times independently: two labels alternate"""
+    return [sat] + [v for _ in range(n) for v in ('E1', sat)]
+
+
+GRID = dict(k=(3, 5, 8), copies=(3, 4, 6, 10), loss=(0.0, 0.1, 0.25)); QUICK_GRID = dict(k=(3, 5), copies=(4, 6), loss=(0.0, 0.1))
+DESIGN = dict(k_min=3, copies_min=4, loss_max=0.10)        # PROPOSAL: the stated range of the method (cells that decide its validation)
+ORDER_ROLE = {'POS-copied-module-order': {METHOD: 'POS'}, 'NEG-same-composition-random-order': {METHOD: 'NEG'}, 'NEG-one-family-independent-insertions': {METHOD: 'NEG'}}
+
+
+def control_records(reps=20, quick=False, seed=1, T=TH):
+    """planted cases as records of arch_planted.controls_table: case, cell = (size, '', '', '', variant), call, design, role. size = block copies"""
+    g = QUICK_GRID if quick else GRID; rng = random.Random(seed * 7919 + 11); REC = []
+    def rec(case, n, variant, x, design, role):
+        r = order_recurrence(x, rng, T); called = int(bool(r['tested'] and r['passed']))
+        REC.append(dict(case=case, cell=(n, '', '', '', variant), val={METHOD: r['p'] if r['p'] != '' else float('nan')}, call={METHOD: called}, design=design, role=role, arch_class='', degenerate=r['null_degenerate'] or 0, extra=dict(tested=int(r['tested']))))
+    for k in g['k']:
+        for n in g['copies']:
+            for loss in g['loss']:
+                v = f'{k} interruption types per block, {int(loss * 100)} % of members lost'; ok = k >= DESIGN['k_min'] and n >= DESIGN['copies_min'] and loss <= DESIGN['loss_max']
+                for _ in range(reps):
+                    rec('POS-copied-module-order', n, v, plant_module(rng, k, n, loss), ok, 'POS'); rec('NEG-same-composition-random-order', n, v, plant_random_order(rng, k, n, loss), True, 'NEG')
+    for n in sorted({k * c for k in g['k'] for c in g['copies']}):
+        for _ in range(reps): rec('NEG-one-family-independent-insertions', n, 'one interruption family', plant_same_family(rng, n), True, 'NEG')
+    return REC
+
+
+# ------------------------------------------------------------------------------------------------ CLI
+def selftest():
+    rng = random.Random(3); T = TH
+    for _ in range(60):                                                    # the numpy score equals the traceback score
+        x = [rng.choice('ABCDEFG') for _ in range(rng.randint(2, 40))]; assert abs(sw(x)[0] - sw_score(x)) < 1e-9, x
+    assert sw_score(['A']) == 0.0 and sw(['A', 'B', 'C'])[0] == 0.0
+    t = [Token('TE', 'x', '+', 0, 10, '', '', 1), Token('TE', 'x', '+', 10, 25, '', '', 1), Token('SAT', 's', '', 25, 90, '', '', 1), Token('TE', 'x', '-', 90, 99, '', '', 1)]
+    c = collapse(t); assert [label(z) for z in c] == ['TE:x+', 'SAT:s', 'TE:x-'] and c[0].n == 2 and c[0].end == 25
+    r = order_recurrence(plant_module(rng, 5, 6, 0.0), rng); assert r['tested'] and r['passed'] and r['null'] == 'slot' and r['n_pair_labels'] >= 3, r          # POS-
+    r = order_recurrence(plant_module(rng, 5, 6, 0.1), rng); assert r['tested'] and r['passed'], r                                                               # POS- with lost members
+    r = order_recurrence(plant_same_family(rng, 20), rng); assert not r['tested'] and not r['passed'] and r['null_degenerate'] == 1 and 'degenerate' in r['reason'], r   # NEG- AR2 / AR4 hard negative
+    assert not order_recurrence(['A', 'B', 'A'], rng)['tested'] and not order_recurrence(['A'] * 9, rng)['tested']
+    calls = sum(order_recurrence(plant_random_order(rng, 5, 6, 0.0), rng)['passed'] for _ in range(40)); assert calls <= 2, calls                               # NEG- random order
+    y, how = shuffled(list('ABCDEFABCDEF'), rng); assert how == 'free' and sorted(y) == sorted('ABCDEFABCDEF') and all(a != b for a, b in zip(y, y[1:]))
+    feats = [dict(level='fine', kind='RUN_SAT', sublabel='S1', strand='+', start0=0, end=100), dict(level='fine', kind='TE', sublabel='T1', strand='-', start0=100, end=150), dict(level='fine', kind='GAP', sublabel='', strand='', start0=150, end=160),
+             dict(level='fine', kind='RUN_SAT', sublabel='S1', strand='+', start0=160, end=200), dict(level='coarse', kind='RUN_SAT', sublabel='S1', strand='+', start0=0, end=200)]
+    segs = tokens_from_features(feats); assert [len(s) for s in segs] == [2, 1] and label(segs[0][1]) == 'TE:T1-'                                                # nothing joined across the gap
+    assert [label(z) for z in tokens_from_copies([(0, 10, 'F1', '+'), (10, 20, 'F1', '+'), (20, 30, 'F2', '-')])] == ['family:F1+', 'family:F2-']
+    seqs = {k: ('ACGT' * 10 if k % 2 == 0 else 'TTGA' * 10) for k in range(12)}; x = list('ABABABABABAB')
+    mid, off, p, n = slot_test(lambda k: seqs[k], x, [(0, 2), (1, 3), (2, 4)], rng, n=20); assert mid == 100.0 and n == 3
+    REC = control_records(reps=4, quick=True, seed=2); pos = [r for r in REC if r['role'] == 'POS' and r['design']]; neg = [r for r in REC if r['role'] == 'NEG']
+    assert sum(r['call'][METHOD] for r in pos) / len(pos) >= 0.8 and sum(r['call'][METHOD] for r in neg) / len(neg) <= 0.05, (sum(r['call'][METHOD] for r in pos), len(pos), sum(r['call'][METHOD] for r in neg), len(neg))
+    assert control_records(reps=2, quick=True, seed=5)[3]['call'] == control_records(reps=2, quick=True, seed=5)[3]['call']                                     # deterministic
+    print(f'module_order: self-test passed (planted strings; quick grid: POS- in range {sum(r["call"][METHOD] for r in pos)}/{len(pos)}, NEG- {sum(r["call"][METHOD] for r in neg)}/{len(neg)})')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); ap.add_argument('--tokens'); ap.add_argument('--out'); ap.add_argument('--shuffles', type=int, default=TH['N_SHUFFLE']); ap.add_argument('--seed', type=int, default=3)
+    a = ap.parse_args()
+    if not a.tokens: return selftest()
+    G = collections.defaultdict(list)
+    for r in csv.DictReader(open(a.tokens, newline='', encoding='utf-8'), delimiter='\t'):
+        G[r['group']].append(Token(r.get('kind') or 'token', r['name'], r.get('strand') or '', int(r['start0']), int(r['end']), '', r['group'], 1))
+    cols = ['group', 'n_tokens', 'n_labels', 'tested', 'passed', 'score', 'null_median', 'p', 'n_draws', 'null', 'null_degenerate', 'n_pairs', 'n_pair_labels', 'copy1', 'copy2', 'lost1', 'lost2', 'reason']
+    with (open(a.out, 'w', newline='', encoding='utf-8') if a.out else sys.stdout) as fh:
+        w = csv.DictWriter(fh, cols, delimiter='\t', lineterminator='\n', extrasaction='ignore'); w.writeheader()
+        for g in sorted(G):
+            r = order_recurrence([label(t) for t in collapse(G[g])], random.Random(f'{a.seed}|{g}'), n_shuffle=a.shuffles); w.writerow(dict(r, group=g))
+
+
+if __name__ == '__main__': main()

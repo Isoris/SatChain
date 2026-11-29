@@ -12,11 +12,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import famtest as ft
 csv.field_size_limit(1 << 30)
 R = (os.environ.get('SATCHAIN_ROOT') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); G, D = sys.argv[1:3]
+def sdirs(G, R):
+    """the step-03 folders (existing set, new set) of a genome, from the genome config (sc5: the prefix of the genome) and no longer a
+    fixed 'fClaHyb_<G>' (2026-11-29, RUN1: any configured genome); a genome that is not in the config keeps the old pattern"""
+    import os, sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path: sys.path.insert(0, here)      # the driver runs python -P: the script folder is not on the path
+    import sc5
+    try: return sc5.out_dir(G, R), sc5.new_dir(G, R)
+    except (KeyError, FileNotFoundError): return f'{R}/out/fClaHyb_{G}_satellites', f'{R}/new03_{G}'
 seq = {r['array_id'] + '|' + r['monomer_class']: r['sequence'] for r in csv.DictReader(open(f'{D}/support.tsv'), delimiter='\t')}
 cls = [r for r in csv.DictReader(open(f'{D}/classes_families.tsv'), delimiter='\t') if r['family'] != 'unsupported']
 key = {(r['array_id'], r['monomer_class']): r for r in cls}
 cp = collections.defaultdict(lambda: [0.0, 0])           # class -> [sum identity x bp, bp] over confident copies
-for d in (f'{R}/out/fClaHyb_{G}_satellites', f'{R}/new03_{G}'):
+for d in sdirs(G, R):
     with open(d + '/03_monomer_copies.tsv', newline='') as fh:
         rd = csv.reader(fh, delimiter='\t'); h = next(rd); ia, ic, il, ii = [h.index(x) for x in ('array_id', 'monomer_class', 'observed_length_bp', 'best_alignment_identity')]
         for r in rd:

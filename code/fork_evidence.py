@@ -107,7 +107,31 @@ Reads  <set dir>/03_monomer_copies.tsv, 03_array_consensus.tsv, 02_satellite_arr
        reduced multiples: annotation + R1 check on the parent consensus); the genome FASTA through its .fai (random access).
 Writes <dest>/evidence_classes.tsv, evidence_segments.tsv, evidence_controls.tsv, evidence_summary.tsv, evidence_validation.tsv,
        evidence_disagreement.tsv. Exit 3 when copies in != copies in segments.
-usage: fork_evidence.py --genome G --set existing=<dir> [--set new=<dir>] --fasta <fa> --dest <dir> [--baseline-classes <tsv>]
+DECISIONS FE1-FE9 (2026-11-28; coded 2026-11-29). ADDED columns, controls and tables only: evidence_label, every earlier column and every
+earlier control draw are unchanged (new controls are appended after the old ones, so the seed keys of the old ones do not move).
+  FE1  module_support_status (+ reason, method validation): the module test as its own evidence field (vocabulary of evidence_status.py),
+       never read by the label; summary rows 'label motif-first -> module-first'. NEG-synthetic-compound-scattered = E copies at random
+       places of one (motif)n tract (the NEG- category of the module test).
+  FE2  compound_candidate_strict_0p85, compound_screen, compound_rescue_status: 0.50 stays the screen, 0.85 is a sensitivity column, a class
+       below 0.50 with a tract and an E part enters the rescue lane (module test already run for it); never promoted. Controls
+       POS-synthetic-compound-lowshare, NEG- = monomers with one tract per copy (POS-synthetic-polyA-unit, now with its module test).
+  FE3  no family-name rule by default: --neg-family-regex is empty; a named regression report against an OLDER table needs --baseline-classes
+       AND a regex (validation_set NEG-baseline-motif-name-regex) and is skipped when the table is absent. --neg-classes = a curated list of
+       independently characterised primitive-motif classes (by coordinates, or by the ids of THIS run). The validation of record = the
+       planted controls, per cell (evidence_validation_cells.tsv, evidence_status.validate_cells).
+  FE4  array_run_sister_identity / array_run_series_support / array_run_status: the three evidence levels apart (array organisation = R2 on
+       the run; class homology = its own >= 8 good copies; series membership = identity of the class consensus to a sister class of the run,
+       above max(SERIES_MIN_ID, 20 Markov decoys)). Controls POS-interleaved-variants, NEG-unrelated-inserts.
+  FE5  r1_rescue_*: the best 2-6x submultiple whose consensus self identity is below R1_FLOOR (75 %) and R1_RESCUE_MARGIN above its decoys, with
+       the stretch test at that period; never read by the label. Controls NEG-distinct-3-block, POS-synthetic-3x-multiple-divergent.
+  FE6  strict strand reading side by side: *_strict columns = step-03 orientation_margin >= ORIENT_STRICT_MARGIN and identity >=
+       ORIENT_STRICT_ID; ambiguity counts. Copy-strand controls (planted strands, the step-03 margin formula): evidence_strand_controls.tsv.
+  FE7  strand_aware_discordant, strand_aware_discordance (which way), both labels kept.
+  FE8  inversion_point_status / _window_bp / _identity / _source_window_start0, strand_flip_copy_index, strand_flip_status: two estimates,
+       report only, 'candidate orientation transition' (NOT a validated inversion). Controls POS-multi-transition, NEG-gap-direct.
+  FE9  segments read strand-aware: evidence_label_strand_aware, periodicity_orientation, adjacent_identity_inverted, strand_aware_test_state
+       and the step-03 strand pattern of the segment in evidence_segments.tsv; summary rows segment against class.
+usage: fork_evidence.py --genome G --set existing=<dir> [--set new=<dir>] --fasta <fa> --dest <dir> [--neg-classes <tsv>] [--baseline-classes <tsv>]
                         [--pos-families A,B] [--neg-family-regex RE] [--workers N] [--limit-arrays file] [--controls-cache pkl]
                         [--batch-arrays N] [--fresh]"""
 import argparse, base64, collections, csv, os, pickle, random, re, sys, time, zlib
@@ -115,6 +139,7 @@ import numpy as np
 from multiprocessing import Pool
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sizerule, module_test, checkpoint
+import evidence_status as ES          # read only: the status vocabulary and the per-cell validation rule (validate_cells)
 from fork_route import prim
 try:
     import edlib
@@ -131,7 +156,16 @@ SISTER_RATIO = (0.7, 1.3)              # gr_common 'same unit' length ratio: cla
 ADJ_MIN_Q = 24; ADJ_MAX_WINDOWS = 24   # v2: window length floor in bp, windows per stretch
 MIN_TRACT_BP = 8; MIN_TRACT_PERIODS = 3; E_MIN_BP = 4; PROBE_MIN_BP = 8; PROBE_MAX_BP = 24; PROBE_MISMATCH = 0.15
 COMPOUND_MIN_TRACT_SHARE = 0.5         # proposal (author decision): the motif tracts are the larger part of a compound unit
-MM = {r: sizerule.RULES[r]['micro_motif_max'] for r in sizerule.RULES}                   # {'legacy_v49': 6, 'design': 9}
+# ---- decisions FE2-FE8 (2026-11-28). None of these constants is read by evidence_label.
+COMPOUND_STRICT_TRACT_SHARE = 0.85     # FE2: the strict sensitivity reading named in the decision (a column, never a requirement)
+R1_RESCUE_MARGIN = 5.0                 # PROPOSAL (FE5, not approved): percent points by which the consensus self identity of a submultiple below R1_FLOOR must exceed the max of its 20 Markov decoys
+                                       # to be a rescue candidate. A margin and not a floor: the self identity at a shift of L/k has the trivial lower bound 100 x (1 - 2/k) (60 % at k = 5, 66.7 % at k = 6)
+SERIES_MIN_ID = 75.0                   # PROPOSAL (FE4, not approved): floor of the identity of a class consensus to a sister class of its array run (the R1_FLOOR value)
+ORIENT_STRICT_MARGIN = 10.0; ORIENT_STRICT_ID = 80.0      # FE6: the alternative named in the decision (margin >= 10 and identity >= 80 %), computed beside margin >= 3
+STEP03_ORIENT_MARGIN = 3.0; STEP03_PALIN_ID = 80.0        # the values of 03_monomer_copies.py (ORIENT_MARGIN, PALIN_ID), used only by the copy-strand CONTROLS below
+NEG_REGEX_BEFORE_FE3 = r'Sat(Micro|LowC)_'               # FE3: the default NEG- family-name rule before 2026-11-29 (every Micro AND LowC name); reproducible with --neg-family-regex, no longer a default
+CURATED_MIN_INSIDE = 0.9                                  # --neg-classes by coordinates: share of the class span that must lie inside the curated interval
+MM ={r: sizerule.RULES[r]['micro_motif_max'] for r in sizerule.RULES}                   # {'legacy_v49': 6, 'design': 9}
 MMS = tuple(sorted(set(MM.values())))
 RULE_OF = {mm: [r for r in MM if MM[r] == mm][0] for mm in MMS}
 ENC = np.zeros(256, dtype=np.uint8); ENC[ord('A')] = 1; ENC[ord('C')] = 2; ENC[ord('G')] = 3; ENC[ord('T')] = 4
@@ -210,6 +244,7 @@ def excess(v, med): return (v - med) / (1.0 - med) if med < 1.0 else 0.0
 
 # ---------------------------------------------------------------------------------------------------- strand-aware reading (round 3)
 RCB = bytes.maketrans(b'\x01\x02\x03\x04', b'\x04\x03\x02\x01')      # reverse complement of an encoded stretch (A 1, C 2, G 3, T 4; N 0 stays)
+N_WINDOWS_KEEP = os.environ.get('FORK_EVIDENCE_N_WINDOWS', '') == 'keep'      # way back for inversion_point_estimate (see evaluate)
 INV_UNITS = 3                 # the reverse complement of a window is searched in the next 3 window lengths (any phase of an alternating tandem lies there)
 ORIENT_BOTH_RATIO = 0.5       # `both` = the weaker of the two excesses is at least half of the stronger one
 INV_MIN_WINDOW_SHARE = 0.5    # inverted periodicity = the mean test AND at least half of the windows individually above the window null
@@ -254,14 +289,30 @@ def self_revcomp(cons):
 
 def strand_pattern(codes, starts):
     """pattern of the step-03 strands of the class copies of a stretch, in genome order. codes: +1 / -1 (strand_status = resolved) or 0.
-    returns (pattern, reverse_copy_share, flip position or '', confident copies)"""
-    conf = [(c, s) for c, s in zip(codes, starts) if c]; n = len(conf)
-    if n < STRAND_MIN_COPIES or 2 * n < len(codes): return 'uncertain', '', '', n
-    rev = sum(1 for c, _ in conf if c < 0) / n; flips = [i for i in range(1, n) if conf[i][0] != conf[i - 1][0]]
-    if not flips: return 'single_strand', rev, '', n
-    if len(flips) == 1 and min(flips[0], n - flips[0]) >= 2: return 'two_domains', rev, conf[flips[0]][1], n
-    if len(flips) >= ALTERNATING_MIN_FLIP_SHARE * (n - 1): return 'alternating', rev, '', n
-    return 'scattered_flips', rev, '', n
+    returns (pattern, reverse_copy_share, flip position or '', confident copies, index of the first copy after the flip among the copies
+    given or '' (FE8: the copy the step-03 estimate rests on))"""
+    conf = [(c, s, i) for i, (c, s) in enumerate(zip(codes, starts)) if c]; n = len(conf)
+    if n < STRAND_MIN_COPIES or 2 * n < len(codes): return 'uncertain', '', '', n, ''
+    rev = sum(1 for c, _, _ in conf if c < 0) / n; flips = [i for i in range(1, n) if conf[i][0] != conf[i - 1][0]]
+    if not flips: return 'single_strand', rev, '', n, ''
+    if len(flips) == 1 and min(flips[0], n - flips[0]) >= 2: return 'two_domains', rev, conf[flips[0]][1], n, conf[flips[0]][2]
+    if len(flips) >= ALTERNATING_MIN_FLIP_SHARE * (n - 1): return 'alternating', rev, '', n, ''
+    return 'scattered_flips', rev, '', n, ''
+
+
+def step03_strand_call(raw, cons, palindromic=None):
+    """the orientation call of 03_monomer_copies.py written again for the copy-strand CONTROLS (step 03 itself is not edited and not imported):
+    identity of the copy and of its reverse complement to the class consensus (global alignment, edit distance over the longer length),
+    margin = |difference| in percent points. Returns (strand '+' | '-', margin, identity of the better orientation in %, palindromic class)"""
+    Lm = max(len(raw), len(cons)); df = edlib.align(raw, cons, mode='NW')['editDistance']; dr = edlib.align(rc(raw), cons, mode='NW')['editDistance']
+    if palindromic is None: palindromic = 100 * (1 - edlib.align(cons, rc(cons) + rc(cons), mode='HW')['editDistance'] / len(cons)) >= STEP03_PALIN_ID
+    return ('+' if df <= dr else '-'), abs(df - dr) / Lm * 100, 100 * (1 - min(df, dr) / Lm), palindromic
+
+
+def strand_codes(strand, margin, identity, palindromic):
+    """(code under the step-03 rule margin >= 3, code under the strict rule margin >= 10 and identity >= 80 %); 0 = not confident"""
+    s = 1 if strand == '+' else -1
+    return (0 if palindromic or margin < STEP03_ORIENT_MARGIN else s), (0 if palindromic or margin < ORIENT_STRICT_MARGIN or identity < ORIENT_STRICT_ID else s)
 
 
 # ---------------------------------------------------------------------------------------------------- consensus: motif tracts and E part
@@ -310,6 +361,13 @@ def tracts(cons, mm):
     return r
 
 
+def screen_of(tr):
+    """FE2: where the consensus of a class stands in the compound screen (tr = tracts() of the consensus). The screen is not a label."""
+    if not tr['has_tract']: return 'no_motif_tract'
+    if tr['pure'] or not tr['e_seq']: return 'motif_only_no_E_part'
+    return 'candidate_share_ge_0p50' if tr['share'] >= COMPOUND_MIN_TRACT_SHARE else 'rescue_lane_share_lt_0p50'
+
+
 def find_hits(a, probe):
     """non-overlapping matches of the probe in the encoded stretch, either strand, <= 15 % mismatches (N = mismatch); (starts, strand)"""
     best = ([], '+')
@@ -336,8 +394,11 @@ def module_eval(a, coord0, tr, seedkey):
         return dict(state='untestable', why=f'{len(hits)} E occurrences in the stretch (< {module_test.MIN_OCCURRENCES})', n=len(hits))
     x = np.asarray(hits, dtype=np.int64) + coord0; M0 = float(np.median(np.diff(x)))
     lo = max(coord0, int(x[0] - max(M0, 1))); hi = min(coord0 + len(a) - len(tr['probe']), int(x[-1] + max(M0, 1))) + 1
-    t = module_test.test_unit(x, lo, hi, tr['min_period'], rgen('module', *seedkey))
-    return dict(state='tested', n=len(hits), strand=strand, M=t['M'], S=t['S'], Pu=t['P_uniform'], Pp=t['P_phase'], P=t['P_module'], rob=t['robust_share'])
+    # 2026-11-29 (author follow-up, check FE1): the min-gap null beside the test of record. Two E copies cannot start closer than one E part + the shortest tract
+    # (MIN_TRACT_BP, MIN_TRACT_PERIODS): the third null keeps that distance. Drawn after the draws of record, so P, rob and every earlier column are unchanged.
+    t = module_test.test_unit(x, lo, hi, tr['min_period'], rgen('module', *seedkey), min_gap=len(tr['e_seq']) + max(MIN_TRACT_BP, MIN_TRACT_PERIODS * tr['min_period']))
+    return dict(state='tested', n=len(hits), strand=strand, M=t['M'], S=t['S'], Pu=t['P_uniform'], Pp=t['P_phase'], P=t['P_module'], rob=t['robust_share'],
+                Pm=t.get('P_mingap'), Pg=t.get('P_module_mingap'), robg=t.get('robust_share_mingap'), gmin=t.get('min_gap_used'))
 
 
 # ---------------------------------------------------------------------------------------------------- R1 helpers (gr_common)
@@ -365,6 +426,18 @@ def circ_short(a, b):
 def self_shift_identity(s, p):
     """identity (%) of a unit to itself rotated by p bp, global alignment"""
     return 100.0 * (1 - edlib.align(s, s[p:] + s[:p], mode='NW', task='distance')['editDistance'] / len(s))
+
+
+def series_identity(cons, sisters, seedkey):
+    """FE4, evidence level (c): does a class tested on its array run belong to the monomer series of its sister classes?
+    sisters = [(class name, consensus)] of the OTHER classes of the run. Identity = the shorter consensus inside the doubled longer one,
+    either strand (circ_short, % of the shorter); best sister; threshold = max(SERIES_MIN_ID, the same measure for 20 order-1 Markov
+    decoys of the class consensus against every sister). Returns dict(n, best, identity, threshold, support = yes | no | untestable)."""
+    sis = [(k, s) for k, s in sisters if s]
+    if not cons or not sis or edlib is None: return dict(n=len(sis), best='', identity=None, threshold=None, support='untestable')
+    s = cons.upper(); v, k = max((circ_short(s, x), k) for k, x in sis); r = rgen('series', *seedkey)
+    thr = max(SERIES_MIN_ID, max(circ_short(d, x) for d in (markov(s, r) for _ in range(R1_DECOYS)) for _, x in sis)) if len(set(s)) > 1 else 101.0
+    return dict(n=len(sis), best=k, identity=round(v, 2), threshold=round(thr, 2), support='yes' if v >= thr else 'no')
 
 
 # ---------------------------------------------------------------------------------------------------- one stretch
@@ -422,7 +495,17 @@ def evaluate(a, cons, L, seedkey, coord0=0, want_r1=True, want_module=True, want
                         means = [float(np.mean(x)) for x in sm]; wnull = max(max(x) for x in sm)
                         ev['inv'] = float(np.mean(ids)); ev['inv_shuf_max'] = max(means); ev['inv_shuf_med'] = float(np.median(means)); ev['inv_windows'] = len(xi)
                         sup = [i for i, v_ in enumerate(ids) if v_ > wnull]; ev['inv_share'] = len(sup) / len(ids)
-                        ev['inv_first'] = coord0 + min(loc[i] for i in sup) if sup and min(loc[i] for i in sup) >= 0 else None
+                        # FE8 (2026-11-29, found by the control NEG-gap-direct): a window that holds N (an assembly gap) equals its own reverse complement, so it
+                        # 'found' a transition at every gap of a direct tandem (48 of 48 planted gaps). The ESTIMATE now rests on windows without N only; the
+                        # identities, shares and labels above are as before. FORK_EVIDENCE_N_WINDOWS=keep gives the estimate of the code before.
+                        # Not only the windows on the gap: the 50 shuffles spread the N over the whole stretch, which lowers the window null, so ordinary windows far
+                        # from the gap passed it at chance identity (0.53-0.59; 37 of 48 planted gaps still reported after leaving out the N windows alone). A stretch
+                        # that holds N therefore gives NO estimate (status NOT_TESTED with this reason). The same weakness touches inverted_window_share of such a
+                        # stretch (a column of round 3, left as it was: see the receipt of 2026-11-29).
+                        ev['inv_has_N'] = bool(hasN); supe = sup if N_WINDOWS_KEEP else [] if hasN else sup
+                        ev['inv_first'] = coord0 + min(loc[i] for i in supe) if supe and min(loc[i] for i in supe) >= 0 else None
+                        if ev['inv_first'] is not None:      # FE8: what the estimate rests on (window length, its start, its reverse-complement identity)
+                            jb = min(supe, key=lambda i: (loc[i], i)); ev['inv_first_id'] = float(ids[jb]); ev['inv_q'] = qi; ev['inv_first_window'] = coord0 + xi[jb]
                         ev['exc_inv'] = excess(ev['inv'], ev['inv_shuf_med']); ev['T'] = max(ev['exc_unit'], ev['exc_inv'])
                         ev['T_null_max'] = max(max(excess(d_, ev['adj_shuf_med']), excess(i_, ev['inv_shuf_med'])) for d_, i_ in zip(sv, means))      # the null takes the max too
                         ev['neg_inv'] = float(np.mean(inv_measure(neg.tobytes(), xi, qi, wi)[0])); ev['neg_T'] = max(ev['neg_exc_unit'], excess(ev['neg_inv'], ev['inv_shuf_med']))
@@ -432,13 +515,15 @@ def evaluate(a, cons, L, seedkey, coord0=0, want_r1=True, want_module=True, want
         elif want_r1 and cons and L >= 2 * (MMS[0] + 1):
             if edlib is None: ev['r1_untestable'] = 'edlib not installed'
             else:
-                s = cons.upper(); dec = None
+                s = cons.upper(); dec = None; low = []
                 for k in R1_K:
                     if k not in div: continue
                     p, lv, qs = div[k]
                     if p <= MMS[0]: continue
                     cid = self_shift_identity(s, p)
-                    if cid < R1_FLOOR: continue
+                    if cid < R1_FLOOR:
+                        low.append((cid, p, k))      # FE5: below the 75 % floor, kept for the rescue reading
+                        continue
                     if dec is None:
                         r2 = rgen('decoy', *seedkey); dec = [markov(s, r2) for _ in range(R1_DECOYS)]
                     thr = max(R1_FLOOR, max(self_shift_identity(d, p) for d in dec))
@@ -449,6 +534,23 @@ def evaluate(a, cons, L, seedkey, coord0=0, want_r1=True, want_module=True, want
                     if ev['adj_ok'] and len(xs2) >= 2:
                         sv2 = [adj_measure(b, xs2, q2, w2)[0] for b in shb]; c['adj'] = adj_measure(buf, xs2, q2, w2)[0]; c['adj_shuf_max'] = max(sv2); c['exc'] = excess(c['adj'], float(np.median(sv2)))
                     ev['r1'].append(c)
+                # ---- FE5 (2026-11-29): the SENSITIVE RESCUE reading, kept apart from R1. The best submultiple whose consensus self identity lies in
+                # below R1_FLOOR and R1_RESCUE_MARGIN points above the max of its Markov decoys (the same 20 decoys as R1), and the stretch test at that period (adjacent
+                # identity above the 50 shuffles). Recorded only; decide() never reads it. No new random draw (the decoy generator is the one of R1).
+                ev['r1_rescue'] = None
+                if low:
+                    if dec is None:
+                        r2 = rgen('decoy', *seedkey); dec = [markov(s, r2) for _ in range(R1_DECOYS)]
+                    cand = []
+                    for cid, p, k in low:
+                        dm = max(self_shift_identity(d, p) for d in dec)
+                        if cid - dm >= R1_RESCUE_MARGIN: cand.append((cid - dm, cid, -p, k, dm))
+                    if cand:
+                        exc_, cid, mp, k, dm = max(cand); p = -mp; c = dict(k=k, p=p, cid=round(cid, 2), thr=round(dm + R1_RESCUE_MARGIN, 2), above_decoys=True, adj=None, adj_shuf_max=None, carried=None)
+                        q2, w2, m2, xs2 = adj_plan(n, p)
+                        if ev['adj_ok'] and len(xs2) >= 2:
+                            sv2 = [adj_measure(b, xs2, q2, w2)[0] for b in shb]; c['adj'] = adj_measure(buf, xs2, q2, w2)[0]; c['adj_shuf_max'] = max(sv2); c['carried'] = bool(c['adj'] > c['adj_shuf_max'])
+                        ev['r1_rescue'] = c
     else:
         ev['lag_why'] = f'stretch of {n} bp is shorter than 2 units + 2 bp (unit {L} bp)'; ev['adj_why'] = ev['lag_why']
     ev['mod'] = {}
@@ -549,6 +651,21 @@ def mod_result(m, q):
     if m['state'] != 'tested': return 'untestable: ' + m['why']
     if q is None or q > module_test.ALPHA: return 'no_module_support'
     return 'module_support' if m['rob'] >= module_test.ROB_MIN else 'module_call_not_shift_stable'
+
+
+def mod_result_mingap(m, q):
+    """module_test_result under the three nulls (uniform, phase, min-gap): the reading the FE1 status column uses since 2026-11-29"""
+    if m is None: return 'not_applicable'
+    if m['state'] != 'tested': return 'untestable: ' + m['why']
+    if m.get('Pg') is None: return 'untestable: min-gap null not drawn'
+    if q is None or q > module_test.ALPHA: return 'no_module_support'
+    return 'module_support' if m['robg'] >= module_test.ROB_MIN else 'module_call_not_shift_stable'
+
+
+def monomer_reading(o):
+    """FE2 (author follow-up 2026-11-29): does the MONOMER reading of the same stretch hold? holds = the unit is periodic as a whole (R2 pass) and no motif explains it
+    (R3 not explained): then a module call in the rescue lane (tract share < 0.5) rests on the monomer period itself: a satellite whose every copy holds one tract."""
+    return 'holds' if o['R2'] == 'pass' and o['R3'] == 'not_explained' else 'untestable' if o['R2'] == 'untestable' else 'does_not_hold'
 
 
 def neg_pass(ev, mm, v):
@@ -666,18 +783,70 @@ def synth_multiple(rng, sub_between):
     n = max(10, -(-6000 // len(unit))); return unit, ''.join(mutate(unit, 0.02, 0.01, rng) for _ in range(n)), p
 
 
+# ---- controls of the decisions FE1-FE8 (2026-11-29): drawn AFTER all earlier controls, from their own generators
+def _motif(rng, mm):
+    while True:
+        p = rng.randint(1, mm); m = rseq(rng, p)
+        if len(sizerule.primitive(m)) == p: return p, m
+
+
+def synth_compound_scattered(rng, mm, sub):
+    """FE1, NEG- of the module test: the E part of a (motif)n-E consensus at RANDOM places of one (motif)n tract: as many E copies as
+    synth_compound has modules and the same total tract, the tract units split at random among the gaps (every gap >= 3 units)"""
+    p, m = _motif(rng, mm); n0 = max(4, rng.randint(16, 30) // p); e = rseq(rng, rng.randint(6, 15)); mods = rng.randint(30, 60)
+    extra = mods * (n0 - 3); cuts = sorted(rng.randint(0, extra) for _ in range(mods - 1)); g = [b - a for a, b in zip([0] + cuts, cuts + [extra])]
+    return m * n0 + e, ''.join(mutate(m * (3 + gi) + e, sub, 0.005, rng) for gi in g)
+
+
+def synth_compound_lowshare(rng, mm, sub, jitter):
+    """FE2, rescue lane: (motif)n-E modules whose E part is LONGER than the tract (tract 12-20 bp and >= 3 periods, E = 30-60 random bases):
+    the tract share of the unit is below 0.5"""
+    p, m = _motif(rng, mm); n0 = max(3, -(-rng.randint(12, 20) // p)); e = rseq(rng, rng.randint(30, 60)); mods = rng.randint(30, 60)
+    return m * n0 + e, ''.join(mutate(m * max(3, n0 + rng.randint(-jitter, jitter)) + e, sub, 0.005, rng) for _ in range(mods))
+
+
+def synth_interleaved(rng, L, dv):
+    """FE4, POS-: an array of three sister variants A, B, C (B and C = A with dv substitutions each), 70 copies; the target class A stands at
+    every 7th place (never two in a row), B or C at random elsewhere; every copy with 3 % substitutions and 1 % indels.
+    Returns consensus of A, the array, the sister consensuses"""
+    A = rseq(rng, L); B = mutate(A, dv, 0.0, rng); C = mutate(A, dv, 0.0, rng)
+    return A, ''.join(mutate(A if j % 7 == 3 else rng.choice((B, C)), 0.03, 0.01, rng) for j in range(70)), [('B', B), ('C', C)]
+
+
+def synth_unrelated_inserts(rng, L):
+    """FE4, NEG-: a periodic array of a unit M that holds an UNRELATED unit X of similar length (0.7-1.3 x) at every 7th place (10 of 70
+    copies, homologous among themselves). X is a recurrent class in a tandem context, but not a member of the monomer series of M"""
+    M = rseq(rng, L); X = rseq(rng, max(8, int(round(L * rng.uniform(0.7, 1.3)))))
+    return X, ''.join(mutate(X if j % 7 == 3 else M, 0.03, 0.01, rng) for j in range(70)), [('M', M)]
+
+
+def synth_distinct3(rng):
+    """FE5, NEG-: a unit of three UNRELATED blocks of one length (30-250 bp each): a distinct longer unit without a shorter period"""
+    p = rng.randint(30, 250); unit = rseq(rng, 3 * p); n = max(10, -(-6000 // len(unit)))
+    return unit, ''.join(mutate(unit, 0.02, 0.01, rng) for _ in range(n)), p
+
+
 GRID_UNITS = (10, 15, 20, 30, 45, 60, 80, 99, 100, 200, 400, 800, 1500); GRID_SUB = (0.05, 0.10, 0.15); GRID_IND = (0.01, 0.03, 0.05); GRID_REPS = 8
 INV_UNITS_BP = (20, 50, 100, 200, 400, 800); INV_REPS = 6
 POLYA_UNITS = (100, 200, 400); OFFSET_UNITS = (30, 60, 100, 200, 400); OFFSETS = (-0.06, -0.04, -0.02, 0.02, 0.04, 0.06); OFFSET_REPS = 6
+FE_UNITS = (60, 150, 400); FE_VAR_DIV = (0.05, 0.10, 0.15); FE_REPS = 8; FE_MULT_DIV = (0.20, 0.25)      # controls of FE4 / FE5 / FE8 (2026-11-29)
+SHORT_UNIT_MAX = 30                    # FE3: the 'short monomer' cells of the validation = planted units of 10-30 bp of POS-synthetic-grid
 
 
-def _ev_job(j): return evaluate(j[0], j[1], j[2], j[3], want_spectrum=False, want_module=j[4])
+def _ev_job(j):
+    ev = evaluate(j[0], j[1], j[2], j[3], want_spectrum=False, want_module=j[4])
+    if len(j) > 5 and j[5] is not None: ev['series'] = series_identity(j[1], j[5], j[3])      # FE4 controls: the sister consensuses of the planted array
+    return ev
+
+
 def _cell_job(cj): return cj[0], [_ev_job(j) for j in cj[1]]      # one control cell: (cell key, evaluations in job order)
 
 
 # ---------------------------------------------------------------------------------------------------- progressive saving (checkpoint.py)
 CELL_FIELDS = ('substitution_rate', 'indel_rate', 'tract_jitter_units', 'tandem_spacing_bp', 'lattice_offset_pct')
-CELL_UNIT = {'POS-synthetic', 'POS-synthetic-grid', 'NEG-shuffled-grid', 'POS-synthetic-polyA-unit', 'POS-inverted-tandem', 'POS-two-domain', 'NEG-palindromic-unit'}   # unit length is a design axis of these controls
+CELL_UNIT = {'POS-synthetic', 'POS-synthetic-grid', 'NEG-shuffled-grid', 'POS-synthetic-polyA-unit', 'POS-inverted-tandem', 'POS-two-domain', 'NEG-palindromic-unit',   # unit length is a design axis of these controls
+             'POS-interleaved-variants', 'NEG-unrelated-inserts', 'POS-multi-transition', 'NEG-gap-direct'}
+CELL_FIELDS_2 = ('variant_divergence',)      # further design axes of the 2026-11-29 controls (appended to their cell key only, so the keys of the earlier cells do not change)
 BATCH_COPIES = 20000; BATCH_ARRAYS = 50      # one array batch = consecutive arrays (sorted by set, array id) until 20,000 copies or 50 arrays
 
 
@@ -702,16 +871,25 @@ class Units(checkpoint.Checkpoint):
 _STOP = [0, int(os.environ.get('FORK_EVIDENCE_STOP_AFTER', '0') or 0)]
 
 
-def run_controls(mapper=map, cp=None, imap=None):
+def run_controls(mapper=map, cp=None, imap=None, subset=None, thr_given=None):
     """synthetic controls for both micro motif ranges and both test versions. Sets THR; returns rows, summary tuples.
     The stretches are drawn in a fixed order (sequential generators); only their evaluation goes through `mapper` (a pool).
     cp (a Units checkpoint): unit = one control cell (control x micro motif range x substitutions x indels x unit / jitter / offset), saved as
     it finishes; the gr2 controls of each micro motif range are one unit each. imap = unordered pool map for the cells (default: mapper).
-    Every evaluation is seeded by its own key, so a resumed run gives the same values as an uninterrupted one."""
+    Every evaluation is seeded by its own key, so a resumed run gives the same values as an uninterrupted one.
+    subset, thr_given (round F1c 2026-11-29; TESTS ONLY, the stage never passes them: default None = every planted stretch = the control step of record).
+      subset = function(cell key, n stretches of the cell) -> positions (0 .. n-1) of the stretches that are EVALUATED. Every stretch is still drawn, in the
+      same order, and an evaluation is seeded by its own key, so an evaluated stretch has exactly the values it has in the full control run. Fewer stretches
+      per cell, the same cells: a wiring test of a few minutes, not a control result (its rates are never quoted as the rates of the check).
+      thr_given = {2: {mm: (delta, floor)}, 3: {...}}: the adjacent-copy and strand-aware thresholds are SET to these values instead of being measured on the
+      subset (the test passes the thresholds of the full run of record, so the label of every evaluated stretch is its label of the full run).
+      THR[1] (fixed lag) is always measured (its controls are not subsampled). A checkpoint is refused with a subset (a cell unit would hold other stretches)."""
+    if subset is not None and cp is not None: raise ValueError('run_controls: subset is a test option and takes no checkpoint')
     jobs = []; meta = []; cells = collections.OrderedDict()      # meta: (control, mm or None, fields, cons, L, key, expected); cells: cell key -> job indices
-    def add(control, mm, fields, a, cons, L, expected, module=True):
-        key = ('ctl', control, mm, len(meta)); jobs.append((a, cons, L, key, module)); meta.append((control, mm, fields, L, key, expected))
+    def add(control, mm, fields, a, cons, L, expected, module=True, sisters=None):
+        key = ('ctl', control, mm, len(meta)); jobs.append((a, cons, L, key, module, sisters)); meta.append((control, mm, fields, L, key, expected))
         ck = '|'.join(str(x) for x in (control, mm, *(fields.get(f, '') for f in CELL_FIELDS), fields.get('unit_bp', '') if control in CELL_UNIT else ''))
+        if any(f in fields for f in CELL_FIELDS_2): ck += '|' + '|'.join(str(fields.get(f, '')) for f in CELL_FIELDS_2)
         cells.setdefault(ck, []).append(len(jobs) - 1)
     gr2 = {}; G2 = {}
     for mm in MMS:
@@ -773,7 +951,48 @@ def run_controls(mapper=map, cp=None, imap=None):
             for i in range(INV_REPS):
                 h = rseq(rng, L // 2); u = h + rc(h); s = ''.join(mutate(u, sub, 0.01, rng) for _ in range(ncop(L)))
                 add('NEG-palindromic-unit', None, dict(substitution_rate=sub, indel_rate=0.01, unit_bp=L), enc(s[:CAP]), u, L, 'monomer_satellite; not inverted only (unit_self_revcomp = yes)', module=False)
+    # ---- controls of the decisions FE1-FE8 (2026-11-29). Appended here, each block with its own generator: the index in the seed key of every
+    # earlier control (len(meta) at its add) and its draws are as before.
+    for mm in MMS:
+        rng = random.Random(SEED + 500 + mm)
+        for i in range(100):      # FE1: NEG- of the module test
+            cons, s = synth_compound_scattered(rng, mm, 0.02); add('NEG-synthetic-compound-scattered', mm, dict(substitution_rate=0.02, indel_rate=0.005, unit_bp=len(cons)), enc(s[:CAP]), cons, len(cons), 'not module_support (E copies at random places)')
+        for jit in (0, 1):        # FE2: the rescue lane
+            for i in range(100):
+                cons, s = synth_compound_lowshare(rng, mm, 0.02, jit)
+                add('POS-synthetic-compound-lowshare', mm, dict(substitution_rate=0.02, indel_rate=0.005, tract_jitter_units=jit, unit_bp=len(cons)), enc(s[:CAP]), cons, len(cons), 'rescue lane (tract share < 0.5) with module_support; never compound_module')
+    rng = random.Random(SEED + 600)
+    for L in POLYA_UNITS:         # FE2: NEG- of the rescue lane = a monomer that holds one tract per copy (the GarSat04 structure), WITH its module test
+        for sub in (0.05, 0.10):
+            for i in range(GRID_REPS):
+                u, s = synth_tandem_polya(rng, L, sub, 0.01); add('NEG-monomer-with-tract', None, dict(substitution_rate=sub, indel_rate=0.01, unit_bp=L), enc(s[:CAP]), u, L, 'monomer_satellite; a module call here is a false module (monomer body read as E)')
+    for L in FE_UNITS:            # FE4: classes scattered among sister classes, and unrelated inserts of similar length
+        for dv in FE_VAR_DIV:
+            for i in range(FE_REPS):
+                A, s, sis = synth_interleaved(rng, L, dv)
+                add('POS-interleaved-variants', None, dict(substitution_rate=0.03, indel_rate=0.01, unit_bp=L, variant_divergence=dv), enc(s[:CAP]), A, L, 'monomer_satellite on the array run; series support yes', module=False, sisters=sis)
+        for i in range(3 * FE_REPS):
+            X, s, sis = synth_unrelated_inserts(rng, L)
+            add('NEG-unrelated-inserts', None, dict(substitution_rate=0.03, indel_rate=0.01, unit_bp=L, insert_unit_bp=len(X)), enc(s[:CAP]), X, len(X), 'series support no (unrelated unit in a periodic array)', module=False, sisters=sis)
+    for mm in MMS:                # FE5: more divergent 3x multiples (reported cells) and distinct longer units (NEG-)
+        rng = random.Random(SEED + 700 + mm)
+        for sb in FE_MULT_DIV:
+            for i in range(50):
+                unit, s, p = synth_multiple(rng, sb); add('POS-synthetic-3x-multiple-divergent', mm, dict(substitution_rate=sb, indel_rate=0.01, planted_subunit_bp=p, unit_bp=len(unit)), enc(s[:CAP]), unit, len(unit), 'reported: 3 sub-units this far apart may be a differentiated longer unit', module=False)
+        for i in range(50):
+            unit, s, p = synth_distinct3(rng); add('NEG-distinct-3-block', mm, dict(substitution_rate=0.02, indel_rate=0.01, planted_subunit_bp=p, unit_bp=len(unit)), enc(s[:CAP]), unit, len(unit), 'monomer_satellite; no submultiple (R1 pass, no rescue candidate)', module=False)
+    rng = random.Random(SEED + 800)      # FE8: several transitions, and a gap inside a direct tandem
+    for L in (50, 100, 200, 400):
+        for sub in (0.05, 0.10):
+            for i in range(INV_REPS):
+                u = rseq(rng, L); n = max(ncop(L), 12); t = n // 3; d1 = ''.join(mutate(u, sub, 0.01, rng) for _ in range(t)); d2 = ''.join(mutate(rc(u), sub, 0.01, rng) for _ in range(t))
+                s = d1 + d2 + ''.join(mutate(u, sub, 0.01, rng) for _ in range(n - 2 * t))
+                add('POS-multi-transition', None, dict(substitution_rate=sub, indel_rate=0.01, unit_bp=L, planted_flip_bp=len(d1), planted_flip2_bp=len(d1) + len(d2)), enc(s[:CAP]), u, L, 'first transition reported (the estimator reports one point)', module=False)
+                u = rseq(rng, L); n = ncop(L); h1 = ''.join(mutate(u, sub, 0.01, rng) for _ in range(n // 2)); s = h1 + 'N' * 500 + ''.join(mutate(u, sub, 0.01, rng) for _ in range(n - n // 2))
+                add('NEG-gap-direct', None, dict(substitution_rate=sub, indel_rate=0.01, unit_bp=L, gap_start_bp=len(h1)), enc(s[:CAP]), u, L, 'no transition reported (a run of N inside a direct tandem)', module=False)
     EV = [None] * len(jobs); todo = []
+    if subset is not None:      # tests only: evaluate the chosen stretches of every cell (all were drawn above, in the order of the full run)
+        for ck in list(cells): cells[ck] = [cells[ck][j] for j in subset(ck, len(cells[ck]))]
     for ck, ix in cells.items():
         if cp is not None and cp.done('cell|' + ck):
             for i, ev in zip(ix, cp.take('cell|' + ck)): EV[i] = ev
@@ -782,12 +1001,17 @@ def run_controls(mapper=map, cp=None, imap=None):
         for i, ev in zip(cells[ck], evs): EV[i] = ev
         if cp is not None: cp.put('cell|' + ck, evs)
     del jobs
+    if subset is not None:      # the stretches that were not evaluated leave no row
+        _kept = [(ev, mt) for ev, mt in zip(EV, meta) if ev is not None]; EV = [x[0] for x in _kept]; meta = [x[1] for x in _kept]
     for mm in MMS:      # strand-aware delta: the same NEG-microsat-v2 stretches with the strand-aware excess (floor as v2)
         x = [ev for ev, mt in zip(EV, meta) if mt[0] == 'NEG-microsat-v2' and mt[1] == mm and ev.get('adj_ok')]
         THR[3][mm] = (float(np.percentile([(ev['T'] if ev.get('inv_ok') else ev['exc_unit']) - ev[f'exc_micro{mm}'] for ev in x], 99)), float(np.percentile([ev[f'lag_micro{mm}'] for ev in x], 1))) if x else (0.0, 1.0)
     for mm in MMS:      # v2 thresholds from the NEG-microsat-v2 stretches, with the v2 measure itself
         x = [ev for ev, mt in zip(EV, meta) if mt[0] == 'NEG-microsat-v2' and mt[1] == mm and ev.get('adj_ok')]
         THR[2][mm] = (float(np.percentile([ev['exc_unit'] - ev[f'exc_micro{mm}'] for ev in x], 99)), float(np.percentile([ev[f'lag_micro{mm}'] for ev in x], 1))) if x else (0.0, 1.0)
+    if thr_given is not None:      # tests only (see the docstring): thresholds given, not measured on a subset
+        for v in (2, 3):
+            for mm in MMS: THR[v][mm] = tuple(thr_given[v][mm])
     rows = []
     for ev, (control, mm0, fields, L, key, expected) in zip(EV, meta):
         for mm in (MMS if mm0 is None else (mm0,)):
@@ -803,7 +1027,17 @@ def run_controls(mapper=map, cp=None, imap=None):
             if control == 'POS-synthetic-compound':
                 tr = ev['tr'][mm]; r.update(motif_bp=tr['min_period'], consensus_motif_tract_share=tr['share'], E_occurrences=m['n'] if m else '', module_P='' if not m or m['state'] != 'tested' else m['P'],
                                             module_shift_robust_share='' if not m or m['state'] != 'tested' else f4(m['rob']), module_test_result=mod_result(m, m.get('P') if m else None))
-            if control == 'POS-synthetic-3x-multiple':
+            elif control in ('NEG-synthetic-compound-scattered', 'POS-synthetic-compound-lowshare', 'NEG-monomer-with-tract'):      # FE1 / FE2 controls: the module test and the screen of the planted unit
+                tr = ev['tr'][mm]; r.update(motif_bp=tr['min_period'], consensus_motif_tract_share=tr['share'], E_occurrences=m['n'] if m else '', module_P='' if not m or m['state'] != 'tested' else m['P'],
+                                            module_shift_robust_share='' if not m or m['state'] != 'tested' else f4(m['rob']), module_test_result=mod_result(m, m.get('P') if m else None),
+                                            compound_screen=screen_of(tr))
+            if m is not None: r.update(module_test_result_mingap=mod_result_mingap(m, m.get('Pg')), module_P_mingap='' if m['state'] != 'tested' or m.get('Pm') is None else m['Pm'], compound_rescue_monomer_reading=monomer_reading(o[2]))
+            # ---- 2026-11-29 (FE4, FE5, FE8): added fields on every control row
+            rs = ev.get('r1_rescue'); sr_ = ev.get('series')
+            if rs: r.update(r1_rescue_k=rs['k'], r1_rescue_period_bp=rs['p'], r1_rescue_self_identity=rs['cid'], r1_rescue_above_decoys='yes' if rs['above_decoys'] else 'no',
+                            r1_rescue_stretch_carries_period='' if rs['carried'] is None else 'yes' if rs['carried'] else 'no')
+            if sr_: r.update(series_sister_identity='' if sr_['identity'] is None else sr_['identity'], series_identity_threshold='' if sr_['threshold'] is None else sr_['threshold'], series_support=sr_['support'])
+            if control in ('POS-synthetic-3x-multiple', 'POS-synthetic-3x-multiple-divergent', 'NEG-distinct-3-block'):
                 for v, sfx in ((2, ''), (1, '_fixedlag')):
                     s = o[v]['sub']; r['submultiple_k' + sfx] = s['k'] if s and o[v]['R1'] == 'fail' else ''; r['submultiple_period_bp' + sfx] = s['p'] if s and o[v]['R1'] == 'fail' else ''
             o3 = decide(L, ev, rule, 3, (True, ''), None, ms); ori, itest = orientation(ev)      # round 3: strand-aware reading
@@ -811,6 +1045,7 @@ def run_controls(mapper=map, cp=None, imap=None):
                      adjacent_identity_inverted=f4(ev['inv']) if itest else 'untestable', inverted_window_share=f4(ev['inv_share']) if itest else '', unit_self_revcomp=ev.get('self_rc', (None, 'untestable'))[1],
                      inversion_point_estimate=inversion_point(ev))
             r['NEG-shuffled_max_adjacent_identity_inverted'] = f4(ev.get('inv_shuf_max'))
+            r['inversion_point_identity'] = f4(ev.get('inv_first_id')) if r['inversion_point_estimate'] != '' else ''      # FE8
             rows.append(r)
     # ---- summary tuples: (section, item, micro motif max, k, n)
     summ = []
@@ -890,6 +1125,182 @@ def run_controls(mapper=map, cp=None, imap=None):
     return rows, summ
 
 
+# ---------------------------------------------------------------------------------------------------- per-cell validation of the planted controls (2026-11-29)
+# Author rule 2026-11-29: a reading is VALIDATED only when EVERY planted POS- cell of its range reaches 0.80 and EVERY NEG- category alone
+# stays at or under 0.05 (evidence_status.validate_cells); never pooled. The CHECKS below name what is counted for each decision; a check
+# is a reading of the control table, not a new method. REPORTED cells are listed and never counted (outside the stated range of the check).
+CHECKS = collections.OrderedDict([
+    ('FE1_module_test', 'module test of a compound candidate (regular spacing): module_support on planted regular (motif)n-E modules; NEG- = E copies at random places'),
+    ('FE2_rescue_lane', 'rescue lane (tract share < 0.50 with an E part) with module_support; NEG- = monomers with one tract per copy read as a module'),
+    ('FE3_short_monomer_label', f'label monomer_satellite for planted units of 10-{SHORT_UNIT_MAX} bp; NEG- = motif tracts and shuffles labelled monomer_satellite'),
+    ('FE4_array_run_series', 'class scattered among sister classes: monomer_satellite on the array run AND series support; NEG- = an unrelated unit of similar length given series support'),
+    ('FE5_r1_with_rescue', '3 x sub-unit multiples reported by R1 or by the rescue reading; NEG- = a distinct longer unit given a submultiple'),
+    ('FE6_copy_strand_margin3', 'copy strand, step-03 rule (margin >= 3): confident and correct; NEG- = confident and wrong'),
+    ('FE6_copy_strand_margin10_id80', 'copy strand, strict rule (margin >= 10 and identity >= 80 %): confident and correct; NEG- = confident and wrong'),
+    ('FE7_label_adjacent_copy', 'evidence_label (v2) on the orientation control set: direct, inverted, two-domain, palindromic tandems; NEG- = shuffles and motif tracts'),
+    ('FE7_FE9_label_strand_aware', 'evidence_label_strand_aware on the same control set (classes and segments are read by the same stretch measure)'),
+    ('FE8_transition_estimate', 'inversion_point_estimate within one unit after the planted transition; NEG- = a point reported on a direct tandem'),
+])
+
+
+def control_cells(rows, mr):
+    """counts per control cell for the checks, micro motif range mr ('1-6'): [dict(check, kind = POS | NEG | REPORTED, cell, counted, called, n)]"""
+    acc = collections.OrderedDict()
+    def put(check, kind, cell, hit, what):
+        a = acc.setdefault((check, kind, cell), [0, 0, what]); a[0] += int(bool(hit)); a[1] += 1
+    for r in rows:
+        if r['micro_motif_range'] != mr: continue
+        c = r['control']; g = r.get; lab = r['evidence_label']; lab3 = r['evidence_label_strand_aware']; mono = lab == 'monomer_satellite'; mono3 = lab3 == 'monomer_satellite'
+        cell = f"unit {g('unit_bp', '')} bp | substitutions {g('substitution_rate', '')} | indels {g('indel_rate', '')}"; ms0 = g('module_test_result') == 'module_support'
+        # 2026-11-29 (author follow-up): the checks FE1 and FE2 read the min-gap result (FE2 also the monomer reading); the reading of the morning (uniform + phase nulls
+        # only, no monomer guard) is kept as REPORTED cells named 'BEFORE', so the table shows both
+        ms = g('module_test_result_mingap') == 'module_support'; resc = g('compound_screen') == 'rescue_lane_share_lt_0p50'; guard = g('compound_rescue_monomer_reading') == 'does_not_hold'
+        if c == 'POS-synthetic-compound':
+            tu = round(r['consensus_motif_tract_share'] * r['unit_bp'] / r['motif_bp']); tc = 'tract 4-5 units' if tu <= 5 else 'tract 6-9 units' if tu <= 9 else 'tract >= 10 units'
+            put('FE1_module_test', 'POS' if r['tract_jitter_units'] == 0 else 'REPORTED', f"tract jitter +-{r['tract_jitter_units']} units | motif {r['motif_bp']} bp", ms, 'module_support (uniform, phase and min-gap nulls)')
+            put('FE1_module_test', 'REPORTED', f"BEFORE (uniform + phase nulls) | tract jitter +-{r['tract_jitter_units']} units | motif {r['motif_bp']} bp", ms0, 'module_support')
+            if r['tract_jitter_units'] == 0: put('FE1_module_test', 'REPORTED', f'regular modules by tract length | {tc}', ms, 'module_support (three nulls)')
+        elif c == 'NEG-synthetic-compound-scattered':
+            tu = round(r['consensus_motif_tract_share'] * r['unit_bp'] / r['motif_bp']); tc = 'tract 4-5 units' if tu <= 5 else 'tract 6-9 units' if tu <= 9 else 'tract >= 10 units'
+            put('FE1_module_test', 'NEG', c, ms, 'module_support (E copies at random places; three nulls)')
+            put('FE1_module_test', 'REPORTED', f'BEFORE (uniform + phase nulls) | {c}', ms0, 'module_support'); put('FE1_module_test', 'REPORTED', f'BEFORE (uniform + phase nulls) | {c} | {tc}', ms0, 'module_support')
+            put('FE1_module_test', 'REPORTED', f'{c} | {tc}', ms, 'module_support (three nulls)'); put('FE1_module_test', 'REPORTED', f"{c} | motif {r['motif_bp']} bp", ms, 'module_support (three nulls)')
+        elif c == 'POS-synthetic-compound-lowshare':
+            cl = f"tract jitter +-{r['tract_jitter_units']} units | motif {r['motif_bp']} bp"
+            put('FE2_rescue_lane', 'POS' if r['tract_jitter_units'] == 0 else 'REPORTED', cl, ms and resc and guard, 'rescue lane, module_support and the monomer reading does not hold')
+            put('FE2_rescue_lane', 'REPORTED', 'BEFORE (no monomer guard, uniform + phase nulls) | ' + cl, ms0 and resc, 'rescue lane and module_support')
+            put('FE2_rescue_lane', 'REPORTED', 'monomer reading holds | POS-synthetic-compound-lowshare', g('compound_rescue_monomer_reading') == 'holds', 'R2 pass and R3 not explained on the planted low-share module array')
+        elif c == 'NEG-monomer-with-tract':
+            put('FE2_rescue_lane', 'NEG', c, ms and resc and guard, 'rescue lane, module_support and the monomer reading does not hold (a monomer body read as E)')
+            put('FE2_rescue_lane', 'REPORTED', 'BEFORE (no monomer guard, uniform + phase nulls) | ' + c, ms0 and resc, 'rescue lane and module_support')
+            put('FE2_rescue_lane', 'REPORTED', c + ' | label', mono, 'label monomer_satellite (expected)')
+        elif c == 'NEG-microsat-v2':
+            put('FE3_short_monomer_label', 'NEG', f"{c} | motif {r['motif_bp']} bp", mono, 'label monomer_satellite (a motif tract promoted)')
+            put('FE7_label_adjacent_copy', 'NEG', c, mono, 'label monomer_satellite'); put('FE7_FE9_label_strand_aware', 'NEG', c, mono3, 'strand-aware label monomer_satellite')
+        elif c in ('POS-synthetic-grid', 'NEG-shuffled-grid'):
+            kind = 'POS' if c.startswith('POS') else 'NEG'
+            if r['unit_bp'] <= SHORT_UNIT_MAX: put('FE3_short_monomer_label', kind, cell if kind == 'POS' else c + f' | units 10-{SHORT_UNIT_MAX} bp', mono, 'label monomer_satellite')
+            put('FE7_label_adjacent_copy', kind, f'direct tandem | {cell}' if kind == 'POS' else c, mono, 'label monomer_satellite')
+            put('FE7_FE9_label_strand_aware', kind, f'direct tandem | {cell}' if kind == 'POS' else c, mono3, 'strand-aware label monomer_satellite')
+            if kind == 'POS': put('FE8_transition_estimate', 'NEG', 'direct tandem (POS-synthetic-grid)', r['inversion_point_estimate'] != '', 'a transition point reported')
+        elif c in ('POS-inverted-tandem', 'POS-two-domain', 'NEG-palindromic-unit'):
+            nm = {'POS-inverted-tandem': 'inverted tandem', 'POS-two-domain': 'two domains', 'NEG-palindromic-unit': 'palindromic unit, direct tandem'}[c]
+            put('FE7_label_adjacent_copy', 'POS', f'{nm} | {cell}', mono, 'label monomer_satellite'); put('FE7_FE9_label_strand_aware', 'POS', f'{nm} | {cell}', mono3, 'strand-aware label monomer_satellite')
+            if c == 'POS-two-domain':
+                ip = r['inversion_point_estimate']
+                put('FE8_transition_estimate', 'POS', f'one transition | {cell}', ip != '' and -0.1 * r['unit_bp'] <= ip - r['planted_flip_bp'] <= 1.1 * r['unit_bp'], 'estimate within one unit after the planted transition')
+        elif c == 'POS-multi-transition':
+            ip = r['inversion_point_estimate']
+            put('FE8_transition_estimate', 'POS', f'two transitions, the first | {cell}', ip != '' and -0.1 * r['unit_bp'] <= ip - r['planted_flip_bp'] <= 1.1 * r['unit_bp'], 'estimate within one unit after the first planted transition')
+        elif c == 'NEG-gap-direct': put('FE8_transition_estimate', 'NEG', 'direct tandem with a run of N (NEG-gap-direct)', r['inversion_point_estimate'] != '', 'a transition point reported')
+        elif c == 'POS-interleaved-variants':
+            put('FE4_array_run_series', 'POS', f"unit {r['unit_bp']} bp | variants {r['variant_divergence']} apart", mono and g('series_support') == 'yes', 'label monomer_satellite and series support')
+        elif c == 'NEG-unrelated-inserts':
+            put('FE4_array_run_series', 'NEG', c, g('series_support') == 'yes', 'series support for an unrelated unit')
+            put('FE4_array_run_series', 'REPORTED', c + ' | context label', mono, 'label monomer_satellite from the array context alone (the accepted array_run rule; series support is the separate level)')
+        elif c in ('POS-synthetic-3x-multiple', 'POS-synthetic-3x-multiple-divergent', 'NEG-distinct-3-block'):
+            base = g('submultiple_k') == 3; resc = g('r1_rescue_k') == 3 and g('r1_rescue_stretch_carries_period') == 'yes'; anyk = g('test_R1_distinct') == 'fail' or g('r1_rescue_stretch_carries_period') == 'yes'
+            cl = f"sub-units {r['substitution_rate']} apart"
+            if c == 'POS-synthetic-3x-multiple':
+                put('FE5_r1_with_rescue', 'POS', cl, base or resc, 'k = 3 by R1 or by the rescue reading'); put('FE5_r1_with_rescue', 'REPORTED', cl + ' | R1 alone (75 % floor)', base, 'k = 3 by R1')
+            elif c == 'POS-synthetic-3x-multiple-divergent':
+                put('FE5_r1_with_rescue', 'REPORTED', cl, base or resc, 'k = 3 by R1 or by the rescue reading (a unit this differentiated may be a longer unit of its own)')
+            else: put('FE5_r1_with_rescue', 'NEG', c, anyk, 'a submultiple reported (R1 fail or rescue) for a distinct longer unit')
+    return [dict(check=k[0], kind=k[1], cell=k[2], counted=v[2], called=v[0], n=v[1]) for k, v in acc.items()]
+
+
+def strand_controls(seed=SEED):
+    """FE6: copy-strand controls. Planted copies of a unit on known strands (single strand, alternating, two domains; 16 copies each, 4 units
+    per cell), called with the step-03 orientation formula (step03_strand_call) under both rules. Unit kinds: direct_unit (random), and
+    near-palindromic units (second half = reverse complement of the first with 10 % or 30 % substitutions). Returns one row per cell x rule:
+    copies, correct, wrong, abstained, and the arrangements whose strand pattern (strand_pattern) is recovered."""
+    rng = random.Random(seed + 900); rows = []; RULES = ('margin3', 'margin10_id80'); ARR = ('single_strand', 'alternating', 'two_domains'); N = 16
+    if edlib is None: return rows
+    for kind, pd in (('direct_unit', None), ('near_palindromic_10pct', 0.10), ('near_palindromic_30pct', 0.30)):
+        for L in (20, 50, 100, 200, 400):
+            for sub in (0.05, 0.15, 0.25):
+                for ind in (0.01, 0.05):
+                    t = {x: collections.Counter() for x in RULES}; npal = 0
+                    for rep in range(4):
+                        if pd is None: u = rseq(rng, L)
+                        else: h = rseq(rng, L // 2); u = h + mutate(rc(h), pd, 0.0, rng)
+                        pal = step03_strand_call(u, u)[3]; npal += pal
+                        for arr in ARR:
+                            truth = [1] * N if arr == 'single_strand' else [1 if j % 2 == 0 else -1 for j in range(N)] if arr == 'alternating' else [1] * (N // 2) + [-1] * (N - N // 2)
+                            calls = [strand_codes(*step03_strand_call(mutate(u if s_ > 0 else rc(u), sub, ind, rng), u, pal)) for s_ in truth]
+                            for i, x in enumerate(RULES):
+                                codes = [c[i] for c in calls]
+                                t[x]['correct'] += sum(1 for c, s_ in zip(codes, truth) if c == s_); t[x]['wrong'] += sum(1 for c, s_ in zip(codes, truth) if c == -s_); t[x]['abstained'] += codes.count(0)
+                                t[x]['pattern_' + arr] += strand_pattern(codes, list(range(N)))[0] == arr; t[x]['arrays_' + arr] += 1
+                    for x in RULES:
+                        n = t[x]['correct'] + t[x]['wrong'] + t[x]['abstained']
+                        rows.append(dict(unit_kind=kind, unit_bp=L, substitution_rate=sub, indel_rate=ind, rule=x, copies=n, correct=t[x]['correct'], wrong=t[x]['wrong'], abstained=t[x]['abstained'],
+                                         correct_share=round(t[x]['correct'] / n, 4), wrong_share=round(t[x]['wrong'] / n, 4), abstained_share=round(t[x]['abstained'] / n, 4), arrays_per_arrangement=t[x]['arrays_single_strand'],
+                                         pattern_single_strand_recovered=t[x]['pattern_single_strand'], pattern_alternating_recovered=t[x]['pattern_alternating'], pattern_two_domains_recovered=t[x]['pattern_two_domains'],
+                                         units_palindromic_by_step03_rule=f'{npal} of 4'))
+    return rows
+
+
+def strand_cells(srows):
+    """the copy-strand controls as cells of the two FE6 checks"""
+    out = []
+    for r in srows:
+        chk = 'FE6_copy_strand_' + r['rule']; cell = f"unit {r['unit_bp']} bp | substitutions {r['substitution_rate']} | indels {r['indel_rate']}"
+        if r['unit_kind'] == 'direct_unit': out.append(dict(check=chk, kind='POS', cell=cell, counted='copies with a confident and correct strand', called=r['correct'], n=r['copies']))
+        else: out.append(dict(check=chk, kind='REPORTED', cell=f"{r['unit_kind']} | {cell}", counted='copies with a confident and correct strand (abstention is the wanted answer for a palindromic unit)', called=r['correct'], n=r['copies']))
+        out.append(dict(check=chk, kind='NEG', cell=f"wrong strand | {r['unit_kind']}", counted='copies with a confident and WRONG strand', called=r['wrong'], n=r['copies']))
+    return out
+
+
+def validate_checks(cells):
+    """{check: evidence_status.validate_cells(POS cells, NEG categories)}; NEG rows of one category name are added, REPORTED rows are left out"""
+    out = {}
+    for chk in CHECKS:
+        pos = [(c['cell'], c['called'], c['n']) for c in cells if c['check'] == chk and c['kind'] == 'POS']; neg = [(c['cell'], c['called'], c['n']) for c in cells if c['check'] == chk and c['kind'] == 'NEG']
+        out[chk] = ES.validate_cells(pos, neg)
+    return out
+
+
+VC_COLS = ['genome', 'micro_motif_range', 'check', 'decision', 'check_description', 'kind', 'cell', 'counted', 'called', 'n', 'rate', 'limit', 'within_limit', 'check_validation']
+
+
+def check_validation_cells(path):
+    """the rule a gate can ask of evidence_validation_cells.tsv (written for gate gsplit, 2026-11-29): returns the list of problems ([] = valid).
+    (1) the columns VC_COLS, in this order; (2) kind is POS, NEG or REPORTED; (3) EVERY check of CHECKS has at least one POS row and one NEG row
+    with n > 0; (4) rate = called / n (4 decimals); (5) within_limit = yes / no by the per-cell limits (POS: rate >= evidence_status.MIN_POWER;
+    NEG: rate <= evidence_status.MAX_FALSE), blank for REPORTED; (6) check_validation of a check = VALIDATED when every POS and NEG row of the
+    check is within its limit, else FAILED_VALIDATION, the same on every row of the check."""
+    bad = []
+    if not os.path.exists(path): return [f'{path} missing']
+    with open(path, encoding='utf-8') as fh:
+        rd = csv.DictReader((l for l in fh if not l.startswith('#')), delimiter=TAB); rows = list(rd)
+    if rd.fieldnames != VC_COLS: return [f'columns {rd.fieldnames} are not {VC_COLS}']
+    by = collections.defaultdict(list)
+    for i, r in enumerate(rows, 2):
+        by[r['check']].append(r)
+        if r['kind'] not in ('POS', 'NEG', 'REPORTED'): bad.append(f'line {i}: kind {r["kind"]}'); continue
+        try: k, n = float(r['called']), int(r['n'])
+        except ValueError: bad.append(f'line {i}: called / n not numbers'); continue
+        if n <= 0 or k < 0 or k > n: bad.append(f'line {i}: called {r["called"]} of n {r["n"]}'); continue
+        if r['rate'] != f'{k / n:.4f}': bad.append(f'line {i}: rate {r["rate"]} is not called / n = {k / n:.4f}')
+        want = '' if r['kind'] == 'REPORTED' else 'yes' if (k / n >= ES.MIN_POWER if r['kind'] == 'POS' else k / n <= ES.MAX_FALSE) else 'no'
+        if r['within_limit'] != want: bad.append(f'line {i}: within_limit {r["within_limit"]!r}, the limits give {want!r} ({r["kind"]} {r["cell"]})')
+    for chk in CHECKS:
+        v = by.get(chk, []); kinds = {r['kind'] for r in v}
+        if 'POS' not in kinds or 'NEG' not in kinds: bad.append(f'check {chk}: no POS- cell' if 'POS' not in kinds else f'check {chk}: no NEG- category'); continue
+        want = 'VALIDATED' if all(r['within_limit'] == 'yes' for r in v if r['kind'] in ('POS', 'NEG')) else 'FAILED_VALIDATION'
+        if {r['check_validation'] for r in v} != {want}: bad.append(f'check {chk}: check_validation {sorted({r["check_validation"] for r in v})}, the cells give {want}')
+    for chk in by:
+        if chk not in CHECKS: bad.append(f'unknown check {chk}')
+    return bad
+
+
+def cell_power(cells, chk, pred):
+    """recovery in the POS- cells of a check selected by pred(cell name): the weakest one (None when there is none)"""
+    x = [c['called'] / c['n'] for c in cells if c['check'] == chk and c['kind'] == 'POS' and c['n'] and pred(c['cell'])]
+    return min(x) if x else None
+
+
 # ---------------------------------------------------------------------------------------------------- per-array worker
 _FA = None
 
@@ -917,12 +1328,13 @@ def pmotif(u, per):
 
 
 SEV_KEYS = ('lag_ok', 'adj_ok', 'lag_unit', 'shuf_max', 'adj', 'adj_shuf_max', 'adj_shuf_med', 'exc_unit', 'period', 'mod', 'lag_why', 'adj_why', 'n') + tuple(f'{x}{mm}' for mm in MMS for x in ('lag_micro', 'exc_micro'))
+SEV_KEYS += ('inv_ok', 'inv_why', 'inv', 'inv_shuf_max', 'inv_shuf_med', 'inv_share', 'inv_windows', 'inv_first', 'inv_first_id', 'inv_q', 'inv_first_window', 'exc_inv', 'T', 'T_null_max', 'self_rc', 'adj_m')      # FE9 (2026-11-29): the inverted reading of a segment
 
 
 def work(task):
     """one array: class stretches, segments, tests. Everything returned is plain data; labels are assigned in the parent (BH needs all classes)."""
     sname, aid, copies, cons, reductions = task
-    copies.sort(); chrom = copies[0][4]; lo = copies[0][0]; hi = max(c[1] for c in copies); has_strand = any(c[5] is not None for c in copies)
+    copies.sort(); chrom = copies[0][4]; lo = copies[0][0]; hi = max(c[1] for c in copies); has_strand = any(c[5] is not None for c in copies); has_strict = any(c[6] is not None for c in copies)
     seq = _FA(chrom, lo, hi); A = enc(seq) if seq else None
     S = [c[0] for c in copies]; E = [c[1] for c in copies]; cum = [0]
     for c in copies: cum.append(cum[-1] + c[1] - c[0])
@@ -942,8 +1354,8 @@ def work(task):
         segs = []
         for i in idx:
             s, e, idt = copies[i][0], copies[i][1], copies[i][3]
-            if segs and s - segs[-1][1] <= L: g = segs[-1]; g[1] = max(g[1], e); g[2] += 1; g[3] += idt >= GOOD_ID; g[4] += e - s
-            else: segs.append([s, e, 1, int(idt >= GOOD_ID), e - s])
+            if segs and s - segs[-1][1] <= L: g = segs[-1]; g[1] = max(g[1], e); g[2] += 1; g[3] += idt >= GOOD_ID; g[4] += e - s; g[5].append(i)
+            else: segs.append([s, e, 1, int(idt >= GOOD_ID), e - s, [i]])
         good = sum(g[3] for g in segs); c.update(start0=S[idx[0]], end=max(E[i] for i in idx), n_good=good, copy_bp=sum(g[4] for g in segs), n_segments=len(segs),
                                                  mean_identity=sum(copies[i][3] for i in idx) / len(idx))
         own = max(segs, key=lambda g: (g[1] - g[0], g[2], -g[0])); st = (own[0], own[1], own[2]); src = 'own'
@@ -968,10 +1380,15 @@ def work(task):
                 s0 = rs if re_ - rs <= CAP else max(rs, min(centre - CAP // 2, re_ - CAP)); e0 = min(re_, s0 + CAP)
                 if s0 > rs: s0 = int(Sn[ri[min(int(np.searchsorted(Sn[ri], s0)), len(ri) - 1)]]); e0 = min(re_, s0 + CAP)      # start on a copy boundary
                 inw = ri[(Sn[ri] >= s0) & (En[ri] <= e0)]; nk = int((Kn[inw] == kcode[k]).sum())
-                if okst(len(inw), e0 - s0) and nk >= 1: st2 = ('array_run', s0, e0, nk, int(len(inw)))
+                if okst(len(inw), e0 - s0) and nk >= 1:
+                    st2 = ('array_run', s0, e0, nk, int(len(inw)))
+                    # FE4, evidence level (c): the class consensus against the consensuses of the OTHER classes of the run window (its sister classes)
+                    c['series'] = series_identity(cs, [(order[j], cons.get(order[j], '')) for j in sorted(set(Kn[inw].tolist())) if order[j] != k], (sname, aid, k))
         c['stretch2'] = st2
         inw_k = [i for i in idx if S[i] >= st2[1] and E[i] <= st2[2]]      # round 3: step-03 strands of the class copies of the stretch
-        c['strand'] = strand_pattern([copies[i][5] for i in inw_k], [S[i] for i in inw_k]) if has_strand else ('uncertain', '', '', 0)
+        c['strand'] = strand_pattern([copies[i][5] for i in inw_k], [S[i] for i in inw_k]) if has_strand else ('uncertain', '', '', 0, '')
+        # FE6: the same pattern under the strict rule (orientation margin >= ORIENT_STRICT_MARGIN and identity >= ORIENT_STRICT_ID), side by side; None = step 03 wrote no margin
+        c['strand_strict'] = strand_pattern([copies[i][6] for i in inw_k], [S[i] for i in inw_k]) if has_strict else None; c['strand_copies'] = len(inw_k)
         if A is None:
             c.update(ev1=None, ev2=None, why=f'chromosome {chrom} is not in the FASTA index')
         else:
@@ -984,9 +1401,10 @@ def work(task):
             if A is not None and g[3] >= MINC and g[1] - g[0] >= STRETCH_MIN_BP:
                 if src == 'own' and (g[0], g[1]) == (st[0], st[1]): sev = 'class'
                 else:
-                    e2 = evaluate(A[g[0] - lo:min(g[1], g[0] + CAP) - lo], cs, L, (sname, aid, k, g[0], g[1]), coord0=g[0], want_r1=False, want_module=tr_any, want_spectrum=False, want_inv=False)
+                    e2 = evaluate(A[g[0] - lo:min(g[1], g[0] + CAP) - lo], cs, L, (sname, aid, k, g[0], g[1]), coord0=g[0], want_r1=False, want_module=tr_any, want_spectrum=False, want_inv=True)      # FE9: segments are read strand-aware too (the earlier keys are the same values)
                     sev = {x: e2.get(x) for x in SEV_KEYS}
-            out['segs'].append((k, g[0], g[1], g[2], g[3], g[4], sev))
+            ssp = strand_pattern([copies[i][5] for i in g[5]], [S[i] for i in g[5]]) if has_strand else ('uncertain', '', '', 0, '')      # FE9: step-03 strands of the copies of the segment
+            out['segs'].append((k, g[0], g[1], g[2], g[3], g[4], sev, ssp))
         out['classes'].append(c)
     # R1 part (b): 2-6x multiples of a shorter class of the same array
     if edlib is not None:
@@ -1038,14 +1456,18 @@ def read_set(sname, d, limit):
         need = ['array_id', 'chrom', 'genomic_start_0based', 'genomic_end', 'monomer_class', 'best_alignment_identity']
         miss = [k for k in need if k not in ix]
         if miss: sys.exit(f'!! {d}/03_monomer_copies.tsv lacks columns {miss}')
-        iA, iC, iS, iE, iK, iI = (ix[k] for k in need); iT, iU = ix.get('strand', -1), ix.get('strand_status', -1); cut = max(iA, iC, iS, iE, iK, iI, iT, iU) + 1
+        iA, iC, iS, iE, iK, iI = (ix[k] for k in need); iT, iU = ix.get('strand', -1), ix.get('strand_status', -1); iM = ix.get('orientation_margin', -1); cut = max(iA, iC, iS, iE, iK, iI, iT, iU, iM) + 1
         SC = {('+', 'resolved'): 1, ('-', 'resolved'): -1}      # strand code of a copy: +1 / -1 when step 03 resolved its orientation (orientation margin at or above its ORIENT_MARGIN, class not palindromic), else 0; None = no strand columns
         for line in fh:
             f = line.rstrip('\n').split(TAB, cut)
             if limit is not None and f[iA] not in limit: continue
             try: idt = float(f[iI])
             except ValueError: idt = 0.0
-            copies[f[iA]].append((int(f[iS]), int(f[iE]), sys.intern(f[iK]), idt, sys.intern(f[iC]), SC.get((f[iT], f[iU]), 0) if iT >= 0 and iU >= 0 else None)); n += 1
+            code = SC.get((f[iT], f[iU]), 0) if iT >= 0 and iU >= 0 else None; strict = None
+            if code is not None and iM >= 0:      # FE6: the strict reading = the step-03 strand kept only at margin >= ORIENT_STRICT_MARGIN and identity >= ORIENT_STRICT_ID (0 = not confident; None = no margin column)
+                try: strict = code if float(f[iM]) >= ORIENT_STRICT_MARGIN and idt >= ORIENT_STRICT_ID else 0
+                except ValueError: strict = 0
+            copies[f[iA]].append((int(f[iS]), int(f[iE]), sys.intern(f[iK]), idt, sys.intern(f[iC]), code, strict)); n += 1
     red = collections.defaultdict(list); p = os.path.join(d, '03_unit_reduction.tsv')
     if os.path.exists(p):
         for r in csv.DictReader(open(p, encoding='utf-8'), delimiter=TAB):
@@ -1092,9 +1514,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--genome', required=True); ap.add_argument('--set', action='append', required=True, help='name=<pristine step-03 folder>')
     ap.add_argument('--fasta', required=True); ap.add_argument('--dest', required=True)
-    ap.add_argument('--baseline-classes', default='', help='classes_families.tsv of the baseline definitions (array_id, monomer_class, set, family): POS- / NEG- real classes')
-    ap.add_argument('--pos-families', default='', help='comma list of baseline families expected monomer_satellite (POS-)')
-    ap.add_argument('--neg-family-regex', default=r'Sat(Micro|LowC)_', help='baseline families expected motif_tract or compound_module (NEG-)')
+    ap.add_argument('--baseline-classes', default='', help='OPTIONAL REGRESSION REPORT only (decision FE3; author rule 2026-11-29: nothing may depend on the ids of an older run): classes_families.tsv of an '
+                    'older definitions run (array_id, monomer_class, set, family), usable only when its array ids are those of THIS run. Absent or not given: the report is skipped and said so')
+    ap.add_argument('--pos-families', default='', help='regression report: comma list of baseline families expected monomer_satellite (POS-baseline-monomer)')
+    ap.add_argument('--neg-family-regex', default='', help='regression report: baseline families expected motif_tract or compound_module, by NAME (validation_set NEG-baseline-motif-name-regex). '
+                    f'Default: none (FE3: a family name is not a validated negative; the default before 2026-11-29 was {NEG_REGEX_BEFORE_FE3})')
+    ap.add_argument('--neg-classes', default='', help='FE3: curated list of independently characterised primitive-motif classes expected motif_tract or compound_module (validation_set NEG-curated-motif). '
+                    'TSV with a header: chrom, start0, end (a class is matched when >= 90 %% of its span lies in the interval) and / or array_id, monomer_class (ids of THIS run); optional set, note')
     ap.add_argument('--workers', type=int, default=4); ap.add_argument('--limit-arrays', default='', help='file with one array id per line (tests)')
     ap.add_argument('--controls-cache', default='', help='pickle of the synthetic controls: written when absent, read when present (same code version only; saves the control time of a second genome)')
     ap.add_argument('--batch-arrays', type=int, default=BATCH_ARRAYS, help=f'arrays per checkpoint unit (also closed at {BATCH_COPIES} copies)')
@@ -1105,8 +1531,8 @@ def main():
     pool = Pool(a.workers, initializer=_init, initargs=(a.fasta,)) if a.workers > 1 else None
     # ---- checkpoint fingerprints: code, seed, settings and inputs; a checkpoint written under other values is set aside, never mixed in
     here = os.path.dirname(os.path.abspath(__file__))
-    code_md5 = {f: checkpoint.md5_of(os.path.join(here, f)) for f in ('fork_evidence.py', 'module_test.py', 'sizerule.py', 'fork_route.py')}
-    p_ctl = dict(code=code_md5, seed=SEED, edlib=edlib is not None)
+    code_md5 = {f: checkpoint.md5_of(os.path.join(here, f)) for f in ('fork_evidence.py', 'module_test.py', 'sizerule.py', 'fork_route.py', 'evidence_status.py')}
+    p_ctl = dict(code=code_md5, seed=SEED, edlib=edlib is not None, n_windows_keep=N_WINDOWS_KEEP)
     def fp(p, big=False): return (checkpoint.stat_of(p) if big else checkpoint.md5_of(p)) if os.path.exists(p) else 'absent'
     p_arr = dict(p_ctl, genome=G, fasta=fp(a.fasta, True), fai=fp(a.fasta + '.fai'), limit=fp(a.limit_arrays) if a.limit_arrays else '', batch=(a.batch_arrays, BATCH_COPIES),
                  sets={s: {f: fp(os.path.join(s.split('=', 1)[1], f), f == '03_monomer_copies.tsv') for f in ('03_monomer_copies.tsv', '03_array_consensus.tsv', '02_satellite_arrays.tsv', '03_unit_reduction.tsv')}
@@ -1154,10 +1580,37 @@ def main():
     if pool: pool.close(); pool.join()
     res.sort(key=lambda r: (r['set'], r['array_id']))
     print(f'{G}: tests done ({time.time() - t0:.0f} s); {n_batches} array batches, {n_resumed} read from the checkpoint', flush=True)
-    base = {}
+    # ---- FE3 (2026-11-29): the baseline class table is an OPTIONAL regression report (ids of an older run); absent = skipped and said
+    base = {}; base_state = 'not given'
     if a.baseline_classes:
-        for r in csv.DictReader(open(a.baseline_classes, encoding='utf-8'), delimiter=TAB): base[(r.get('set', ''), r['array_id'], r['monomer_class'])] = r['family']
+        if os.path.exists(a.baseline_classes):
+            for r in csv.DictReader(open(a.baseline_classes, encoding='utf-8'), delimiter=TAB): base[(r.get('set', ''), r['array_id'], r['monomer_class'])] = r['family']
+            base_state = f'read ({len(base)} classes)'
+        else: base_state = 'named but absent: ' + a.baseline_classes.replace('\\', '/'); print(f'{G}: --baseline-classes {a.baseline_classes} is absent: the regression report against the older table is skipped', flush=True)
     posf = {x for x in a.pos_families.split(',') if x}; negre = re.compile(a.neg_family_regex) if a.neg_family_regex else None
+    cur_ids = {}; cur_iv = collections.defaultdict(list); cur_state = 'not given'      # --neg-classes: curated primitive-motif classes, by ids of this run and / or by coordinates
+    if a.neg_classes:
+        if os.path.exists(a.neg_classes):
+            nrow = 0
+            with open(a.neg_classes, encoding='utf-8') as fh:
+                for r in csv.DictReader((l for l in fh if not l.startswith('#')), delimiter=TAB):
+                    nrow += 1; note = r.get('note', '') or ''
+                    if r.get('array_id') and r.get('monomer_class'): cur_ids[(r.get('set', '') or '', r['array_id'], r['monomer_class'])] = note
+                    if r.get('chrom') and r.get('start0') not in (None, '') and r.get('end') not in (None, ''): cur_iv[r['chrom']].append((int(r['start0']), int(r['end']), note))
+            cur_state = f'read ({nrow} rows)'
+        else: cur_state = 'named but absent: ' + a.neg_classes.replace('\\', '/'); print(f'{G}: --neg-classes {a.neg_classes} is absent: validation set NEG-curated-motif is skipped', flush=True)
+    def curated(c):
+        """is a class in the curated NEG- list? (yes, note) by its ids, or when >= CURATED_MIN_INSIDE of its span lies in a listed interval"""
+        for key in ((c['set'], c['array_id'], c['monomer_class']), ('', c['array_id'], c['monomer_class'])):
+            if key in cur_ids: return True, cur_ids[key]
+        s0, e0 = c.get('start0'), c.get('end')
+        if s0 is None or e0 is None or e0 <= s0: return False, ''
+        for x, y, note in cur_iv.get(c.get('chrom', ''), ()):
+            if min(e0, y) - max(s0, x) >= CURATED_MIN_INSIDE * (e0 - s0): return True, note
+        return False, ''
+    # ---- per-cell validation of the planted controls (author rule 2026-11-29), for the micro motif range of the active size rule
+    srows = strand_controls(); CELLS = control_cells(crow, f'1-{mmA}') + strand_cells(srows); VAL = validate_checks(CELLS)
+    for chk in CHECKS: print(f'{G}: check {chk}: {VAL[chk]["validation"]} ({VAL[chk]["text"]})', flush=True)
     C = []
     for r in res:
         for c in r['classes']: c['set'] = r['set']; c['array_id'] = r['array_id']; C.append(c)
@@ -1180,6 +1633,12 @@ def main():
         for v in VERS: bh_assign([c[EVK[v]]['mod'][mm] for c in C if c.get(EVK[v]) and tested(c[EVK[v]]['mod'].get(mm))], (v, mm))
         bh_assign([s[6]['mod'][mm] for r in res for s in sorted(r['segs'], key=lambda x: (x[1], x[2], x[0])) if isinstance(s[6], dict) and s[6]['mod'] and tested(s[6]['mod'].get(mm))], ('seg', mm))
     def mstate(m, key): return mod_call(m, m.get('q', {}).get(key)) if tested(m) else mod_call(m, None)
+    for mm in MMS:      # 2026-11-29: the BH family of the min-gap reading (class module tests of the v2 stretch), its own key: the q values of record are not touched
+        seen_ = set(); u_ = []
+        for c in C:
+            m_ = c['ev2']['mod'].get(mm) if c.get('ev2') else None
+            if tested(m_) and m_.get('Pg') is not None and id(m_) not in seen_: seen_.add(id(m_)); u_.append(m_)
+        for m_, q_ in zip(u_, module_test.bh([m_['Pg'] for m_ in u_]) if u_ else []): m_.setdefault('q', {})[('mingap', mm)] = float(q_)
     # ---- labels: per array, classes in ascending unit length (R1 part b reads the labels of the shorter classes)
     byarr = collections.defaultdict(list)
     for c in C: byarr[(c['set'], c['array_id'])].append(c)
@@ -1299,6 +1758,81 @@ def main():
             if itest:
                 r['NEG-shuffled_max_adjacent_identity_inverted'] = f4(ev['inv_shuf_max']); r['NEG-shuffled_median_adjacent_identity_inverted'] = f4(ev['inv_shuf_med']); r['NEG-shuffled_max_strand_aware_excess'] = f4(ev['T_null_max'])
                 np_ = neg_pass(ev, mmA, 3); r['NEG-shuffled_R2_R3_pass_strand_aware'] = int(np_)
+        # ---- decisions FE1-FE8 (2026-11-29): ADDED columns only; nothing below is read by evidence_label or by any other stage
+        NOTE_T = 'candidate orientation transition (orientation-domain boundary); report only; not a validated genomic inversion'
+        r['strand_aware_discordant'] = 'yes' if d3['label'] != d['label'] else 'no'; r['strand_aware_discordance'] = f"{d['label']} -> {d3['label']}" if d3['label'] != d['label'] else ''      # FE7
+        typ = c['stretch2'][0] if c['n_copies'] else ''; sr = c.get('series'); ng = c.get('n_good', 0)
+        r.update(evidence_level_array_organisation=f"R2 {d['R2']} on the {typ} stretch" if typ else 'untestable', evidence_level_class_homology=f"{'pass' if ng >= MINC else 'fail'} ({ng} copies of the class at >= {GOOD_ID:.0f} %)",      # FE4: three levels apart
+                 evidence_level_series_membership=sr['support'] if sr else 'not_measured (the class is tested on its own or interleaved stretch)' if typ else 'untestable')
+        if sr: r.update(array_run_sister_classes=sr['n'], array_run_best_sister_class=sr['best'], array_run_sister_identity='' if sr['identity'] is None else sr['identity'], array_run_sister_identity_threshold='' if sr['threshold'] is None else sr['threshold'],
+                        array_run_series_support=sr['support'])
+        v4 = VAL['FE4_array_run_series']['validation']
+        if typ != 'array_run': r.update(array_run_status='NOT_TESTED', array_run_status_reason='the class is not tested on an array run' if typ else c.get('why', ''))
+        elif not sr or sr['support'] == 'untestable': r.update(array_run_status='NOT_TESTED', array_run_status_reason='no sister class with a consensus in the run window, or edlib absent')
+        else:
+            ok = d['label'] == 'monomer_satellite' and sr['support'] == 'yes'
+            r.update(array_run_status=ES.status(True, ok, v4, cell_power(CELLS, 'FE4_array_run_series', lambda x: True)),
+                     array_run_status_reason=f"label {d['label']} on the array run; identity to sister class {sr['best']} {sr['identity']} against threshold {sr['threshold']}: series support {sr['support']}; check FE4_array_run_series {v4}"
+                     + ('' if ok else '; the context label and the copies are kept, the placing in the monomer series of the run is not supported'))
+        sp = c.get('strand', ('uncertain', '', '', 0, '')); ss = c.get('strand_strict'); nst = c.get('strand_copies', 0)      # FE6: both strand readings, and how many copies are not confident
+        r.update(strand_class_copies_in_stretch=nst if c['n_copies'] else '', strand_ambiguous_copies=nst - sp[3] if c['n_copies'] and ev is not None else '',
+                 strand_reading_rules=f'step 03: margin >= {STEP03_ORIENT_MARGIN:g}, class not palindromic | strict: margin >= {ORIENT_STRICT_MARGIN:g} and identity >= {ORIENT_STRICT_ID:g} %')
+        if ss is None: r.update(stretch_strand_pattern_strict='untestable', strand_strict_untestable_reason='03_monomer_copies.tsv has no orientation_margin column' if c['n_copies'] else c.get('why', ''))
+        else: r.update(stretch_strand_pattern_strict=ss[0], reverse_copy_share_strict=f4(ss[1]) if ss[1] != '' else '', strand_flip_position_strict=ss[2], strand_confident_copies_strict=ss[3], strand_ambiguous_copies_strict=nst - ss[3])
+        v6 = VAL['FE6_copy_strand_margin3']['validation']; v8 = VAL['FE8_transition_estimate']['validation']
+        if ev is None:
+            for k_ in ('module_support', 'compound_rescue', 'r1_rescue', 'inversion_point', 'strand_flip'): r[k_ + '_status'] = 'NOT_TESTED'; r[k_ + '_reason'] = c['why']
+            r.update(compound_screen='untestable', compound_candidate_strict_0p85='untestable')
+        else:
+            tr = ev['tr'][mmA]; m = ev['mod'].get(mmA); mres = r['module_test_result'].split(':')[0]; scr = screen_of(tr); mp = tr['min_period']
+            # FE1: the module test as its own evidence field
+            v1 = VAL['FE1_module_test']['validation']
+            mres0 = mres; qg = m.get('q', {}).get(('mingap', mmA)) if m else None; mres = mod_result_mingap(m, qg).split(':')[0]; mono_r = monomer_reading(d)
+            if tested(m) and m.get('Pg') is not None:
+                r['module_P_NEG-mingap'] = f4(m['Pm']); r['module_q_BH_mingap'] = f4(qg); r['module_shift_robust_share_mingap'] = f4(m['robg']); r['module_min_gap_bp'] = f'{m["gmin"]:.0f}'
+            r['module_test_result_mingap'] = mod_result_mingap(m, qg)
+            if not tested(m): r.update(module_support_status='NOT_TESTED', module_support_reason=r['module_test_result'] if m is not None else 'no motif tract with an E part in the consensus')
+            else:
+                pw = cell_power(CELLS, 'FE1_module_test', lambda x: x.endswith(f'motif {mp} bp')) if mres == 'no_module_support' else None
+                r.update(module_support_status=ES.status(True, mres == 'module_support', v1, pw), module_support_reason=f"{mres} under the uniform, phase and min-gap nulls (q {r.get('module_q_BH_mingap', '')}, shift-robust share {r.get('module_shift_robust_share_mingap', '')}; "
+                         f"test of record, two nulls: {mres0}, q {r.get('module_q_BH', '')}, shift-robust share {r.get('module_shift_robust_share', '')}); "
+                         f"check FE1_module_test {v1}; independent of evidence_label ({d['label']}); a negative result here is not the absence of a module with irregular spacing")
+            # FE2: the screen, the strict reading and the rescue lane
+            r.update(compound_screen=scr, compound_candidate_strict_0p85='yes' if scr == 'candidate_share_ge_0p50' and tr['share'] >= COMPOUND_STRICT_TRACT_SHARE else 'no'); v2_ = VAL['FE2_rescue_lane']['validation']
+            r['compound_rescue_monomer_reading'] = mono_r if scr == 'rescue_lane_share_lt_0p50' else ''
+            if scr != 'rescue_lane_share_lt_0p50': r.update(compound_rescue_status='NOT_TESTED', compound_rescue_reason=f'not in the rescue lane (screen: {scr})')
+            elif not tested(m): r.update(compound_rescue_status='NOT_TESTED', compound_rescue_reason=f"tract share {tr['share']:.2f} < {COMPOUND_MIN_TRACT_SHARE} with an E part, module test {r['module_test_result']}")
+            else:
+                pw = cell_power(CELLS, 'FE2_rescue_lane', lambda x: x.endswith(f'motif {mp} bp')) if mres == 'no_module_support' else None
+                r.update(compound_rescue_status=ES.status(True, mres == 'module_support' and mono_r == 'does_not_hold', v2_, pw), compound_rescue_reason=f"tract share {tr['share']:.2f} < {COMPOUND_MIN_TRACT_SHARE} with an E part of {len(tr['e_seq'])} bp; module test {mres}; "
+                         f"monomer reading of the stretch {mono_r}" + (' (the unit is a tandem monomer by R2 and R3: a module call here rests on the monomer period, so the rescue is not supported from this array alone)' if mono_r == 'holds' else '') + f"; check FE2_rescue_lane {v2_}; "
+                         'never promoted (the rescue triggers are to be calibrated, decision FE2): the label and the monomer reading are unchanged')
+            # FE5: the rescue reading of R1
+            v5 = VAL['FE5_r1_with_rescue']['validation']; rs = ev.get('r1_rescue')
+            if d['R1'] in ('not_applicable', 'untestable') or 'r1_rescue' not in ev: r.update(r1_rescue_status='NOT_TESTED', r1_rescue_reason=f"R1 {d['R1']}" if d['R1'] != 'pass' else 'unit too short for a submultiple above the micro motif range, or no consensus')
+            elif d['R1'] == 'fail' and d['sub']: r.update(r1_rescue_status='NOT_TESTED', r1_rescue_reason=f'R1 (floor {R1_FLOOR:.0f} %) already reports a submultiple: no rescue needed')
+            else:
+                pw = cell_power(CELLS, 'FE5_r1_with_rescue', lambda x: x == 'sub-units 0.15 apart')
+                if rs is None: r.update(r1_rescue_status=ES.status(True, False, v5, pw), r1_rescue_reason=f'no 2-6x submultiple with a consensus self identity below {R1_FLOOR:.0f} % and {R1_RESCUE_MARGIN:g} points above its Markov decoys; check FE5_r1_with_rescue {v5}; not a proof that no shorter period exists')
+                else:
+                    r.update(r1_rescue_k=rs['k'], r1_rescue_period_bp=rs['p'], r1_rescue_self_identity=rs['cid'], r1_rescue_identity_threshold=rs['thr'], r1_rescue_adjacent_identity=f4(rs['adj']),
+                             r1_rescue_stretch_carries_period='untestable' if rs['carried'] is None else 'yes' if rs['carried'] else 'no')
+                    r.update(r1_rescue_status=ES.status(True, rs['carried'] is True, v5, pw if rs['carried'] is False else None),
+                             r1_rescue_reason=f"unit = {rs['k']} x {rs['p']} bp at consensus self identity {rs['cid']:.1f} % (below the {R1_FLOOR:.0f} % floor of R1; decoys + {R1_RESCUE_MARGIN:g} points = {rs['thr']:.1f}); stretch carries the period: {r['r1_rescue_stretch_carries_period']}; "
+                             f'check FE5_r1_with_rescue {v5}; rescue reading only: test_R1_distinct and the label are unchanged')
+            # FE8: the two estimates of an orientation transition, each with what it rests on
+            ori, itest = orientation(ev); ip = r.get('inversion_point_estimate', '')
+            if not itest: r.update(inversion_point_status='NOT_TESTED', inversion_point_reason=r.get('inverted_untestable_reason', '') or 'inverted reading untestable')
+            elif ev.get('inv_has_N') and ip == '': r.update(inversion_point_status='NOT_TESTED', inversion_point_reason='the stretch holds N (an assembly gap): the shuffle null of the inverted windows is not valid across a gap, so no transition is estimated here')
+            elif ev.get('self_rc', (None, 'no'))[1] == 'yes': r.update(inversion_point_status='NOT_TESTED', inversion_point_reason='the unit is its own reverse complement: direct and inverted are the same sequence')
+            elif ori == 'inverted': r.update(inversion_point_status='NOT_TESTED', inversion_point_reason='the copies alternate orientation along the stretch: one transition point is not defined')
+            elif ip != '': r.update(inversion_point_status=ES.status(True, True, v8), inversion_point_window_bp=ev.get('inv_q', ''), inversion_point_identity=f4(ev.get('inv_first_id')), inversion_point_source_window_start0=ev.get('inv_first_window', ''),
+                                    inversion_point_reason=f'first reverse-complement occurrence of a window above the window null; check FE8_transition_estimate {v8}; {NOTE_T}')
+            else: r.update(inversion_point_status=ES.status(True, False, v8, None), inversion_point_reason=f'no window with a reverse-complement occurrence above the window null; check FE8_transition_estimate {v8}; not located is not absent')
+            if sp[0] == 'uncertain': r.update(strand_flip_status='NOT_TESTED', strand_flip_reason=f'{sp[3]} confident step-03 strands among {nst} copies of the stretch (needs >= {STRAND_MIN_COPIES} and at least half)')
+            elif sp[0] in ('alternating', 'scattered_flips'): r.update(strand_flip_status='NOT_TESTED', strand_flip_reason=f'step-03 strand pattern {sp[0]}: one transition point is not defined')
+            elif sp[0] == 'two_domains': r.update(strand_flip_status=ES.status(True, True, v6), strand_flip_copy_index=sp[4], strand_flip_reason=f'one flip of the step-03 copy strands (margin >= {STEP03_ORIENT_MARGIN:g}); check FE6_copy_strand_margin3 {v6}; {NOTE_T}')
+            else: r.update(strand_flip_status=ES.status(True, False, v6, None), strand_flip_reason='step-03 strands: single strand over the stretch; not located is not absent')
         c['row'] = r; crows.append(r)
     ccols = ['genome', 'set', 'array_id', 'monomer_class', 'chrom', 'start0', 'end', 'unit_bp', 'unit_bp_source', 'primitive_period_bp', 'primitive_motif', 'size_bin_legacy_v49', 'size_bin_design',
              'n_copies', 'n_copies_identity_ge80', 'copy_bp', 'mean_copy_identity', 'n_segments', 'size_rule_active', 'tests_version', 'evidence_label', 'label_reason', f'evidence_label_{oth}', f'label_reason_{oth}',
@@ -1323,12 +1857,27 @@ def main():
              'NEG-shuffled_max_adjacent_identity_inverted', 'NEG-shuffled_median_adjacent_identity_inverted', 'inverted_windows', 'inverted_window_share', 'periodicity_excess_inverted', 'strand_aware_excess',
              'NEG-shuffled_max_strand_aware_excess', 'NEG-shuffled_R2_R3_pass_strand_aware', 'inversion_point_estimate', 'inverted_untestable_reason', 'unit_self_revcomp', 'unit_self_revcomp_identity',
              'stretch_strand_pattern', 'reverse_copy_share', 'strand_flip_position', 'strand_confident_copies']
+    ccols += ['module_test_result_mingap', 'module_P_NEG-mingap', 'module_q_BH_mingap', 'module_shift_robust_share_mingap', 'module_min_gap_bp', 'compound_rescue_monomer_reading',      # author follow-up 2026-11-29 (FE1 min-gap null, FE2 monomer guard)
+              'module_support_status', 'module_support_reason',                                                                                                     # FE1 (added 2026-11-29, as every column below)
+              'compound_screen', 'compound_candidate_strict_0p85', 'compound_rescue_status', 'compound_rescue_reason',                                              # FE2
+              'evidence_level_array_organisation', 'evidence_level_class_homology', 'evidence_level_series_membership', 'array_run_sister_classes', 'array_run_best_sister_class',
+              'array_run_sister_identity', 'array_run_sister_identity_threshold', 'array_run_series_support', 'array_run_status', 'array_run_status_reason',         # FE4
+              'r1_rescue_k', 'r1_rescue_period_bp', 'r1_rescue_self_identity', 'r1_rescue_identity_threshold', 'r1_rescue_adjacent_identity', 'r1_rescue_stretch_carries_period', 'r1_rescue_status', 'r1_rescue_reason',   # FE5
+              'strand_reading_rules', 'strand_class_copies_in_stretch', 'strand_ambiguous_copies', 'stretch_strand_pattern_strict', 'reverse_copy_share_strict', 'strand_flip_position_strict',
+              'strand_confident_copies_strict', 'strand_ambiguous_copies_strict', 'strand_strict_untestable_reason',                                                 # FE6
+              'strand_aware_discordant', 'strand_aware_discordance',                                                                                                 # FE7
+              'inversion_point_status', 'inversion_point_window_bp', 'inversion_point_identity', 'inversion_point_source_window_start0', 'inversion_point_reason',
+              'strand_flip_status', 'strand_flip_copy_index', 'strand_flip_reason']                                                                                  # FE8
     write(os.path.join(a.dest, 'evidence_classes.tsv'), ccols, crows)
     # ---- segment table
     cidx = {(c['set'], c['array_id'], c['monomer_class']): c for c in C}; n_segs = 0; n_seg_copies = 0; own_n = 0
     scols = ['genome', 'set', 'array_id', 'monomer_class', 'chrom', 'start0', 'end', 'segment_id', 'span_bp', 'n_copies', 'n_copies_identity_ge80', 'copy_bp', 'unit_bp', 'primitive_period_bp', 'primitive_motif',
              'size_bin_legacy_v49', 'size_bin_design', 'size_rule_active', 'evidence_label', f'evidence_label_{oth}', 'label_source', 'label_reason', 'hierarchy_v2_label', 'decision_status', 'test_R1_distinct',
              'test_R1_source', 'test_R2_periodic', 'test_R3_motif_explained', 'test_R4_support', 'test_module', 'adjacent_copy_identity', 'NEG-shuffled_max_adjacent_copy_identity', 'stretch_period_bp', 'evidence_label_fixedlag']
+    scols += ['evidence_label_strand_aware', 'label_source_strand_aware', 'strand_aware_test_state', 'strand_aware_discordant', 'strand_aware_differs_from_class', 'periodicity_orientation', 'adjacent_identity_inverted',      # FE9 (added 2026-11-29)
+              'NEG-shuffled_max_adjacent_identity_inverted', 'inverted_window_share', 'strand_aware_excess', 'NEG-shuffled_max_strand_aware_excess', 'stretch_strand_pattern', 'reverse_copy_share', 'strand_confident_copies',
+              'strand_aware_check_validation']
+    seg3 = collections.Counter(); v79 = VAL['FE7_FE9_label_strand_aware']['validation']
     seg_fh = open(os.path.join(a.dest, 'evidence_segments.tsv'), 'w', encoding='utf-8', newline='\n'); seg_fh.write(TAB.join(scols) + '\n')
     def seg_decide(c, sev, v, rule):
         """own label of a segment for one version and rule: (decision, why) with decision None when the class label is used"""
@@ -1337,6 +1886,7 @@ def main():
             if v == 1 or c['stretch2'] is c['stretch1'] or c['stretch2'][0] == c['stretch1'][0]: return c['dec'][(v, rule)], 'segment = the test stretch of the class'
             return None, 'class tested on its array run'
         ev = dict(c['ev1']); ev.update({x: y for x, y in sev.items() if x != 'mod'}); ev['mod'] = sev['mod'] if sev['mod'] else c['ev1']['mod']; ev['r1'] = cev.get('r1', [])
+        if v == 3 and not ev.get('inv_ok'): v = 2      # FE9: a segment too short for the inverted windows keeps the adjacent-copy reading (as decide() does for a class)
         V = view(ev, mm, v)
         if not V['ok']: return None, 'own test untestable: ' + V.get('why', '')
         m = ev['mod'].get(mm); tr = ev['tr'][mm]; delta, floor = THR[v][mm]
@@ -1346,7 +1896,7 @@ def main():
             o = dict(o, label='unresolved', reason='R1 fail (class): ' + cd['reason'], hier='unresolved', status=cd['status'], status_source=cd['status_source'], R1='fail')
         return o, ''
     for r in res:
-        for k, s, e, n, ng, cbp, sev in sorted(r['segs'], key=lambda x: (x[1], x[2], x[0])):
+        for k, s, e, n, ng, cbp, sev, ssp in sorted(r['segs'], key=lambda x: (x[1], x[2], x[0])):
             c = cidx[(r['set'], r['array_id'], k)]; d = c['dec'][(2, act)]; n_seg_copies += n; b = bins(c)
             row = dict(genome=G, set=r['set'], array_id=r['array_id'], monomer_class=k, chrom=c['chrom'], start0=s, end=e, span_bp=e - s, n_copies=n, n_copies_identity_ge80=ng, copy_bp=cbp, unit_bp=c['unit_bp'],
                        primitive_period_bp=c['primitive_period_bp'], primitive_motif=c['primitive_motif'], size_bin_legacy_v49=b[0], size_bin_design=b[1], size_rule_active=act)
@@ -1363,6 +1913,29 @@ def main():
                 row['NEG-shuffled_max_adjacent_copy_identity'] = f4(ev.get('adj_shuf_max'))
             row.update(evidence_label=o['label'], label_source=src, label_reason=o['reason'] if src == 'segment' else why, hierarchy_v2_label=o['hier'], decision_status=o['status'], evidence_label_fixedlag=of['label'])
             row[f'evidence_label_{oth}'] = o2['label']
+            # ---- FE9 (2026-11-29): the strand-aware reading of the segment, beside its label (which is unchanged). A segment with its own tests is read on its own
+            # sequence; a segment that is the test stretch of the class, or that is below the own-test minimum, carries the class reading (said in label_source_strand_aware)
+            cd3 = c['dec'][(3, act)]; o3 = cd3; src3 = 'class'; ev3 = c.get('ev2'); state3 = ''
+            if sev is None: state3 = 'NOT_TESTED on the segment: ' + why
+            elif sev == 'class':
+                y, w3 = seg_decide(c, sev, 3, act)
+                if y is not None: src3 = 'segment'; state3 = 'tested on the segment (= the test stretch of the class)' if (c['ev2'] or {}).get('inv_ok') else 'NOT_TESTED strand-aware: ' + (c['ev2'] or {}).get('inv_why', (c['ev2'] or {}).get('adj_why', '')) + '; the adjacent-copy reading is carried'
+                else: state3 = 'NOT_TESTED on the segment: ' + w3
+            else:
+                y, w3 = seg_decide(c, sev, 3, act)
+                if y is not None:
+                    src3 = 'segment'; o3 = y; ev3 = y.get('ev')
+                    state3 = 'tested on the segment' if ev3.get('inv_ok') else 'NOT_TESTED strand-aware: ' + (ev3.get('inv_why') or ev3.get('adj_why') or 'inverted reading untestable') + '; the adjacent-copy reading is carried'
+                else: state3 = 'NOT_TESTED on the segment: ' + w3
+            row.update(evidence_label_strand_aware=o3['label'], label_source_strand_aware=src3, strand_aware_test_state=state3, strand_aware_discordant='yes' if o3['label'] != o['label'] else 'no',
+                       strand_aware_differs_from_class='yes' if o3['label'] != cd3['label'] else 'no', stretch_strand_pattern=ssp[0], reverse_copy_share=f4(ssp[1]) if ssp[1] != '' else '', strand_confident_copies=ssp[3],
+                       strand_aware_check_validation=v79)
+            if src3 == 'segment' and ev3 is not None:
+                ori, itest = orientation(ev3)
+                row.update(periodicity_orientation=ori, adjacent_identity_inverted=f4(ev3['inv']) if itest else 'untestable', inverted_window_share=f4(ev3['inv_share']) if itest else '', strand_aware_excess=f4(ev3['T']) if itest else '')
+                if itest: row['NEG-shuffled_max_adjacent_identity_inverted'] = f4(ev3['inv_shuf_max']); row['NEG-shuffled_max_strand_aware_excess'] = f4(ev3['T_null_max'])
+            seg3[('label', o['label'], o3['label'])] += 1; seg3[('class', cd3['label'], o3['label'])] += 1; seg3[('source', src3, state3.split(':')[0])] += 1
+            if src3 == 'segment': seg3[('orientation', row.get('periodicity_orientation', ''), ssp[0])] += 1
             n_segs += 1; row['segment_id'] = f'{G}_EVS{n_segs:07d}'      # rows are produced in the order (set, array_id, start0, end, monomer_class): written at once, never held in memory
             seg_fh.write(TAB.join('' if row.get(x) is None else str(row.get(x, '')) for x in scols) + '\n')
         r['segs'] = None
@@ -1375,17 +1948,34 @@ def main():
              'submultiple_k', 'submultiple_period_bp', 'submultiple_k_fixedlag', 'submultiple_period_bp_fixedlag', 'decision_status',
              'evidence_label_strand_aware', 'lag_rule_pass_strand_aware', 'periodicity_orientation', 'adjacent_identity_inverted', 'NEG-shuffled_max_adjacent_identity_inverted', 'inverted_window_share',
              'unit_self_revcomp', 'planted_flip_bp', 'inversion_point_estimate']
+    kcols += ['module_test_result_mingap', 'module_P_mingap', 'compound_rescue_monomer_reading', 'compound_screen', 'variant_divergence', 'insert_unit_bp', 'series_sister_identity', 'series_identity_threshold', 'series_support', 'r1_rescue_k', 'r1_rescue_period_bp', 'r1_rescue_self_identity',      # added 2026-11-29 (FE2, FE4, FE5, FE8)
+              'r1_rescue_above_decoys', 'r1_rescue_stretch_carries_period', 'planted_flip2_bp', 'gap_start_bp', 'inversion_point_identity']
     for r in crow: r['genome'] = G
     write(os.path.join(a.dest, 'evidence_controls.tsv'), kcols, crow)
+    # ---- 2026-11-29: the copy-strand controls (FE6) and the per-cell validation of every check (FE1-FE9)
+    for r in srows: r['genome'] = G
+    write(os.path.join(a.dest, 'evidence_strand_controls.tsv'), ['genome', 'unit_kind', 'unit_bp', 'substitution_rate', 'indel_rate', 'rule', 'copies', 'correct', 'wrong', 'abstained', 'correct_share', 'wrong_share', 'abstained_share',
+                                                                 'arrays_per_arrangement', 'pattern_single_strand_recovered', 'pattern_alternating_recovered', 'pattern_two_domains_recovered', 'units_palindromic_by_step03_rule'], srows)
+    vc = []
+    for x in CELLS:
+        rate = x['called'] / x['n'] if x['n'] else None; lim = f'>= {ES.MIN_POWER}' if x['kind'] == 'POS' else f'<= {ES.MAX_FALSE}' if x['kind'] == 'NEG' else ''
+        ok = '' if rate is None or not lim else 'yes' if (rate >= ES.MIN_POWER if x['kind'] == 'POS' else rate <= ES.MAX_FALSE) else 'no'
+        vc.append(dict(x, genome=G, micro_motif_range=f'1-{mmA}', decision=x['check'].split('_')[0], rate='' if rate is None else f'{rate:.4f}', limit=lim, within_limit=ok, check_validation=VAL[x['check']]['validation'], check_description=CHECKS[x['check']]))
+    write(os.path.join(a.dest, 'evidence_validation_cells.tsv'), VC_COLS, vc)
+    vbad = check_validation_cells(os.path.join(a.dest, 'evidence_validation_cells.tsv'))
+    if vbad: print(f'!! {G}: evidence_validation_cells.tsv does not meet its own rule: ' + '; '.join(vbad[:5]), file=sys.stderr, flush=True)
     # ---- validation: POS- / NEG- real classes, and the step-03 reductions
     vrows = []
     for c in C:
-        fam = c['row']['baseline_family']
-        if not fam or fam == 'unsupported': continue
-        grp = 'POS-baseline-monomer' if fam in posf else 'NEG-baseline-motif' if negre and negre.search(fam) else ''
-        if not grp: continue
-        exp = ('monomer_satellite',) if grp.startswith('POS') else ('motif_tract', 'compound_module'); r = c['row']; yn = lambda x: 'yes' if x in exp else 'no'
-        vrows.append(dict(genome=G, validation_set=grp, set=c['set'], array_id=c['array_id'], monomer_class=c['monomer_class'], chrom=r['chrom'], start0=r['start0'], end=r['end'], baseline_family=fam,
+        fam = c['row']['baseline_family']; grps = []
+        if fam and fam != 'unsupported':      # regression report against an older table (optional)
+            if fam in posf: grps.append(('POS-baseline-monomer', ''))
+            elif negre and negre.search(fam): grps.append(('NEG-baseline-motif-name-regex', f'family name matches {a.neg_family_regex} (a name is not a validated negative: decision FE3)'))
+        cu = curated(c) if (cur_ids or cur_iv) else (False, '')
+        if cu[0]: grps.append(('NEG-curated-motif', cu[1]))      # FE3: curated, independently characterised primitive-motif classes
+        for grp, vnote in grps:
+          exp = ('monomer_satellite',) if grp.startswith('POS') else ('motif_tract', 'compound_module'); r = c['row']; yn = lambda x: 'yes' if x in exp else 'no'
+          vrows.append(dict(validation_note=vnote, genome=G, validation_set=grp, set=c['set'], array_id=c['array_id'], monomer_class=c['monomer_class'], chrom=r['chrom'], start0=r['start0'], end=r['end'], baseline_family=fam,
                           unit_bp=r['unit_bp'], n_copies=r['n_copies'], copy_bp=r['copy_bp'], expected_label=' or '.join(exp), observed_label=r['evidence_label'], agrees=yn(r['evidence_label']),
                           observed_label_fixedlag=r['evidence_label_fixedlag'], agrees_fixedlag=yn(r['evidence_label_fixedlag']),
                           **{f'observed_label_{oth}': r[f'evidence_label_{oth}'], f'agrees_{oth}': yn(r[f'evidence_label_{oth}'])},
@@ -1411,7 +2001,7 @@ def main():
             vrows.append(row)
     vrows.sort(key=lambda r: (r['validation_set'], r['set'], r['array_id'], r['monomer_class']))
     vcols = ['genome', 'validation_set', 'set', 'array_id', 'monomer_class', 'chrom', 'start0', 'end', 'baseline_family', 'unit_bp', 'n_copies', 'copy_bp', 'mean_copy_identity', 'expected_label', 'observed_label', 'agrees',
-             'observed_label_fixedlag', 'agrees_fixedlag', f'observed_label_{oth}', f'agrees_{oth}', 'decision_status', 'label_reason', 'stretch_type', 'stretch_period_bp', 'subunit_classes', 'stretch_class']
+             'observed_label_fixedlag', 'agrees_fixedlag', f'observed_label_{oth}', f'agrees_{oth}', 'decision_status', 'label_reason', 'stretch_type', 'stretch_period_bp', 'subunit_classes', 'stretch_class', 'validation_note']
     write(os.path.join(a.dest, 'evidence_validation.tsv'), vcols, vrows)
     # ---- disagreement: label x size bin under both rule sets; v1 x v2; record of the removed split
     drows = []; cnt3 = lambda: collections.defaultdict(lambda: [0, 0, 0])
@@ -1480,12 +2070,17 @@ def main():
         for rule in (act, oth):
             x = [c for c in C if c.get('ev2') and c['ev2']['tr'][MM[rule]]['e_seq'] and c['ev2']['tr'][MM[rule]]['share'] >= share]
             add('compound candidates (classes)', f'consensus with E part and motif tract share >= {share}', len(x), len(C), rule)
-    for grp in ('POS-baseline-monomer', 'NEG-baseline-motif', 'POS-step03-reduction-parent'):
+    add('run', 'regression input --baseline-classes (optional; ids of an older run)', base_state); add('run', 'curated NEG- list --neg-classes (optional)', cur_state)
+    add('run', 'NEG- family-name rule', a.neg_family_regex or f'none (FE3; the default before 2026-11-29 was {NEG_REGEX_BEFORE_FE3})')
+    for grp in ('POS-baseline-monomer', 'NEG-baseline-motif-name-regex', 'NEG-curated-motif', 'POS-step03-reduction-parent'):
         x = [r for r in vrows if r['validation_set'] == grp]
-        if not x: add('validation ' + grp, 'not_scanned: ' + ('no baseline class table or no family named' if 'baseline' in grp else 'no applied reduction in 03_unit_reduction.tsv'), 'not_scanned'); continue
+        if not x:
+            why = (f'optional regression report skipped: baseline class table {base_state}' + ('' if grp.startswith('POS') or negre else '; no family-name rule given') if 'baseline' in grp else
+                   f'curated list {cur_state}' + ('' if cur_state.startswith('read') is False else ': no class of this run matches') if grp == 'NEG-curated-motif' else 'no applied reduction in 03_unit_reduction.tsv')
+            add('validation ' + grp, 'not_scanned: ' + why, 'not_scanned'); continue
         for sfx, vn in (('', 'adjacent_copy'), ('_fixedlag', 'fixedlag')):
             add(f'validation {grp} [{vn}]', 'classes with the expected result', sum(1 for r in x if r['agrees' + sfx] == 'yes'), len(x), act)
-            if 'baseline' in grp:
+            if 'baseline' in grp or grp == 'NEG-curated-motif':
                 cnt = collections.Counter(r['observed_label' + sfx] for r in x)
                 for y in sorted(cnt): add(f'validation {grp} [{vn}]', 'observed ' + y, cnt[y], len(x), act)
                 add(f'validation {grp} [{vn}]', 'copy bp with the expected result', sum(int(r['copy_bp']) for r in x if r['agrees' + sfx] == 'yes'), sum(int(r['copy_bp']) for r in x), act)
@@ -1505,6 +2100,34 @@ def main():
     add('control NEG-shuffled (real stretches) [strand_aware]', 'stretches with a testable inverted identity: one further shuffle passes R2 and R3, strand-aware', sum(1 for c in ok3 if neg_pass(c['ev2'], mmA, 3)), len(ok3), act)
     add('control NEG-shuffled (real stretches) [strand_aware]', 'the same stretches, adjacent_copy (before)', sum(1 for c in ok3 if neg_pass(c['ev2'], mmA, 2)), len(ok3), act)
     add('control NEG-shuffled (real stretches) [strand_aware]', 'the same stretches: one further shuffle has orientation inverted or both', sum(1 for c in ok3 if c['ev2']['neg_inv'] > c['ev2']['inv_shuf_max']), len(ok3), act)
+    # ---- decisions FE1-FE9 (2026-11-29): counts of the added readings; none of them changes a label
+    for chk in CHECKS:
+        v = VAL[chk]; add('check validation (per cell; every POS- cell >= 0.80 and every NEG- category <= 0.05)', chk, v['validation'], '', act); add('check validation: cells', chk, v['text'], '', act)
+        if v['failing']: add('check validation: failing cells', chk, '; '.join(v['failing'])[:1500], len(v['failing']), act)
+    agg = cnt3()
+    for c in C: put(agg[(c['row']['evidence_label'], c['row']['evidence_label_if_compound_tested_before_R3'])], c)
+    for (l2, lm), x in sorted(agg.items()):
+        if l2 != lm: add('FE1 label motif-first -> module-first (classes)', f'{l2} -> {lm}', x[0], len(C), act); add('FE1 label motif-first -> module-first (copies)', f'{l2} -> {lm}', x[1], n_in, act); add('FE1 label motif-first -> module-first (copy bp)', f'{l2} -> {lm}', x[2], tot_bp, act)
+    add('FE1 label motif-first -> module-first (classes)', 'classes whose label differs', sum(x[0] for (l2, lm), x in agg.items() if l2 != lm), len(C), act)
+    def count(title, key, of=None):
+        cnt = collections.Counter(key(c) for c in C)
+        for x in sorted(cnt, key=str): add(title, x if isinstance(x, str) else ' | '.join(map(str, x)), cnt[x], len(C) if of is None else of, act)
+    R_ = lambda c, k: c['row'].get(k, '') or ''
+    count('FE1 module_support_status x evidence_label (classes)', lambda c: (R_(c, 'module_support_status'), c['row']['evidence_label']))
+    count('FE2 compound screen (classes)', lambda c: R_(c, 'compound_screen'))
+    count('FE2 compound screen x strict 0.85 x rescue status (classes)', lambda c: (R_(c, 'compound_screen'), 'strict_0p85 ' + R_(c, 'compound_candidate_strict_0p85'), 'rescue ' + R_(c, 'compound_rescue_status')))
+    count('FE2 compound screen by tract motif period and stretch type (classes with a tract and an E part)', lambda c: (R_(c, 'compound_screen'), f"motif {len(R_(c, 'tract_motif'))} bp", R_(c, 'stretch_type') or 'no copies')
+          if R_(c, 'compound_screen') in ('candidate_share_ge_0p50', 'rescue_lane_share_lt_0p50') else 'other classes')
+    short = [c for c in C if isinstance(c['row']['unit_bp'], int) and MONOMER_MIN_BP <= c['row']['unit_bp'] <= SHORT_UNIT_MAX]; cnt = collections.Counter(c['row']['evidence_label'] for c in short)
+    for x in sorted(cnt): add(f'FE3 classes with a unit of {MONOMER_MIN_BP}-{SHORT_UNIT_MAX} bp per label (unit length forces no label)', x, cnt[x], len(short), act)
+    count('FE4 array_run_status x series support (classes)', lambda c: (R_(c, 'array_run_status'), R_(c, 'array_run_series_support') or 'not_measured'))
+    count('FE5 r1_rescue_status (classes)', lambda c: R_(c, 'r1_rescue_status'))
+    count('FE6 strand pattern: step-03 rule x strict rule (classes)', lambda c: (R_(c, 'stretch_strand_pattern') or 'untestable', R_(c, 'stretch_strand_pattern_strict') or 'untestable'))
+    count('FE7 strand_aware_discordance (classes)', lambda c: R_(c, 'strand_aware_discordance') or 'none')
+    count('FE8 inversion_point_status x strand_flip_status (classes; candidate orientation transitions, not validated inversions)', lambda c: (R_(c, 'inversion_point_status'), R_(c, 'strand_flip_status')))
+    for (what, x, y), n_ in sorted(seg3.items()):
+        add({'label': 'FE9 segments: label adjacent_copy -> strand_aware', 'class': 'FE9 segments: class strand-aware label -> segment strand-aware label', 'source': 'FE9 segments: source of the strand-aware reading',
+             'orientation': 'FE9 segments with own tests: periodicity_orientation x step-03 strand pattern'}[what], f'{x} -> {y}' if what in ('label', 'class') else f'{x} | {y}', n_, n_segs, act)
     add('run', 'checkpoint: array batches (units)', n_batches); add('run', 'checkpoint: array batches read from an earlier interrupted run', n_resumed, n_batches)
     add('run', 'peak memory of the parent process MB', peak_mb())
     add('run', 'wall time s', f'{time.time() - t0:.0f}'); add('run', 'workers', a.workers)

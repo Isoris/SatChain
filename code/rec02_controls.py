@@ -72,6 +72,10 @@ def free_positions(n, sizes, rng, min_gap=3000, tries=2000):
 def make(kind, bg, rng, period=60, array_bp=6000, d=0.1, seg_bp=600):
     n = len(bg)
     if kind in ('NEG-unplanted', 'CHAR-markov2locus-unplanted'): return bg
+    if kind == 'NEG-gt3-dinucleotide-array':                # RC1: an array of a 2- or 3-bp motif (not one base repeated): periodic, but only at the dinucleotide level
+        m = monomer(period, rng)
+        while len(set(m.tolist())) < 2: m = monomer(period, rng)
+        arr = array_of(m, array_bp, d, rng); return put(bg, arr, int(rng.integers(0, max(1, n - len(arr)))))
     if kind == 'POS-local-array' or kind == 'NEG-dispersed-tandem-long-unit':
         arr = array_of(monomer(period, rng), array_bp, d, rng); return put(bg, arr, int(rng.integers(0, max(1, n - len(arr)))))
     if kind == 'NEG-dispersed-two-arrays-same-unit':
@@ -132,6 +136,12 @@ TRUTH = {'NEG-unplanted': '-----', 'CHAR-markov2locus-unplanted': '..-..', 'POS-
          # arm unit 2-3 bp (direct motif of 4-6 bp that is its own reverse complement): a random 4-6-bp motif is self-complementary by chance
          # too often for any test; the expected reading is 'direct, not distinguishable', scored as a characterisation
          'CHAR-palindromic-short-motif': '.....'}
+# sixth level (RC1, 2026-11-29): local_period_gt3 = the LOCAL call without the windows of fundamental period 2-3 bp. Truth = the local truth
+# of the direct kinds (their planted periods are >= 30 bp); the strand-aware kinds are not scored; the dinucleotide array is its NEG- case
+# (not scored for the five older levels, so their validation is computed on exactly the controls it was computed on before).
+_STRAND_KINDS = ('POS-inverted-tandem', 'POS-palindromic-unit', 'POS-global-inverted-array', 'CHAR-single-inverted-repeat', 'CHAR-palindromic-short-motif')
+TRUTH = {k: v + ('.' if k in _STRAND_KINDS else v[0]) for k, v in TRUTH.items()}
+TRUTH['NEG-gt3-dinucleotide-array'] = '.....-'
 
 
 def design(n_cell=10, quick=False):
@@ -180,6 +190,11 @@ def design(n_cell=10, quick=False):
     for u, d in itertools.product((60, 250), DIV):
         add('POS-global-inverted-array', span=20000, period=u, d=d)
     for d in (0.05, 0.10): add('CHAR-single-inverted-repeat', n=nl, span=20000, seg_bp=400, d=d)
+    # added 2026-11-29 (the cells above and their seeds are unchanged)
+    for u, d in itertools.product((2, 3), (0.05, 0.10)):                 # RC1: NEG- of the > 3 bp reading
+        add('NEG-gt3-dinucleotide-array', span=20000, period=u, array_bp=6000, d=d)
+    for u, d in itertools.product((60, 250), (0.10, 0.30)):              # RC7: the GLOBAL-inverted strata get a second span
+        add('POS-global-inverted-array', n=nl, span=100000, period=u, d=d)
     return cells
 
 
@@ -236,6 +251,7 @@ def call_controls(D):
     if 'P_local_v1' in D.columns:
         D['local_call_v1'] = (D.P_local_v1 <= 0.05) & (D.local_cov_v1 >= 0.05)
         D['dispersed_call_v1'] = (D.P_block_v1 <= 0.05) & (D.n_block_pairs_v1 >= 1)
+    if 'local_longest_gt3_P' in D.columns: D['local_call_period_gt3'] = (D.local_longest_gt3_P <= C.ALPHA) & (D.longest_periodic_bp_gt3 >= P1.LOCAL_MIN_BP)
     if 'local_inverted_P' in D.columns:
         D['local_inverted_call'] = (D.local_inverted_P <= C.ALPHA) & (D.longest_inverted_bp >= P1.LOCAL_MIN_BP)
         D['global_inverted_call'] = (D.global_inverted_P <= C.ALPHA) & (D.global_inverted_share >= P1.GLOBAL_MIN)
@@ -245,7 +261,7 @@ def call_controls(D):
 
 
 LEVELS = (('local', 0, 'local_call_v2', 'local_call_v1'), ('global', 1, 'global_call_v2', None), ('dispersed', 2, 'dispersed_call_v2', 'dispersed_call_v1'),
-          ('local_inverted', 3, 'local_inverted_call', None), ('global_inverted', 4, 'global_inverted_call', None))
+          ('local_inverted', 3, 'local_inverted_call', None), ('global_inverted', 4, 'global_inverted_call', None), ('local_period_gt3', 5, 'local_call_period_gt3', None))
 
 
 def power_table(D):
@@ -254,6 +270,7 @@ def power_table(D):
     for k, g in D.groupby(keys):
         for lev, pos, c2, c1 in LEVELS:
             t = g.truth.iloc[0][pos]
+            if c2 not in g: continue
             r = dict(zip(keys, k)); r.update(level=lev, truth={'+': 'POS', '-': 'NEG', '.': 'not defined'}[t], n=len(g), called_v2=int(g[c2].sum()), rate_v2=round(float(g[c2].mean()), 3),
                                               called_v1=int(g[c1].sum()) if c1 and c1 in g else '', rate_v1=round(float(g[c1].mean()), 3) if c1 and c1 in g else '',
                                               reading={'+': 'sensitivity (power)', '-': 'false-positive rate', '.': 'characterisation only'}[t])
@@ -263,16 +280,19 @@ def power_table(D):
 
 
 def validation_table(PW):
-    """method_validation per level (evidence_status.method_validation): POS cells inside the stated range pooled, NEG cells pooled; the
+    """method_validation per level (evidence_status.validate_frame, per-cell rule 2026-11-29): EVERY POS cell inside the stated range and
+    EVERY NEG control type on its own (the pooled counts are still written, for reading); the
     weakest POS cell is written too (a method is VALIDATED for a stated range only)"""
     rows = []
     rng_txt = dict(local='POS = planted array >= 1.5 kb, period 30-150 bp, divergence <= 30 %', glob='POS = one array over >= 85 % of the sequence, divergence <= 30 %',
                    dispersed='POS = >= 4 separated copies of a >= 600-bp non-tandem segment (or composite / mixture) at divergence <= 10 %')
     rng_txt.update(local_inverted='POS = head-to-head array >= 1.5 kb, arm unit 20-300 bp (and a palindromic unit of arm 10 bp), divergence <= 30 %',
-                   global_inverted='POS = one head-to-head array over the whole sequence, arm unit 60-250 bp, divergence <= 30 %')
+                   global_inverted='POS = one head-to-head array over the whole sequence, arm unit 60-250 bp, divergence <= 30 %',
+                   local_period_gt3='POS = planted array >= 1.5 kb of period 30-150 bp (as local); NEG = unplanted and arrays of a 2-3 bp motif')
     for lev, meth in (('local', P1.METHOD['local']), ('global', P1.METHOD['glob']), ('dispersed', P1.METHOD['dispersed']),
-                      ('local_inverted', P1.METHOD['local_inverted']), ('global_inverted', P1.METHOD['global_inverted'])):
+                      ('local_inverted', P1.METHOD['local_inverted']), ('global_inverted', P1.METHOD['global_inverted']), ('local_period_gt3', P1.METHOD['local_period_gt3'])):
         d = PW[PW.level == lev]; pos = d[d.truth == 'POS']; neg = d[d.truth == 'NEG']
+        if not len(d): continue
         if lev == 'dispersed': pos = pos[(pos.divergence <= 0.10) & ((pos.seg_bp >= 600) | (pos.seg_bp == 0))]
         for ver, cc in (('v2', 'called_v2'), ('v1', 'called_v1')):
             if lev == 'global' and ver == 'v1':
@@ -280,12 +300,29 @@ def validation_table(PW):
                                  weakest_pos_cell='', method_validation='PROVISIONAL', stated_range='no test existed: the class cannot validate itself')); continue
             pc = pd.to_numeric(pos[cc], errors='coerce'); nc = pd.to_numeric(neg[cc], errors='coerce')
             if pc.isna().all() and len(pos): continue
-            mv = ES.method_validation(pc.sum(), int(pos.n.sum()), nc.sum(), int(neg.n.sum()))
+            V = ES.validate_frame(pos, neg, cc, ('control', 'span', 'period', 'array_bp', 'seg_bp', 'divergence')); mv = V['validation']                    # per-cell rule (author, 2026-11-29)
             w = (pc / pos.n); wi = w.idxmin() if len(w) else None
             rows.append(dict(level=lev, version=ver, method=meth if ver == 'v2' else 'mp01 + mp05 (v1)', pos_n=int(pos.n.sum()), pos_called=int(pc.sum()), neg_n=int(neg.n.sum()), neg_called=int(nc.sum()),
                              sensitivity=round(pc.sum() / max(1, pos.n.sum()), 3), false_positive_rate=round(nc.sum() / max(1, neg.n.sum()), 3),
                              weakest_pos_cell='' if wi is None else f"{pos.control[wi]} span {pos.span[wi]} period {pos.period[wi]} array {pos.array_bp[wi]} seg {pos.seg_bp[wi]} div {pos.divergence[wi]}: {w[wi]:.2f}",
-                             method_validation=mv, stated_range=rng_txt['glob' if lev == 'global' else lev]))
+                             method_validation=mv, stated_range=rng_txt['glob' if lev == 'global' else lev], failing_cells='; '.join(V['failing']) if mv == 'FAILED_VALIDATION' else ''))
+    return pd.DataFrame(rows)
+
+
+def strata_table(PW, level='global_inverted'):
+    """RC7: validation of one level per STRATUM, never pooled: one row per planted POS cell (span x arm unit x divergence) with its own
+    recovery, and one row per divergence range '<= d' (every POS cell of the range alone >= MIN_POWER, every NEG type alone <= MAX_FALSE).
+    The '<= 20 %' range is thereby TESTED, not assumed; the table informs the author's decision on the hold (settings: global_inverted_hold)."""
+    d = PW[PW.level == level]; pos = d[d.truth == 'POS']; neg = d[d.truth == 'NEG']; rows = []
+    keys = ('control', 'span', 'period', 'array_bp', 'seg_bp', 'divergence')
+    for r in pos.itertuples():
+        one = pos.loc[[r.Index]]; V = ES.validate_frame(one, neg, 'called_v2', keys)
+        rows.append(dict(level=level, stratum_type='cell', stratum=f'span {r.span} unit {r.period} divergence {r.divergence}', span=r.span, unit_bp=r.period, divergence=r.divergence, pos_cells=1, pos_n=int(r.n), pos_called=int(r.called_v2),
+                         recovery=round(r.called_v2 / r.n, 3), neg_n=int(neg.n.sum()), neg_called=int(pd.to_numeric(neg.called_v2).sum()), stratum_validation=V['validation'], failing='; '.join(V['failing'])))
+    for dmax in sorted(set(pos.divergence)):
+        sel = pos[pos.divergence <= dmax]; V = ES.validate_frame(sel, neg, 'called_v2', keys)
+        rows.append(dict(level=level, stratum_type='divergence range', stratum=f'divergence <= {dmax}', span='all', unit_bp='all', divergence=dmax, pos_cells=len(sel), pos_n=int(sel.n.sum()), pos_called=int(sel.called_v2.sum()),
+                         recovery=round(sel.called_v2.sum() / max(1, sel.n.sum()), 3), neg_n=int(neg.n.sum()), neg_called=int(pd.to_numeric(neg.called_v2).sum()), stratum_validation=V['validation'], failing='; '.join(V['failing'])))
     return pd.DataFrame(rows)
 
 
@@ -350,11 +387,12 @@ def main():
                                    inputs=C.input_fingerprint(extra=[negp]), cells=cells))
     D = run(cells, workers=a.workers, cp=cp); cp.finish()
     TCOL = [c for c in ('seconds_v2', 'seconds_v1', 'seconds_local', 'seconds_dispersed') if c in D.columns]   # differ from run to run: kept out of the result table (byte-identical after a resume)
-    C.write_tsv(D[['control', 'span', 'period', 'array_bp', 'seg_bp', 'divergence', 'rep'] + TCOL], os.path.join(a.out, f'TIMING_controls_rec_v2_{C.DATE}.tsv'))
+    C.write_tsv(D[['control', 'span', 'period', 'array_bp', 'seg_bp', 'divergence', 'rep'] + TCOL], os.path.join(a.out, C.fname('TIMING_controls_rec_v2')))
     D = D.drop(columns=TCOL)
-    C.write_tsv(D, os.path.join(a.out, f'CONTROLS_RAW_rec_v2_{C.DATE}.tsv'))
-    PW = power_table(D); C.write_tsv(PW, os.path.join(a.out, f'CONTROLS_POWER_rec_v2_{C.DATE}.tsv'))
-    V = validation_table(PW); C.write_tsv(V, os.path.join(a.out, f'METHOD_VALIDATION_rec_profile_{C.DATE}.tsv'))
+    C.write_tsv(D, os.path.join(a.out, C.fname('CONTROLS_RAW_rec_v2')))
+    PW = power_table(D); C.write_tsv(PW, os.path.join(a.out, C.fname('CONTROLS_POWER_rec_v2')))
+    V = validation_table(PW); C.write_tsv(V, os.path.join(a.out, C.fname('METHOD_VALIDATION_rec_profile')))
+    C.write_tsv(strata_table(PW), os.path.join(a.out, C.fname('METHOD_VALIDATION_rec_profile_strata'))); C.run_info(a.out, 'controls')
     print(V.to_string()); print(f'rec02 done: {len(D)} controls, {time.time() - t0:.0f}s')
 
 

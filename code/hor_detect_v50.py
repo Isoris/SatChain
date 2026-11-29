@@ -62,8 +62,29 @@ usage:  hor_detect_v50.py controls --dest <dir> [--reps 10] [--workers 2] [--qui
                  [--multi-family <multi_family_units.tsv>] [--workers 2] [--runs id,...] [--fresh]
 outputs <dest>/: hor_controls.tsv hor_power.tsv hor_controls_summary.tsv hor_mine65_controls.tsv hor_method.json   (controls)
                  hor_calls_<G>.tsv (ONE row per catalogue run) hor_lags_<G>.tsv hor_windows_<G>.tsv hor_promoted_<G>.tsv hor_summary_<G>.tsv
+
+ADDED 2026-11-29 (decisions HOR1-HOR7, HOR10 of 2026-11-28; the constants are in ONE block below, PROPOSAL where no decision fixes them):
+ 10 slots     METHOD_SLOT (slot_evidence): the copies of one slot (tile index mod order) against the copies of the other slots, and
+              against every proper divisor of the order; label-permutation null. Planted POS- / NEG- arrays give its own validation
+              per unit tier (hor_method.json slot_validation; per-cell rule). Tables hor_slots_<G>.tsv (window x slot: copies,
+              identities, medoid copy). No slot-identity cutoff (HOR2).
+ 11 holds     a call is SUPPORTED only when (a) its unit tier is not S (HOR5: tier S is report-only), (b) IF it is a harmonic of a
+              shorter period, the slot test passes with a VALIDATED slot method (HOR4; author decision 2026-11-29: required for
+              harmonics only, SLOT_EVIDENCE_REQUIRED), (c) the call holds at least REFERENCE copies_min copies (HOR3: short arrays)
+              and its order is inside the stated range of its tier (REFERENCE order_min). Otherwise the row is SUPPORTED_PROVISIONAL (never promoted), with
+              `promotion_hold` (why), `status_before_holds` (the status of the rule of 2026-11-26) and `decision_label` (SUPPORTED /
+              CANDIDATE / INSUFFICIENT_POWER / NOT_TESTABLE / FAILED_CALIBRATED_TEST / UNRESOLVED: the words of the decisions; the
+              evidence vocabulary itself is unchanged). hor_candidates_<G>.tsv = the report-only calls.
+ 12 lag 3n    stays a column, never a requirement (HOR3); now also written for domain calls (lag_3n, lag_3n_windows).
+ 13 65        the mined pattern is kept (HOR7): hor_mine65_<G>.tsv (pattern, labels of the mined copies, stretches with coordinates).
+ 14 arrays    HOR1: `array_type` (satellite / gene_derived_in_satellite / gene_array / uncertain_mixture, from the catalogue labels).
+              hor_promoted_<G>.tsv = SUPPORTED satellite runs; hor_promoted_gene_arrays_<G>.tsv = SUPPORTED runs of the other types;
+              hor_summary_<G>.tsv counts per array_type with its own denominators. Gene arrays are never centromere candidates.
+ 15 gaps      HOR10: with --gaps a catalogue run that holds an N interval or a contig join is NOT read as one chain (NOT_TESTED,
+              gap_in_run = yes); run_bp_total / run_N_bp / run_nonN_bp say what a run length holds.
 """
 import argparse, bisect, collections, csv, importlib.util, json, os, random, sys, time, zlib
+for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'): os.environ.setdefault(_v, '1')   # SPEED 2026-11-29: one BLAS thread per process (the stages run several worker processes; no nested oversubscription)
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import evidence_status as ES
@@ -104,19 +125,37 @@ SPECTRUM_MIN_KMERS = 200
 # ---- 65 cross-check
 MINE65_MAX_COPIES = 150; MINE65_T = (0.90, 0.92, 0.94, 0.96, 0.98, 0.99); MINE65_NULL = 10; MINE65_MAX_UNIT = 40; MINE65_MIN_REPEATS = 3
 MINE65_DEFAULT_MIN_LENGTH = 4
+MINE65_ALL_TESTED = False  # PROPOSAL (HOR7): True mines every tested run (slow: identity graph of up to 150 copies x 6 thresholds per run); False = runs with a lag call or a spectrum signal, the others get mine65_note
 # ---- controls: the grid. A power cell = unit tier x noise tier x between-slot divergence x copies x order
 ORDERS = (2, 3, 4, 6, 8, 12, 20)
 BETWEEN = (0.05, 0.15, 0.30)                      # divergence between the slot consensuses
 COPIES = (20, 40, 100, 300, 600)                  # 40-600 asked; 20 added because runs are tested from MIN_COPIES
 NOISE = {'A': (0.01, 0.05), 'B': (0.08, 0.15)}    # divergence of a copy from its slot consensus. A = asked range; B added (real runs)
 UNIT_TIERS = {'S': (20, 59), 'M': (60, 400), 'L': (401, 1000)}   # monomer bp. M = asked range; S and L added (real runs)
-REPS_SHARE = {'S': 1.0, 'M': 1.0, 'L': 0.75}      # share of --reps made per unit tier (L arrays are the slowest)
+REPS_SHARE = {'S': 1.0, 'M': 1.0, 'L': 1.0}       # share of --reps made per unit tier. L was 0.75 until 2026-11-29 (6 arrays per cell at --reps 8): with the per-cell rule every cell needs its 10 arrays
 UNIT_TIER_MAX_BP = 2000                           # runs with longer copies are outside every control tier
 NOISE_PAIR_LIMIT = {'A': 0.10, 'B': 0.30}         # a real run's tier from 1 - identity(lag 1) (two copies each w from a consensus differ ~2w)
-REFERENCE = dict(noise='A', between_min=0.15, copies_min=40)   # POS- cells that decide method_validation (per unit tier), declared before the run
+REFERENCE = dict(noise='A', between_min=0.15, copies_min=40, order_min={'S': 3})   # POS- cells that decide method_validation (per unit tier), declared before the run.
+#   order_min: AUTHOR DECISION 2026-11-29: order 2 is OUT of the stated range in unit tier S (10 arrays per cell: 6/10 and 7/10 at 40 copies). Before: no order_min (order 2 a reference cell in every tier);
+#   reproduce with order_min={}. Outside the range a call is SUPPORTED_PROVISIONAL (promotion_hold below_stated_range_order) and an absence is not stated for that order.
 LENVAR = (0.05, 0.20)      # length variation between slots: one deletion or insertion of this share of the monomer (LG20: 192-288 bp)
 INDEL_SHARE = 0.1          # share of the mutation events of a copy that are 1-bp indels
 NEG_TYPES = ('NEG-mono', 'NEG-shuffled', 'NEG-gradient', 'NEG-two-domain', 'NEG-blocks')
+# ---- decisions HOR1-HOR7 (2026-11-28), coded 2026-11-29. ONE block; every value marked PROPOSAL is not fixed by a decision (receipt:
+#      open decisions). Each switch has a way back: the status the rule of 2026-11-26 gave is written in `status_before_holds`.
+TIER_S_HOLD = True                 # HOR5: a call in unit tier S (20-59 bp) is report-only (never SUPPORTED) until its specificity is validated. False = rule of 2026-11-26
+SLOT_EVIDENCE_REQUIRED = 'harmonic'   # AUTHOR DECISION 2026-11-29 (HOR4): the slot test is REQUIRED only where the call is a harmonic of a shorter period (the unit by genomic distance is a whole multiple of the
+#   k-mer spectrum unit); for every other call the slot result is a reported column, never a hold. Selectable: 'harmonic' | 'all' (every call; the value coded this morning as a proposal) | 'off' (rule of 2026-11-26)
+RANGE_HOLD = True                  # HOR3 (short arrays) + author 2026-11-29 (stated range): a call with fewer usable copies than REFERENCE['copies_min'] is never SUPPORTED. False = rule of 2026-11-26
+METHOD_SLOT = 'hor_slot_v50'       # slot differentiation (HOR2): identity of copies in the same slot vs in different slots
+SLOT_PERM = 499                    # label permutations (author 2026-11-29: no schedule above 499 draws); smallest p = 0.002
+SLOT_P_CALL = 0.01                 # PROPOSAL: the slot test passes at p <= this for the whole order AND against every proper divisor of the order
+SLOT_MAX_COPIES = 48               # PROPOSAL: tiles read per window (whole units)
+SLOT_WINDOWS = 2                   # PROPOSAL: windows per call span (first and last units; the register is local, so labels are never compared between windows)
+SLOT_MIN_UNITS = 3                 # PROPOSAL: units a window must hold (below: not testable)
+SLOT_NEG_ORDERS = (2, 3, 4, 6)     # the slot test is run at one of these orders on every NEG- array (the planted order on POS-), so its false-pass rate is measured without a lag call
+GENE_ARRAY_PREFIX = 'gene_array'   # catalogue element_class of a tandem gene array (HOR1: tested like every run, reported apart, never a centromere candidate)
+DECISION_LABELS = ('SUPPORTED', 'CANDIDATE', 'INSUFFICIENT_POWER', 'NOT_TESTABLE', 'FAILED_CALIBRATED_TEST', 'UNRESOLVED')   # the words of decisions HOR3 / HOR4 / HOR6, column decision_label; evidence_status keeps the vocabulary of evidence_status.py
 
 
 def _load(name, fn):
@@ -133,9 +172,20 @@ def m65():
     return _M65
 
 
+NULL_SCHEDULE = 'reference_1000'   # AUTHOR DECISION 2026-11-29: the 1,000-draw null (PERM) is the REFERENCE. Hook only: a sequential permutation schedule shared with the recurrence lane may be added here AFTER that lane
+#   validates it (concordance and error rates first). No other value is implemented; any other value stops the script
+LAZY_WINDOW_NULL = True    # SPEED 2026-11-29: see block_test(lazy_null). False = every window makes its null (the code of 2026-11-26); same tables either way
+_IDENT = {}                # SPEED 2026-11-29: identities of copy pairs already aligned in this process (the lag test of the run, of its windows, the slot test and 65 ask for many of the same pairs). Same values: the edit distance is symmetric
+IDENT_CACHE_MAX = 400000
+
+
 def ident(a, b):
     if edlib is None: return M62.ident(a, b)
-    return 1.0 - edlib.align(a, b)['editDistance'] / max(len(a), len(b), 1)
+    k = (a, b) if a <= b else (b, a); v = _IDENT.get(k)
+    if v is None:
+        if len(_IDENT) >= IDENT_CACHE_MAX: _IDENT.clear()
+        v = _IDENT[k] = 1.0 - edlib.align(a, b)['editDistance'] / max(len(a), len(b), 1)
+    return v
 
 
 def seed_of(name, salt=0): return (zlib.crc32(str(name).encode()) ^ SEED ^ (salt * 7919)) & 0x7fffffff
@@ -175,8 +225,11 @@ def null_medians(pool_ids, npairs, perm, seed):
     return p50, p99, mx, meds
 
 
-def block_test(seqs, usable, lo, hi, max_lag, pairs, pool, perm, seed):
-    """lag profile, null and order of the tiles lo..hi-1. None when fewer than 4 lags can be tested"""
+def block_test(seqs, usable, lo, hi, max_lag, pairs, pool, perm, seed, lazy_null=False):
+    """lag profile, null and order of the tiles lo..hi-1. None when fewer than 4 lags can be tested.
+    lazy_null (SPEED 2026-11-29, used for the windows): when no lag has an excess >= MIN_EXCESS no lag can pass, whatever the null says,
+    so the order is None by construction and the null (its pool of copy-pair identities and its perm draws) is not made. The window
+    code reads only the profile, the order, p_order and lag 3n, which are the same with and without the null in that case."""
     rng = random.Random(seed); prof, npairs = [], []
     for lag in range(1, min(max_lag, hi - lo - 1) + 1):
         cand = [i for i in range(lo, hi - lag) if usable[i] and usable[i + lag]]
@@ -184,6 +237,8 @@ def block_test(seqs, usable, lo, hi, max_lag, pairs, pool, perm, seed):
         smp = rng.sample(cand, min(pairs, len(cand)))
         prof.append(float(np.median([ident(seqs[i], seqs[i + lag]) for i in smp]))); npairs.append(len(smp))
     if len(prof) < 4: return None
+    if lazy_null and not any(v - prof[0] >= MIN_EXCESS for v in prof[1:]):
+        return dict(lo=lo, hi=hi, prof=np.array(prof), npairs=npairs, p_order='', call=False, order=None, order_lag_rule=None, lag3n='', null='not made: no lag reaches MIN_EXCESS')
     us = [i for i in range(lo, hi) if usable[i]]; m = len(us)
     if m * (m - 1) // 2 <= pool: prs = [(us[i], us[j]) for i in range(m) for j in range(i + 1, m)]
     else:
@@ -271,10 +326,92 @@ def near_multiple(a, b, tol=UNIT_BP_TOL):
     return 'equal' if m == 1 else 'multiple'
 
 
+# ====================================================================================================== slot differentiation (HOR2 / HOR4)
+def _slot_windows(n, order):
+    """tile ranges [(a, b), ...] read by the slot test: whole units at the start and at the end of the call span (never overlapping)"""
+    per = max(SLOT_MIN_UNITS, SLOT_MAX_COPIES // order) * order
+    if n < SLOT_MIN_UNITS * order: return []
+    if n <= per: return [(0, n - n % order)]
+    w = [(0, per)]; a = max(per, n - per); b = a + (n - a) // order * order
+    if SLOT_WINDOWS > 1 and b - a >= SLOT_MIN_UNITS * order: w.append((a, b))
+    return w
+
+
+def slot_evidence(name, seqs, usable, order, starts=None, ends=None):
+    """decisions HOR2 / HOR4 (method METHOD_SLOT): a lag or a spectrum harmonic alone cannot tell A-A-A-A-A-A from A-B-C-A-B-C. Slot of
+    a tile = its index in the window mod order. Statistic: mean identity of usable copy pairs in the SAME slot minus mean identity of
+    pairs in DIFFERENT slots. Null: the slot labels shuffled over the copies of the window (SLOT_PERM draws; labels stay balanced).
+    The same statistic is taken against every proper divisor d > 1 of the order (pairs in different slots that share the slot mod d;
+    labels shuffled inside each class mod d): order 6 must be more than order 2 and more than order 3. `slot_evidence` = passes when
+    every p <= SLOT_P_CALL. No slot-identity cutoff is used (HOR2): the divergence between the two most alike slots is a column.
+    Returns (run-level dict, slot rows: one per window x slot with its copies, identities and medoid copy)."""
+    out = dict(slot_tested='no', slot_evidence='not_testable', slot_order=order or '', slot_p='', slot_p_divisors='', slot_p_max='')
+    n = len(seqs); wins = _slot_windows(n, order) if (order and order >= 2) else []
+    if not wins:
+        out['slot_note'] = f'fewer than {SLOT_MIN_UNITS} units of {order} tiles in the call span'; return out, []
+    g = np.random.default_rng(seed_of(name, 77)); divs = [1] + [d for d in range(2, order) if order % d == 0]; W = []
+    for a, b in wins:
+        m = b - a; M = np.zeros((m, m)); ok = np.zeros((m, m), bool)
+        for i in range(m):
+            if not usable[a + i]: continue
+            for j in range(i + 1, m):
+                if usable[a + j]: M[i, j] = ident(seqs[a + i], seqs[a + j]); ok[i, j] = True
+        W.append((a, b, M, ok, np.arange(m) % order))
+
+    def stat(labels, d):                                # labels: one array (..., m) per window; returns (difference, within mean, between mean, pairs within, pairs between)
+        ws = wn = bs = bn = 0
+        for (a, b, M, ok, _), L in zip(W, labels):
+            same = L[..., :, None] == L[..., None, :]; res = (L[..., :, None] % d) == (L[..., None, :] % d)
+            wi = ok & same; be = ok & ~same & res
+            ws = ws + (M * wi).sum((-1, -2)); wn = wn + wi.sum((-1, -2)); bs = bs + (M * be).sum((-1, -2)); bn = bn + be.sum((-1, -2))
+        return ws / np.maximum(wn, 1) - bs / np.maximum(bn, 1), ws / np.maximum(wn, 1), bs / np.maximum(bn, 1), wn, bn
+    ps = {}
+    for d in divs:
+        obs, wm, bm, wn, bn = stat([w[4] for w in W], d)
+        if not wn or not bn: ps[d] = None; continue
+        perm = []
+        for a, b, M, ok, L0 in W:
+            P = np.tile(L0, (SLOT_PERM, 1))
+            for c in range(d):
+                idx = np.nonzero(L0 % d == c)[0]; P[:, idx] = g.permuted(P[:, idx], axis=1)
+            perm.append(P)
+        null = stat(perm, d)[0]; ps[d] = (1 + int((null >= obs - 1e-12).sum())) / (1 + SLOT_PERM)
+        if d == 1: out.update(slot_identity_within=round(float(wm), 4), slot_identity_between=round(float(bm), 4), slot_diff=round(float(obs), 4), slot_pairs_within=int(wn), slot_pairs_between=int(bn))
+    if ps.get(1) is None:
+        out['slot_note'] = 'no usable copy pair inside a slot or between slots'; return out, []
+    pm = max(v for v in ps.values() if v is not None); rows = []; near = []
+    for wi_, (a, b, M, ok, L0) in enumerate(W):
+        S = M + M.T; O = ok | ok.T
+        for j in range(order):
+            ix = np.nonzero(L0 == j)[0]; ix = ix[np.array([bool(usable[a + i]) for i in ix], bool)]
+            if len(ix) == 0: continue
+            sub = S[np.ix_(ix, ix)]; so = O[np.ix_(ix, ix)]; wid = float(sub[so].mean()) if so.any() else ''
+            med = int(ix[int(np.argmax(sub.sum(1)))]) if len(ix) > 1 else int(ix[0]); best = ('', '')
+            for k in range(order):
+                if k == j: continue
+                kx = np.nonzero(L0 == k)[0]; o2 = O[np.ix_(ix, kx)]
+                if o2.any():
+                    v = float(S[np.ix_(ix, kx)][o2].mean())
+                    if best[1] == '' or v > best[1]: best = (k + 1, v)
+            if best[1] != '': near.append(1 - best[1])
+            rows.append(dict(run_id=name, slot_order=order, window=wi_ + 1, window_first_tile=a, window_last_tile=b - 1, slot=j + 1, copies=int(len(ix)),
+                             identity_within=round(wid, 4) if wid != '' else '', nearest_slot=best[0], identity_to_nearest_slot=round(best[1], 4) if best[1] != '' else '',
+                             divergence_to_nearest_slot=round(1 - best[1], 4) if best[1] != '' else '', median_copy_bp=int(np.median([len(seqs[a + i]) for i in ix])),
+                             copy_starts=';'.join(str(int(starts[a + i])) for i in ix[:12]) if starts is not None else '',
+                             medoid_tile=a + med, medoid_start0=int(starts[a + med]) if starts is not None else '', medoid_end=int(ends[a + med]) if ends is not None else '', medoid_sequence=seqs[a + med]))
+    out.update(slot_tested='yes', slot_windows=len(W), slot_tiles_read=sum(b - a for a, b, *_ in W), slot_p=round(ps[1], 5), slot_p_max=round(pm, 5),
+               slot_p_divisors=';'.join(f'{d}:{ps[d]:.4f}' for d in divs if d > 1 and ps[d] is not None), slot_evidence='passes' if pm <= SLOT_P_CALL else 'fails',
+               slot_between_div_min=round(min(near), 4) if near else '', slot_between_div_median=round(float(np.median(near)), 4) if near else '')
+    return out, rows
+
+
 # ====================================================================================================== 65 cross-check
-def mine65(seqs, seed):
+def mine65(seqs, seed, coords=None):
     """65's alphabet (identity graph > Louvain) and tandem pattern mining (HTRM) on <= MINE65_MAX_COPIES copies; threshold by 65's
-    stability rule; pattern only when its coverage exceeds the shuffled-order null p95. A cross-check, never a call"""
+    stability rule; pattern only when its coverage exceeds the shuffled-order null p95. A cross-check, never a call.
+    HOR7 (2026-11-29): the mined pattern itself is kept: `mine65_pattern` (the top pattern as alphabet labels in order), the label of
+    every mined copy (`mine65_labels`), and the stretches of copies the pattern covers (copy index, and genomic coordinates when
+    coords = [(start0, end), ...] of the mined copies is given). The four old columns are unchanged."""
     M = m65(); seqs = seqs[:MINE65_MAX_COPIES]; cnt = collections.Counter(seqs); uniq = [s for s, _ in sorted(cnt.items(), key=lambda x: (-x[1], x[0]))]; n = len(uniq)
     S = np.eye(n)
     for i in range(n):
@@ -287,10 +424,20 @@ def mine65(seqs, seed):
         top = hc.most_common(1)
         rows.append(dict(t=t, monomers=len(set(comm)), hor_coverage=cov, null_coverage=float(np.mean(nul)), null_p95=float(np.percentile(nul, 95)),
                          top_hor_len=len(M.expand(top[0][0], patterns)) if top else 0))
+        keep[t] = (strings['x'], per_run['x'][1], patterns, top[0][0] if top else None)
     ch = M.choose_t(rows)
-    if ch is None: return dict(mine65_run='yes', mine65_top_length='', mine65_coverage='', mine65_null_p95='', mine65_t='')
-    r = rows[ch]
-    return dict(mine65_run='yes', mine65_top_length=r['top_hor_len'], mine65_coverage=round(r['hor_coverage'], 3), mine65_null_p95=round(r['null_p95'], 3), mine65_t=r['t'])
+    if ch is None: return dict(mine65_run='yes', mine65_top_length='', mine65_coverage='', mine65_null_p95='', mine65_t='', mine65_pattern='', mine65_note='no pattern above the shuffled-order null at a stable threshold')
+    r = rows[ch]; labels, comp, patterns, topsym = keep[r['t']]; pat = M.expand(topsym, patterns); st = []; pos = 0
+    for sym in comp:                                    # stretches of consecutive occurrences of the top pattern, in copy indices of the mined list
+        L = len(M.expand(sym, patterns))
+        if sym == topsym:
+            if st and st[-1][1] == pos: st[-1][1] = pos + L; st[-1][2] += 1
+            else: st.append([pos, pos + L, 1])
+        pos += L
+    span = lambda a, b: f'{coords[a][0]}-{coords[b - 1][1]}' if coords else ''
+    return dict(mine65_run='yes', mine65_top_length=r['top_hor_len'], mine65_coverage=round(r['hor_coverage'], 3), mine65_null_p95=round(r['null_p95'], 3), mine65_t=r['t'],
+                mine65_pattern='-'.join(map(str, pat)), mine65_alphabet=r['monomers'], mine65_pattern_units=sum(x[2] for x in st), mine65_copies_mined=len(seqs),
+                mine65_labels='.'.join(map(str, labels)), mine65_pattern_stretches=';'.join(f'copies{a}-{b - 1}:{k}units' + (f':{span(a, b)}' if coords else '') for a, b, k in st[:40]))
 
 
 # ====================================================================================================== one chain
@@ -311,8 +458,8 @@ def analyse_chain(name, starts, ends, usable, seqs, seq_of, do_mine=False):
     for vn, idx in views:
         sv = [seqs[i] for i in idx]; uv = [bool(usable[i]) for i in idx]
         r, lg, wn = _analyse_view(name if vn == 'usable_copies' else name + '#all_tiles', [int(starts[i]) for i in idx], [int(ends[i]) for i in idx], uv, sv, seq_of, vn)
-        r['chain_used'] = vn; r['_seqs'] = sv; r['_usable'] = uv
-        for x in lg + wn: x['run_id'] = name
+        r['chain_used'] = vn; r['_seqs'] = sv; r['_usable'] = uv; r['_coords'] = [(int(starts[i]), int(ends[i])) for i in idx]
+        for x in lg + wn + r.get('slot_rows', []): x['run_id'] = name; x['chain'] = vn
         R.append(r); lags += lg; wins += wn
     called = [r for r in R if r.get('call') == 'yes']
     rank = {'yes': 3, 'harmonic': 2, 'spectrum_no_long_peak': 1, 'no': 0}
@@ -324,7 +471,10 @@ def analyse_chain(name, starts, ends, usable, seqs, seq_of, do_mine=False):
                    chains_agree_bp=('yes' if near_multiple(o.get('unit_bp_genomic_median'), pick.get('unit_bp_genomic_median')) == 'equal' else 'no') if (o.get('hor_order') and pick.get('hor_order')) else '')
     if do_mine and res.get('tested') == 'yes' and (res['call'] == 'yes' or res.get('spectrum_signal') == 'yes'):
         lo, hi = pick.get('_lo', 0), pick.get('_hi', len(pick['_seqs']))
-        res.update(mine65([s for s, u in zip(pick['_seqs'][lo:hi], pick['_usable'][lo:hi]) if u], seed_of(name, 65)))
+        res.update(mine65([s for s, u in zip(pick['_seqs'][lo:hi], pick['_usable'][lo:hi]) if u], seed_of(name, 65), [c for c, u in zip(pick['_coords'][lo:hi], pick['_usable'][lo:hi]) if u][:MINE65_MAX_COPIES]))
+    elif do_mine and res.get('tested') == 'yes' and MINE65_ALL_TESTED:
+        res.update(mine65([s for s, u in zip(pick['_seqs'], pick['_usable']) if u], seed_of(name, 65), [c for c, u in zip(pick['_coords'], pick['_usable']) if u][:MINE65_MAX_COPIES]))
+    elif do_mine and res.get('tested') == 'yes': res['mine65_note'] = 'not mined: no lag call and no k-mer spectrum signal (MINE65_ALL_TESTED = False)'
     return res, lags, wins
 
 
@@ -345,7 +495,7 @@ def _analyse_view(name, starts, ends, usable, seqs, seq_of, chain):
         los = list(range(0, n - WINDOW + 1, WINDOW_STEP)); nposs = len(los)
         if len(los) > MAX_WINDOWS: los = [los[int(round(x))] for x in np.linspace(0, len(los) - 1, MAX_WINDOWS)]
         for lo in los:
-            b = block_test(seqs, usable, lo, lo + WINDOW, WINDOW_MAX_LAG, WINDOW_PAIRS, WINDOW_POOL, PERM, seed_of(name, lo + 1))
+            b = block_test(seqs, usable, lo, lo + WINDOW, WINDOW_MAX_LAG, WINDOW_PAIRS, WINDOW_POOL, PERM, seed_of(name, lo + 1), lazy_null=LAZY_WINDOW_NULL)
             o = b['order'] if b else None; W.append((lo, lo + WINDOW, o, b))
             wins.append(dict(run_id=name, chain=chain, window_first_copy=lo, window_last_copy=lo + WINDOW - 1, start0=int(starts[lo]), end=int(ends[lo + WINDOW - 1]),
                              tested='yes' if b else 'no', order=o or '', id_lag1=round(float(b['prof'][0]), 4) if b else '',
@@ -387,11 +537,17 @@ def _analyse_view(name, starts, ends, usable, seqs, seq_of, chain):
             wb = [w[3] for w in W if w[0] >= lo and w[1] <= hi and w[2] == order]
             res.update(id_at_order=round(float(np.median([b['prof'][order - 1] for b in wb])), 4), id_lag1_domain=round(float(np.median([b['prof'][0] for b in wb])), 4),
                        excess_at_order=round(float(np.median([b['prof'][order - 1] - b['prof'][0] for b in wb])), 4))
+            l3 = collections.Counter(b['lag3n'] for b in wb if b.get('order_lag_rule') == order and b.get('lag3n'))          # HOR3: lag 3n of a domain call = the windows of the domain (each window: passes / fails / not_testable)
+            res.update(lag_3n=sorted(l3.items(), key=lambda kv: (-kv[1], kv[0]))[0][0] if l3 else 'not_testable', lag_3n_windows=';'.join(f'{k}:{v}' for k, v in sorted(l3.items())))
         g = genomic_unit(starts, order, lo, hi); res.update(g)
         us = res.get('unit_bp_spectrum'); gm = g['unit_bp_genomic_median']
         if res.get('spectrum_signal') != 'yes': res['unit_bp_agree'] = 'spectrum_no_long_peak'
         else:
             rel = near_multiple(us, gm); res['unit_bp_agree'] = {'equal': 'yes', 'multiple': 'harmonic'}.get(rel, 'no')
+        sl, sh = (lo + WINDOW_STEP, hi - WINDOW_STEP) if (scope == 'domain' and hi - lo - 2 * WINDOW_STEP >= SLOT_MIN_UNITS * order) else (lo, hi)   # a window is called when a part of it holds the HOR: the outer tiles of a domain can be plain array
+        sv, srows = slot_evidence(name, seqs[sl:sh], usable[sl:sh], order, [int(x) for x in starts[sl:sh]], [int(x) for x in ends[sl:sh]])        # HOR2 / HOR4: differentiated recurring slots at the called order
+        for x in srows: x['window_first_tile'] += sl; x['window_last_tile'] += sl; x['medoid_tile'] += sl
+        res.update(sv); res['slot_rows'] = srows
     return res, lags, wins
 
 
@@ -501,10 +657,16 @@ def run_control(spec):
     res, _, _ = analyse_chain(spec['control_id'], starts, ends, usable, cp, lambda a, b: whole[a:b], do_mine=False)
     if do_mine: res.update(mine65(cp, seed_of(spec['control_id'], 65)))          # controls: 65 on every mined array, call or not, so its behaviour without a call is measured
     o = spec.get('order_planted') or 0
+    if spec['type'] == 'POS-planted' or spec['type'] in NEG_TYPES:               # HOR2 / HOR4: the slot test at the planted order (POS-) or at a fixed order (NEG-), without waiting for a lag call
+        so = o or SLOT_NEG_ORDERS[int(spec['rep']) % len(SLOT_NEG_ORDERS)]
+        sv, _ = slot_evidence(spec['control_id'] + '#slot', cp, usable, so)
+        spec.update(slot_order_tested=so, slot_tested=sv['slot_tested'], slot_evidence_planted=sv['slot_evidence'], slot_p_max_planted=sv.get('slot_p_max', ''), slot_diff_planted=sv.get('slot_diff', ''),
+                    slot_between_div_min_planted=sv.get('slot_between_div_min', ''))
     spec.update(testable='yes' if (not o or o <= res.get('max_order_testable', 0)) else 'no', called=res['call'], hor_order=res.get('hor_order', ''),
                 recovered=('yes' if res.get('hor_order') == o else 'no') if o else '', spectrum_recovered=('yes' if res.get('spectrum_signal') == 'yes' and near_multiple(res.get('unit_bp_spectrum'), spec.get('unit_bp_planted')) == 'equal' else 'no') if o else '')
     for k in ('call_scope', 'order_first_pass_v62', 'max_order_testable', 'id_lag1', 'id_at_order', 'excess_at_order', 'best_lag', 'p_max', 'p_order_run', 'chain_used', 'order_other_chain', 'candidate_lags', 'subperiod_lags',
-              'unit_bp_genomic_median', 'unit_bp_spectrum', 'unit_bp_agree', 'spectrum_signal', 'hor_domains', 'windows_called', 'mine65_run', 'mine65_top_length', 'mine65_coverage', 'mine65_null_p95'):
+              'unit_bp_genomic_median', 'unit_bp_spectrum', 'unit_bp_agree', 'spectrum_signal', 'hor_domains', 'windows_called', 'mine65_run', 'mine65_top_length', 'mine65_coverage', 'mine65_null_p95',
+              'lag_3n', 'slot_evidence', 'slot_p_max', 'mine65_pattern'):
         spec[k] = res.get(k, '')
     return spec
 
@@ -512,7 +674,8 @@ def run_control(spec):
 CONTROL_COLS = ['control_id', 'type', 'unit_tier', 'noise_tier', 'between_div', 'within_div', 'copies', 'order_planted', 'lenvar', 'rep', 'monomer_bp', 'slot_bp_min', 'slot_bp_max',
                 'unit_bp_planted', 'n_variants', 'domain_copies', 'testable', 'called', 'hor_order', 'recovered', 'call_scope', 'order_first_pass_v62', 'max_order_testable', 'id_lag1',
                 'id_at_order', 'excess_at_order', 'best_lag', 'p_max', 'p_order_run', 'chain_used', 'order_other_chain', 'candidate_lags', 'subperiod_lags', 'unit_bp_genomic_median', 'unit_bp_spectrum', 'unit_bp_agree', 'spectrum_signal',
-                'spectrum_recovered', 'hor_domains', 'windows_called', 'mine65_run', 'mine65_top_length', 'mine65_coverage', 'mine65_null_p95']
+                'spectrum_recovered', 'hor_domains', 'windows_called', 'mine65_run', 'mine65_top_length', 'mine65_coverage', 'mine65_null_p95',
+                'lag_3n', 'slot_evidence', 'slot_p_max', 'mine65_pattern', 'slot_order_tested', 'slot_tested', 'slot_evidence_planted', 'slot_p_max_planted', 'slot_diff_planted', 'slot_between_div_min_planted']
 
 
 def write(p, rows, cols=None):
@@ -539,14 +702,23 @@ def power_tables(C):
                       power_equal_length=round(sum(S(r, 'recovered') == 'yes' for r in nl) / len(nl), 3) if nl else '',
                       spectrum_recovered=sum(S(r, 'spectrum_recovered') == 'yes' for r in rs), unit_bp_agree_yes=sum(S(r, 'unit_bp_agree') == 'yes' for r in rs),
                       first_pass_v62_equals_planted=sum(S(r, 'order_first_pass_v62') == str(o) for r in rs),
-                      reference_cell='yes' if nt == REFERENCE['noise'] and D >= REFERENCE['between_min'] and n >= REFERENCE['copies_min'] else ''))
-    SUM = []; val = {}
+                      slot_tested=sum(S(r, 'slot_tested') == 'yes' for r in rs), slot_passed=sum(S(r, 'slot_evidence_planted') == 'passes' for r in rs),
+                      slot_power=round(sum(S(r, 'slot_evidence_planted') == 'passes' for r in rs) / len(rs), 3),
+                      reference_cell='yes' if nt == REFERENCE['noise'] and D >= REFERENCE['between_min'] and n >= REFERENCE['copies_min'] and o >= order_min(ut) else ''))
+    SUM = []; val = {}; sval = {}
     for ut in sorted({S(r, 'unit_tier') for r in C}):
         ref = [p for p in P if p['unit_tier'] == ut and p['reference_cell']]; pn = sum(p['n'] for p in ref); pr = sum(p['recovered'] for p in ref)
         neg = [r for r in C if S(r, 'type').startswith('NEG-') and S(r, 'unit_tier') == ut]; nc = sum(S(r, 'called') == 'yes' for r in neg)
-        v = ES.method_validation(pr, pn, nc, len(neg)); val[ut] = v
-        SUM.append(dict(unit_tier=ut, set='POS-planted reference cells', n=pn, called_or_recovered=pr, rate=round(pr / pn, 4) if pn else '', limit=f'>= {ES.MIN_POWER}', method_validation=v))
+        V = ES.validate_cells([(f"noise={p['noise_tier']} div={p['between_div']} copies={p['copies']} order={p['order']}", p['recovered'], p['n']) for p in ref], [(S(r, 'type'), S(r, 'called') == 'yes', 1) for r in neg])
+        v = V['validation']; val[ut] = v                                  # per-cell rule (author, 2026-11-29): every reference cell and every NEG- type on its own
+        SUM.append(dict(unit_tier=ut, set='POS-planted reference cells', n=pn, called_or_recovered=pr, rate=round(pr / pn, 4) if pn else '', limit=f'>= {ES.MIN_POWER} in every cell', method_validation=v, per_cell=V['text']))
         SUM.append(dict(unit_tier=ut, set='NEG- all types', n=len(neg), called_or_recovered=nc, rate=round(nc / len(neg), 4) if neg else '', limit=f'<= {ES.MAX_FALSE}', method_validation=v))
+        # the slot test (METHOD_SLOT): the same reference cells, every NEG- type on its own; arrays without the slot columns (tables written before 2026-11-29) give PROVISIONAL
+        sref = [p for p in ref if p['slot_tested']]; sneg = [r for r in neg if S(r, 'slot_tested') == 'yes']
+        SV = ES.validate_cells([(f"noise={p['noise_tier']} div={p['between_div']} copies={p['copies']} order={p['order']}", p['slot_passed'], p['n']) for p in sref], [(S(r, 'type'), S(r, 'slot_evidence_planted') == 'passes', 1) for r in sneg])
+        sval[ut] = SV['validation'] if len(sref) == len(ref) else 'PROVISIONAL'; sp = sum(p['slot_passed'] for p in sref); sn_ = sum(p['n'] for p in sref); sk = sum(S(r, 'slot_evidence_planted') == 'passes' for r in sneg)
+        SUM.append(dict(unit_tier=ut, set='slot test: POS-planted reference cells', n=sn_, called_or_recovered=sp, rate=round(sp / sn_, 4) if sn_ else '', limit=f'>= {ES.MIN_POWER} in every cell', method_validation=sval[ut], per_cell=SV['text']))
+        SUM.append(dict(unit_tier=ut, set='slot test: NEG- all types (passes at a fixed order)', n=len(sneg), called_or_recovered=sk, rate=round(sk / len(sneg), 4) if sneg else '', limit=f'<= {ES.MAX_FALSE} per type', method_validation=sval[ut]))
         for t in sorted({S(r, 'type') for r in C if S(r, 'unit_tier') == ut and S(r, 'type') != 'POS-planted'}):
             rs = [r for r in C if S(r, 'type') == t and S(r, 'unit_tier') == ut]; key = 'called' if t.startswith('NEG-') else 'recovered'
             k = sum(S(r, key) == 'yes' for r in rs)
@@ -562,7 +734,7 @@ def power_tables(C):
         pe = [r for r in posm if int(r['order_planted']) == Lm]
         M.append(dict(min_pattern_length=Lm, NEG_mined=len(negm), NEG_with_pattern_at_or_above=k, NEG_rate=round(rate, 4) if rate is not None else '',
                       POS_planted_order_equal_mined=len(pe), POS_pattern_length_equals_planted=sum(1 for r in pe if S(r, 'mine65_top_length') and int(float(r['mine65_top_length'])) == Lm)))
-    meth = dict(method=METHOD, method_validation=val, mine65_min_informative_length=cut if cut is not None else MINE65_DEFAULT_MIN_LENGTH,
+    meth = dict(method=METHOD, method_validation=val, method_slot=METHOD_SLOT, slot_validation=sval, mine65_min_informative_length=cut if cut is not None else MINE65_DEFAULT_MIN_LENGTH,
                 mine65_cut_source='NEG- controls of this run' if cut is not None else 'default (no NEG- control mined, or no length reaches the limit)',
                 min_power=ES.MIN_POWER, max_false=ES.MAX_FALSE, reference_cells=REFERENCE, n_controls=len(C),
                 constants={k: v for k, v in globals().items() if k.isupper() and isinstance(v, (int, float, tuple, dict, str)) and not k.startswith('_') and k != 'HERE'})
@@ -574,7 +746,7 @@ def write_controls(dest, out):
     write(os.path.join(dest, 'hor_controls.tsv'), out, CONTROL_COLS)
     P, SUM, M, meth = power_tables(out)
     write(os.path.join(dest, 'hor_power.tsv'), P)
-    write(os.path.join(dest, 'hor_controls_summary.tsv'), SUM, ['unit_tier', 'set', 'n', 'called_or_recovered', 'rate', 'limit', 'method_validation', 'spectrum_signal_yes', 'called_by_scope'])
+    write(os.path.join(dest, 'hor_controls_summary.tsv'), SUM, ['unit_tier', 'set', 'n', 'called_or_recovered', 'rate', 'limit', 'method_validation', 'spectrum_signal_yes', 'called_by_scope', 'per_cell'])
     write(os.path.join(dest, 'hor_mine65_controls.tsv'), M)
     json.dump(meth, open(os.path.join(dest, 'hor_method.json'), 'w'), indent=1, sort_keys=True)
     return SUM, meth
@@ -595,11 +767,45 @@ _CODE_FILES = ('hor_detect_v50.py', '62_hor_detect.py', '65_hor_mining.py', 'evi
 def code_fingerprint(files=_CODE_FILES): return {f: CK.md5_of(os.path.join(HERE, f)) for f in files}
 
 
+def constants_fingerprint(g):
+    """the settings of a module (upper-case names holding numbers, strings, tuples, dicts) as plain JSON values: part of every checkpoint
+    fingerprint, so a changed constant is NAMED when a checkpoint is refused"""
+    return json.loads(json.dumps({k: v for k, v in g.items() if k.isupper() and not k.startswith('_') and k not in ('HERE', 'IDENT_CACHE_MAX') and isinstance(v, (int, float, str, tuple, dict, bool))}, sort_keys=True, default=str))
+
+
+def _fp_diff(a, b, path=''):
+    out = []
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) | set(b)):
+            if a.get(k, '<absent>') != b.get(k, '<absent>'): out += _fp_diff(a.get(k, '<absent>'), b.get(k, '<absent>'), f'{path}{k}.')
+        return out
+    return [f'{path.rstrip(".")}: {str(a)[:48]} -> {str(b)[:48]}']
+
+
+def open_checkpoint(dest, name, params, fresh=False):
+    """AUTHOR DECISION 2026-11-29 (checkpoints): a checkpoint is reused only when the fingerprint it was written with (md5 of the code files,
+    every constant of the module, seed, grid / arguments, inputs) equals the present one. A checkpoint with ANOTHER fingerprint is REFUSED:
+    the step stops and names what changed. It is never reused silently and never discarded silently; --fresh (or SATCHAIN_FRESH=1) is
+    the explicit way on, and it moves the old units aside (<name>.jsonl.stale_<n>), it does not delete them."""
+    d = os.path.join(dest, '_checkpoint'); pp = os.path.join(d, name + '.params.json'); jp = os.path.join(d, name + '.jsonl')
+    want = json.loads(json.dumps(params, sort_keys=True, default=str))
+    if os.path.exists(pp) and os.path.exists(jp) and not (fresh or os.environ.get('SATCHAIN_FRESH', '') == '1'):
+        try: have = json.loads(open(pp, encoding='utf-8').read())
+        except ValueError: have = {'fingerprint': 'unreadable'}
+        if have != want:
+            diff = _fp_diff(have, want); n = sum(1 for _ in open(jp, encoding='utf-8'))
+            msg = (f'[checkpoint {name}] REFUSED: {n} saved units in {jp} were written with another fingerprint; changed since: ' + '; '.join(diff[:10]) + (f'; ... {len(diff)} differences' if len(diff) > 10 else '') +
+                   '. They are not reused and not discarded. Run again with --fresh to start from zero (the old units are moved aside, not deleted).')
+            with open(os.path.join(d, name + '.STALE.txt'), 'w', encoding='utf-8') as fh: fh.write(time.strftime('%Y-%m-%d %H:%M:%S ') + msg + '\n')
+            raise SystemExit(msg)
+    return CK.Checkpoint(dest, name, want, fresh=fresh)
+
+
 def cmd_controls(a):
     import multiprocessing as mp
     os.makedirs(a.dest, exist_ok=True); specs = control_specs(a.reps, a.quick); t0 = time.time()
     ids = [s['control_id'] for s in specs]; assert len(set(ids)) == len(ids), 'control ids must be unique (they are the checkpoint keys)'
-    cp = CK.Checkpoint(a.dest, 'hor_controls', dict(reps=a.reps, quick=a.quick, seed=SEED, edlib=edlib is not None, code=code_fingerprint()), fresh=a.fresh)
+    cp = open_checkpoint(a.dest, 'hor_controls', dict(reps=a.reps, quick=a.quick, seed=SEED, edlib=edlib is not None, code=code_fingerprint(), constants=constants_fingerprint(globals()), grid=len(specs)), fresh=a.fresh)
     order = [i for i in sorted(range(len(specs)), key=lambda i: -specs[i]['copies']) if not cp.done(ids[i])]   # large arrays first; output keeps the spec order
     print(f'controls: {len(specs)} arrays ({len(specs) - len(order)} already saved), {a.workers} workers', flush=True)
     work = [specs[i] for i in order]; pool = mp.Pool(a.workers) if (a.workers > 1 and len(work) > 4) else None
@@ -626,6 +832,17 @@ def copies_bin(n):
     b = [c for c in COPIES if c <= n]; return max(b) if b else None
 
 
+def order_min(ut):
+    """smallest order inside the stated range of the lag test in a unit tier (REFERENCE order_min; 2 where no entry)"""
+    return REFERENCE.get('order_min', {}).get(ut, 2)
+
+
+def is_harmonic_call(x):
+    """the call is a harmonic of a shorter period: genomic unit and spectrum unit differ by a whole factor and the genomic unit is the longer one"""
+    try: return x.get('unit_bp_agree') == 'harmonic' and float(x.get('unit_bp_genomic_median') or 0) > float(x.get('unit_bp_spectrum') or 0) > 0
+    except ValueError: return False
+
+
 def absence_cell(power, ut, pair_div, copies, cap):
     """the power cell of a run WITHOUT a call. Returns (cell text, cell power or None, absence scope text). Absence is stated only for
     the control orders <= cap whose own cell reaches MIN_POWER, at the smallest between-slot divergence at which every control order
@@ -633,9 +850,10 @@ def absence_cell(power, ut, pair_div, copies, cap):
     nt = next((t for t in ('A', 'B') if pair_div <= NOISE_PAIR_LIMIT[t]), None); cb = copies_bin(copies)
     if not ut or nt is None or cb is None:
         return f'unit_tier={ut or "outside"};noise_tier={nt or "outside"};copies_bin={cb}', None, ''
-    cell = f'unit_tier={ut};noise_tier={nt};copies_bin={cb}'; need = [o for o in ORDERS if o <= min(cap, PLAUSIBLE_ORDER)]; best = None
+    om = order_min(ut)                                  # orders below the stated range of the tier: no absence is stated for them (they are listed as not covered)
+    cell = f'unit_tier={ut};noise_tier={nt};copies_bin={cb}'; need = [o for o in ORDERS if om <= o <= min(cap, PLAUSIBLE_ORDER)]; best = None
     for D in BETWEEN:
-        pw = {o: power.get((ut, nt, D, cb, o)) for o in ORDERS if o <= cap}
+        pw = {o: power.get((ut, nt, D, cb, o)) for o in ORDERS if om <= o <= cap}
         if not need or any(pw.get(o) is None for o in need): continue
         mn = min(pw[o] for o in need)
         if mn >= ES.MIN_POWER:
@@ -652,16 +870,35 @@ def _real_worker(t):
     return name, analyse_chain(name, starts, ends, usable, seqs, (lambda a, b: fa.get(chrom, a, b)) if fa else (lambda a, b: ''), do_mine=True)
 
 
-CALL_COLS = ['run_id', 'genome', 'chrom', 'start0', 'end', 'family', 'catalogue_class', 'is_gene_array', 'unit_bp_catalogue', 'n_conf', 'copies_in_chain', 'copies_usable', 'median_copy_bp',
-             'copy_pitch_bp', 'observed', 'evidence_status', 'status_reason', 'method', 'method_validation', 'hor_order', 'call_scope', 'call_start0', 'call_end', 'call_copies',
-             'order_first_pass_v62', 'hor_bp_estimate_v62', 'order_vs_v62', 'id_lag1', 'id_lag1_domain', 'id_at_order', 'excess_at_order', 'comb_contrast', 'lag_3n', 'best_lag', 'id_best', 'best_excess',
+CALL_COLS = ['run_id', 'genome', 'chrom', 'start0', 'end', 'family', 'catalogue_class', 'is_gene_array', 'array_type', 'array_type_source', 'unit_bp_catalogue', 'n_conf', 'copies_in_chain', 'copies_usable', 'median_copy_bp',
+             'copy_pitch_bp', 'observed', 'evidence_status', 'status_reason', 'method', 'method_validation', 'decision_label', 'status_before_holds', 'promotion_hold', 'hor_order', 'call_scope', 'call_start0', 'call_end', 'call_copies',
+             'order_first_pass_v62', 'hor_bp_estimate_v62', 'order_vs_v62', 'id_lag1', 'id_lag1_domain', 'id_at_order', 'excess_at_order', 'comb_contrast', 'lag_3n', 'lag_3n_windows', 'best_lag', 'id_best', 'best_excess',
              'null_max_p99', 'p_max', 'q_bh', 'p_order_run', 'chain_used', 'order_other_chain', 'unit_bp_other_chain', 'chains_agree_bp', 'passing_lags', 'candidate_lags', 'comparable_lags', 'subperiod_lags', 'order_lag_rule_run', 'max_lag_tested', 'max_order_testable',
              'max_order_testable_spectrum', 'scope_tested', 'unit_bp_genomic_median', 'unit_bp_genomic_iqr', 'unit_bp_genomic_n', 'unit_bp_genomic_share_within_tol', 'unit_bp_spectrum',
              'unit_bp_agree', 'spectrum_signal', 'spectrum_order_estimate', 'spectrum_long_peak', 'spectrum_long_share', 'spectrum_short_share', 'k15_top_interval', 'k21_top_interval',
              'k31_top_interval', 'spectrum_bp_read', 'spectrum_note', 'windows_possible', 'windows_tested', 'windows_called', 'hor_domains', 'hor_domain_fraction', 'power_cell', 'cell_power',
              'absence_scope', 'mine65_run', 'mine65_top_length', 'mine65_coverage', 'mine65_null_p95', 'mine65_informative', 'mine65_agrees', 'step03_hor_label', 'step03_hor_n',
              'step03_parent_unit_bp', 'step03_reduction_label', 'step03_reduction_decision', 'o2_tested', 'o2_hit', 'o2_q', 'o2_excess_bits', 'arch_level1_call', 'multi_family_unit',
-             'seen_by', 'reverse_fraction', 'strand_flag']
+             'seen_by', 'reverse_fraction', 'strand_flag',
+             'slot_tested', 'slot_evidence', 'slot_method_validation', 'slot_order', 'slot_p', 'slot_p_divisors', 'slot_p_max', 'slot_identity_within', 'slot_identity_between', 'slot_diff', 'slot_between_div_min',
+             'slot_between_div_median', 'slot_pairs_within', 'slot_pairs_between', 'slot_windows', 'slot_tiles_read', 'slot_note', 'mine65_pattern', 'mine65_alphabet', 'mine65_pattern_units', 'mine65_note',
+             'gap_in_run', 'run_bp_total', 'run_N_bp', 'run_nonN_bp']
+SLOT_COLS = ['run_id', 'genome', 'chrom', 'chain', 'slot_order', 'window', 'window_first_tile', 'window_last_tile', 'slot', 'copies', 'identity_within', 'nearest_slot', 'identity_to_nearest_slot',
+             'divergence_to_nearest_slot', 'median_copy_bp', 'copy_starts', 'medoid_tile', 'medoid_start0', 'medoid_end', 'medoid_sequence']
+MINE_COLS = ['run_id', 'genome', 'chrom', 'hor_order', 'mine65_t', 'mine65_alphabet', 'mine65_copies_mined', 'mine65_top_length', 'mine65_pattern', 'mine65_pattern_units', 'mine65_coverage', 'mine65_null_p95',
+             'mine65_informative', 'mine65_agrees', 'mine65_pattern_stretches', 'mine65_labels']
+SATELLITE_TYPES = ('satellite', 'gene_derived_in_satellite')
+
+
+def array_type(r):
+    """HOR1: the type of a catalogue run for the HOR tables, from the catalogue labels only (no new classifier). Returns (type, source text).
+    gene_array = element_class gene_array:<class>; gene_derived_in_satellite = a satellite whose gene_flag is gene_related:<class>;
+    uncertain_mixture = element_class unresolved (or any other value); satellite = the rest. Gene arrays are never centromere candidates."""
+    ec = r.get('element_class', '') or ''; gf = r.get('gene_flag', '') or ''
+    src = ';'.join(f'{k}={r[k]}' for k in ('element_class', 'gene_flag', 'sequence_origin', 'label_source') if r.get(k))
+    if ec.startswith(GENE_ARRAY_PREFIX): return 'gene_array', src
+    if ec == 'satellite': return ('gene_derived_in_satellite' if gf.startswith('gene_related') else 'satellite'), src
+    return 'uncertain_mixture', src
 
 
 def load_chains(runs, copy_files):
@@ -707,9 +944,17 @@ def cmd_run(a):
     else:
         meth = dict(method_validation={}, mine65_min_informative_length=MINE65_DEFAULT_MIN_LENGTH); power = {}
         print('WARNING: no controls next to this run (hor_method.json / hor_power.tsv): method_validation = PROVISIONAL, no SUPPORTED row possible', flush=True)
-    VAL = meth['method_validation']; cut65 = meth['mine65_min_informative_length']
+    VAL = meth['method_validation']; SVAL = meth.get('slot_validation', {}); cut65 = meth['mine65_min_informative_length']
     cat = rd(a.catalogue); want = set(a.runs.split(',')) if a.runs else None
-    elig = [r for r in cat if int(r['n_conf']) >= MIN_COPIES and int(r['unit_bp']) >= MIN_UNIT_BP and (want is None or r['run_id'] in want)]
+    # HOR10: a HOR is never read across an assembly gap. Catalogue runs are gap-free by construction (step 56 ends a path at a gap);
+    # with --gaps this is CHECKED: a run that holds an N interval or a contig join is not tested (reason written), never read as one chain.
+    GP = None
+    if getattr(a, 'gaps', ''):
+        from gaps import Gaps
+        GP = Gaps(a.gaps)
+    gapped = {r['run_id'] for r in cat if GP is not None and GP.between(r['chrom'], int(r['start0']), int(r['end']))}
+    if gapped: print(f'WARNING {G}: {len(gapped)} catalogue runs hold an assembly gap or a contig join (not tested): {sorted(gapped)[:5]}', flush=True)
+    elig = [r for r in cat if int(r['n_conf']) >= MIN_COPIES and int(r['unit_bp']) >= MIN_UNIT_BP and (want is None or r['run_id'] in want) and r['run_id'] not in gapped]
     print(f'{G}: catalogue runs {len(cat)}, eligible (n_conf >= {MIN_COPIES}, unit >= {MIN_UNIT_BP} bp) {len(elig)}; reading copies', flush=True)
     ch = load_chains(elig, a.copies); tasks = []
     for r in elig:
@@ -719,9 +964,9 @@ def cmd_run(a):
     del ch
     # checkpoint: unit = one catalogue run. The chain of a run depends on the set of eligible runs (a tile inside two runs goes to one
     # of them), so the run selection is part of the fingerprint; the controls are not (they enter only the statuses, made after loading)
-    fp = dict(genome=G, runs=a.runs, fasta=a.fasta, seed=SEED, edlib=edlib is not None, code=code_fingerprint(), catalogue=CK.md5_of(a.catalogue),
+    fp = dict(genome=G, runs=a.runs, fasta=a.fasta, seed=SEED, edlib=edlib is not None, code=code_fingerprint(), catalogue=CK.md5_of(a.catalogue), gaps=CK.md5_of(a.gaps) if getattr(a, 'gaps', '') else '',
               copies={p: CK.stat_of(p) for p in a.copies}, fasta_stat=CK.stat_of(a.fasta) if a.fasta else '')
-    ckp = CK.Checkpoint(a.dest, f'hor_run_{G}', fp, fresh=a.fresh)
+    fp['constants'] = constants_fingerprint(globals()); ckp = open_checkpoint(a.dest, f'hor_run_{G}', fp, fresh=a.fresh)
     names = [t[0] for t in tasks]; tasks = sorted((t for t in tasks if not ckp.done(t[0])), key=lambda t: -len(t[1]))
     print(f'{G}: chains {len(names)} ({len(names) - len(tasks)} already saved; {time.time() - t0:.0f} s); testing', flush=True)
     pool = mp.Pool(a.workers) if (a.workers > 1 and len(tasks) > 4) else None
@@ -732,9 +977,9 @@ def cmd_run(a):
     finally:
         if pool: pool.close(); pool.join()
     del tasks
-    RES = {}; LAG, WIN = [], []
+    RES = {}; LAG, WIN, SLT = [], [], []
     for name in names:                                                                   # the tables are always built from the saved units
-        res, lags, wins = ckp.get(name); RES[name] = res; LAG += lags; WIN += wins
+        res, lags, wins = ckp.get(name); RES[name] = res; LAG += lags; WIN += wins; SLT += res.get('slot_rows', [])
     # joins
     o2 = {r['run_id']: r for r in rd(a.o2) if r.get('unit', 'array') == 'array'} if a.o2 and os.path.exists(a.o2) else None
     red = {}
@@ -755,10 +1000,12 @@ def cmd_run(a):
     for r in sorted(cat, key=lambda r: r['run_id']):
         if want is not None and r['run_id'] not in want: continue
         i = r['run_id']; x = dict(RES.get(i, {})); n = int(r['n_conf']); u = int(r['unit_bp']); s, e = int(r['start0']), int(r['end']); rf = float(r.get('reverse_fraction') or 0)
+        at, ats = array_type(r); nb = GP.n_bp(r['chrom'], s, e) if GP is not None else ''
         row = dict(run_id=i, genome=G, chrom=r['chrom'], start0=s, end=e, family=r.get('name_v46') or r.get('family', ''), catalogue_class=r.get('element_class', ''),
-                   is_gene_array='yes' if r.get('element_class', '').startswith('gene_array') else 'no', unit_bp_catalogue=u, n_conf=n, method=METHOD,
-                   reverse_fraction=r.get('reverse_fraction', ''), strand_flag='mixed_strand' if 0.2 < rf < 0.8 else '')
-        row.update(x); row['q_bh'] = round(float(Q[i]), 4) if i in Q else ''
+                   is_gene_array='yes' if r.get('element_class', '').startswith(GENE_ARRAY_PREFIX) else 'no', array_type=at, array_type_source=ats, unit_bp_catalogue=u, n_conf=n, method=METHOD,
+                   reverse_fraction=r.get('reverse_fraction', ''), strand_flag='mixed_strand' if 0.2 < rf < 0.8 else '',
+                   gap_in_run=('yes' if i in gapped else 'no') if GP is not None else 'table_not_given', run_bp_total=e - s, run_N_bp=nb, run_nonN_bp=(e - s - nb) if nb != '' else '')
+        row.update({k: v for k, v in x.items() if k != 'slot_rows'}); row['q_bh'] = round(float(Q[i]), 4) if i in Q else ''
         # ---- joins: what the other steps see on this run
         row.update(step03_hor_label=r.get('hor_label', ''), step03_hor_n=r.get('hor_n', ''), step03_parent_unit_bp=r.get('parent_unit_bp', ''))
         rr = red.get((r.get('array_id_v46') or r['array_id'].split('~g')[0], r.get('parent_class') or r.get('dominant_class', ''))) or red.get((r.get('array_id_v46') or r['array_id'].split('~g')[0], r.get('dominant_class', '')))
@@ -771,11 +1018,15 @@ def cmd_run(a):
         mf = ov(mfu, r['chrom'], s, e); row['multi_family_unit'] = (f"period {mf.get('motif_period_copies') or '-'} copies; {mf.get('n_families')} families" if mf else 'no') if mfu is not None else 'table_not_given'
         # ---- status
         if not x or x.get('tested') != 'yes':
-            why = (f'unit {u} bp < {MIN_UNIT_BP} bp' if u < MIN_UNIT_BP else f'confident copies {n} < {MIN_COPIES}' if n < MIN_COPIES else x.get('not_tested_reason') or 'no copy of this run in the step-03 copy tables')
-            row.update(observed='no', evidence_status=ES.status(False, False, ''), status_reason='not tested: ' + why, method_validation='', scope_tested='none')
+            why = ('the catalogue run holds an assembly gap or a contig join: it is not read as one chain (decision HOR10; the upstream split is missing for this run)' if i in gapped else
+                   f'unit {u} bp < {MIN_UNIT_BP} bp' if u < MIN_UNIT_BP else f'confident copies {n} < {MIN_COPIES}' if n < MIN_COPIES else x.get('not_tested_reason') or 'no copy of this run in the step-03 copy tables')
+            few = i not in gapped and u >= MIN_UNIT_BP and (n < MIN_COPIES or 'usable copies' in (x.get('not_tested_reason') or '') or 'fewer than 4 lags' in (x.get('not_tested_reason') or ''))
+            row.update(observed='no', evidence_status=ES.status(False, False, ''), status_reason='not tested: ' + why, method_validation='', scope_tested='none',
+                       decision_label='INSUFFICIENT_POWER' if few else 'NOT_TESTABLE')          # HOR3 / HOR6: too few copies is not absence
             OUT.append(row); continue
         ut = unit_tier(x['median_copy_bp']); val = VAL.get(ut, 'PROVISIONAL') if ut else 'PROVISIONAL'; cap = x['max_order_testable']
-        row['method_validation'] = val
+        sval = SVAL.get(ut, 'PROVISIONAL') if ut else 'PROVISIONAL'
+        row['method_validation'] = val; row['slot_method_validation'] = sval if x.get('slot_tested') == 'yes' else ''
         row['scope_tested'] = (f"lag test: orders 2-{cap}; k-mer spectrum: units to {min(SPECTRUM_MAX_INT, x['spectrum_bp_read'] // SPECTRUM_MIN_REPEATS)} bp "
                                f"(about order {x['max_order_testable_spectrum']}); longer units NOT_TESTED")
         fp = x.get('order_first_pass_v62'); row['hor_bp_estimate_v62'] = fp * u if fp else ''
@@ -789,19 +1040,35 @@ def cmd_run(a):
         vnote = '' if val == 'VALIDATED' else f' Method {val} for unit tier {ut or "outside 20-2000 bp"}.'
         if called and x.get('unit_bp_agree') == 'no':
             st = 'UNRESOLVED'; why = (f"tests disagree: lag order {o} gives {x['unit_bp_genomic_median']} bp by genomic distance, the k-mer spectrum peaks at {x['unit_bp_spectrum']} bp")
+            row['decision_label'] = 'UNRESOLVED'
         elif called:
-            st = ES.status(True, True, val)
+            st0 = ES.status(True, True, val); holds = []; agree = x.get('unit_bp_agree'); se = x.get('slot_evidence', 'not_testable')
+            slot_ok = se == 'passes' and sval == 'VALIDATED'
+            stxt = (f"slot test passes (p {x.get('slot_p_max')}) but its method is {sval} in unit tier {ut or 'outside'}" if se == 'passes' else
+                    f"slot test fails (largest p {x.get('slot_p_max')}; against divisors {x.get('slot_p_divisors') or '-'})" if se == 'fails' else f"slot test not testable ({x.get('slot_note', '')})")
+            if TIER_S_HOLD and ut == 'S': holds.append('tier_S_report_only: unit 20-59 bp, held until the specificity of short-unit calls is validated and reconciled with the E modules (HOR5)')
+            if SLOT_EVIDENCE_REQUIRED != 'off' and not slot_ok and (is_harmonic_call(x) or SLOT_EVIDENCE_REQUIRED == 'all'):
+                holds.append(('harmonic_without_slot_evidence' if agree == 'harmonic' else 'no_spectrum_peak_without_slot_evidence' if agree == 'spectrum_no_long_peak' else 'no_slot_evidence') + f': {stxt} (HOR4)')
+            cc = x.get('call_copies') or x['copies_usable']
+            if RANGE_HOLD and o < order_min(ut): holds.append(f'below_stated_range_order: order {o} in unit tier {ut}, the method is stated from order {order_min(ut)} in this tier (author decision 2026-11-29)')
+            if RANGE_HOLD and cc < REFERENCE['copies_min']: holds.append(f"below_stated_range: {cc} copies in the call, the method is stated from {REFERENCE['copies_min']} copies (HOR3)")
+            st = 'SUPPORTED_PROVISIONAL' if (holds and st0 == 'SUPPORTED') else st0
+            row.update(status_before_holds=st0, promotion_hold=' | '.join(holds), decision_label='SUPPORTED' if st == 'SUPPORTED' else 'CANDIDATE')
             why = (f"order {o} ({x['call_scope']}): identity {x['id_at_order']} at lag {o} vs {x.get('id_lag1_domain') or x['id_lag1']} at lag 1; unit {x['unit_bp_genomic_median']} bp "
-                   f"(spectrum: {x.get('unit_bp_spectrum') or 'no long peak'}; {x['unit_bp_agree']})" + (f"; lower-identity sub-period lags {x['subperiod_lags']}" if x.get('subperiod_lags') else '') + '.' + vnote)
+                   f"(spectrum: {x.get('unit_bp_spectrum') or 'no long peak'}; {x['unit_bp_agree']})" + (f"; lower-identity sub-period lags {x['subperiod_lags']}" if x.get('subperiod_lags') else '') +
+                   (f"; slots differentiated (p {x.get('slot_p_max')}; the two most alike slots differ by {x.get('slot_between_div_min')})" if slot_ok else '') + '.' + vnote +
+                   (' HELD as candidate, not promoted: ' + ' | '.join(holds) + '.' if holds else ''))
             row['power_cell'] = f'unit_tier={ut or "outside"};copies_bin={copies_bin(x["copies_usable"])};order={o}'
         elif x.get('spectrum_signal') == 'yes':
             st = 'UNRESOLVED'; why = (f"tests disagree: no lag call, but the k-mer spectrum has a long peak at {x['unit_bp_spectrum']} bp (about {x['spectrum_order_estimate']} copies; "
                                       f"lag cap: order {cap})")
+            row['decision_label'] = 'UNRESOLVED'
         else:
             cell, cp, scope = absence_cell(power, ut, 1 - x['id_lag1'], x['copies_usable'], cap)
             st = ES.status(True, False, val, cp); row.update(power_cell=cell, cell_power='' if cp is None else round(cp, 3), absence_scope=scope if st == 'NOT_DETECTED_WITH_VALIDATED_POWER' else '')
             why = (f'no HOR detected for {scope}' if st == 'NOT_DETECTED_WITH_VALIDATED_POWER' else
                    f"no lag call; power of the cell ({cell}) {'unknown' if cp is None else 'below %.2f (best %.2f)' % (ES.MIN_POWER, cp)}: no statement about absence." + vnote)
+            row['decision_label'] = 'FAILED_CALIBRATED_TEST' if st == 'NOT_DETECTED_WITH_VALIDATED_POWER' else 'INSUFFICIENT_POWER'
         row.update(evidence_status=st, status_reason=why)
         row['seen_by'] = ';'.join(k for k, v in (('hor_v50', called), ('step03_reduction', row.get('step03_hor_label') in ('higher-order unit', 'nested higher-order unit')),
                                                  ('53b_o2', row.get('o2_hit') == 'yes'), ('multi_family_unit', 'higher-order' in row.get('arch_level1_call', '') or row.get('multi_family_unit', '').startswith('period'))) if v)
@@ -810,21 +1077,34 @@ def cmd_run(a):
     if LAG: write(os.path.join(a.dest, f'hor_lags_{G}.tsv'), sorted(LAG, key=lambda r: (r['run_id'], r['chain'], r['lag'])))
     write(os.path.join(a.dest, f'hor_windows_{G}.tsv'), sorted(WIN, key=lambda r: (r['run_id'], r['chain'], r['window_first_copy'])),
           ['run_id', 'chain', 'window_first_copy', 'window_last_copy', 'start0', 'end', 'tested', 'order', 'id_lag1', 'id_at_order', 'p_order'])
-    write(os.path.join(a.dest, f'hor_promoted_{G}.tsv'), [r for r in OUT if ES.promotable(r)], CALL_COLS)
-    S = collections.Counter((r['evidence_status'], str(r.get('hor_order') or ''), r['is_gene_array']) for r in OUT)
-    write(os.path.join(a.dest, f'hor_summary_{G}.tsv'), [dict(genome=G, evidence_status=k[0], hor_order=k[1], is_gene_array=k[2], runs=v) for k, v in sorted(S.items())])
+    # HOR1: satellite HORs and gene-array HORs are reported apart. hor_promoted_<G>.tsv = SUPPORTED satellite runs only;
+    # hor_promoted_gene_arrays_<G>.tsv = SUPPORTED runs of every other array type (the two tables together = the table of 2026-11-26)
+    prom = [r for r in OUT if ES.promotable(r)]
+    write(os.path.join(a.dest, f'hor_promoted_{G}.tsv'), [r for r in prom if r['array_type'] in SATELLITE_TYPES], CALL_COLS)
+    write(os.path.join(a.dest, f'hor_promoted_gene_arrays_{G}.tsv'), [r for r in prom if r['array_type'] not in SATELLITE_TYPES], CALL_COLS)
+    write(os.path.join(a.dest, f'hor_candidates_{G}.tsv'), [r for r in OUT if r.get('decision_label') == 'CANDIDATE'], CALL_COLS)        # report-only calls (HOR3 / HOR4 / HOR5), never promoted
+    chrom_of = {r['run_id']: r['chrom'] for r in OUT}
+    for x in SLT: x['genome'] = G; x['chrom'] = chrom_of.get(x['run_id'], '')
+    write(os.path.join(a.dest, f'hor_slots_{G}.tsv'), sorted(SLT, key=lambda r: (r['run_id'], r['chain'], r['window'], r['slot'])), SLOT_COLS)
+    write(os.path.join(a.dest, f'hor_mine65_{G}.tsv'), [r for r in OUT if r.get('mine65_run') == 'yes'], MINE_COLS)
+    den = collections.Counter(r['array_type'] for r in OUT); dent = collections.Counter(r['array_type'] for r in OUT if r['evidence_status'] != 'NOT_TESTED')
+    S = collections.Counter((r['array_type'], r['evidence_status'], r.get('decision_label', ''), str(r.get('hor_order') or ''), r['is_gene_array']) for r in OUT)
+    write(os.path.join(a.dest, f'hor_summary_{G}.tsv'), [dict(genome=G, array_type=k[0], evidence_status=k[1], decision_label=k[2], hor_order=k[3], is_gene_array=k[4], runs=v, runs_of_type=den[k[0]], runs_tested_of_type=dent[k[0]],
+                                                              denominator='catalogue runs of this array_type (a count of runs, not bp; no N in a run)') for k, v in sorted(S.items())])
     ckp.finish(); C = collections.Counter(r['evidence_status'] for r in OUT)
-    print(f'{G}: rows {len(OUT)} | {dict(C)} | promoted {sum(ES.promotable(r) for r in OUT)} | {time.time() - t0:.0f} s', flush=True)
+    print(f'{G}: rows {len(OUT)} | {dict(C)} | promoted: satellite {sum(r["array_type"] in SATELLITE_TYPES for r in prom)}, other array types {sum(r["array_type"] not in SATELLITE_TYPES for r in prom)} | '
+          f'candidates (report-only) {sum(r.get("decision_label") == "CANDIDATE" for r in OUT)} | {time.time() - t0:.0f} s', flush=True)
 
 
 def main():
+    if NULL_SCHEDULE != 'reference_1000': sys.exit(f"NULL_SCHEDULE = {NULL_SCHEDULE!r} is not implemented: only 'reference_1000' (author decision 2026-11-29)")
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); sub = ap.add_subparsers(dest='cmd', required=True)
     c = sub.add_parser('controls'); c.add_argument('--dest', required=True); c.add_argument('--reps', type=int, default=10); c.add_argument('--workers', type=int, default=2)
     c.add_argument('--quick', action='store_true', help='unit tier M only, no domain / dropout sets (tests)')
     r = sub.add_parser('run'); r.add_argument('--genome', required=True); r.add_argument('--catalogue', required=True); r.add_argument('--copies', nargs='+', required=True)
     r.add_argument('--fasta', default=''); r.add_argument('--dest', required=True); r.add_argument('--controls', default='', help='folder with hor_method.json + hor_power.tsv (default: --dest)')
     r.add_argument('--o2', default=''); r.add_argument('--reduction', nargs='*'); r.add_argument('--level1', default=''); r.add_argument('--multi-family', default='')
-    r.add_argument('--workers', type=int, default=2); r.add_argument('--runs', default='')
+    r.add_argument('--workers', type=int, default=2); r.add_argument('--runs', default=''); r.add_argument('--gaps', default='', help='assembly-gap BED: a run holding a gap or a join is not tested (HOR10)')
     CK.add_args(c); CK.add_args(r)
     a = ap.parse_args(); (cmd_controls if a.cmd == 'controls' else cmd_run)(a)
 

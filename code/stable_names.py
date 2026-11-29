@@ -50,6 +50,42 @@ def circ_id(a, b):
     return best
 
 
+def seq_index(s9, usable, k=11, step=3):
+    """2026-11-29 (author: names of record are kept by SEQUENCE, never by array id): k-mer index of the class consensuses of this run
+    (every `step`-th k-mer of the circular sequence), to find the classes that carry the sequence of an older class wherever they are"""
+    idx = collections.defaultdict(list)
+    for c, q in s9.items():
+        if c not in usable or len(q) < k: continue
+        q = q.upper(); q2 = q + q[:k - 1]
+        for i in range(0, len(q), step): idx[q2[i:i + k]].append(c)
+    return idx
+
+
+def seq_candidates(q, idx, k=11, top=12):
+    """classes of this run sharing most k-mers with q (both strands, circular); the alignment decides afterwards"""
+    if len(q) < k: return []
+    hit = collections.Counter(); q = q.upper()
+    for t in (q, rc(q)):
+        t2 = t + t[:k - 1]
+        for i in range(len(t)):
+            for c in idx.get(t2[i:i + k], ()): hit[c] += 1
+    return [c for c, _ in sorted(hit.items(), key=lambda kv: (-kv[1], kv[0]))[:top]]
+
+
+def no_previous(G, a, D, why):
+    """no older definitions for this genome (de novo run, or the folder is absent): the names of this run are the names of record.
+    The crosswalk says so; nothing is renamed. The step passes structurally (author rule of 2026-11-29: an older tree is optional)."""
+    fams = rd(os.path.join(D, 'families.tsv')); rows = [dict(genome=G, name_before=r['family'], name_final=r['family'], decision=why, confident_bp=r.get('confident_bp', ''),
+                                                             rep_length_bp=r.get('rep_length_bp', ''), v48_partners='none', v48_name_note='') for r in fams]
+    cols = ['genome', 'name_before', 'name_final', 'decision', 'confident_bp', 'rep_length_bp', 'v48_partners', 'v48_name_note']
+    with open(os.path.join(D, 'name_crosswalk.tsv'), 'w', newline='', encoding='utf-8') as fh:
+        w = csv.DictWriter(fh, fieldnames=cols, delimiter='\t', lineterminator='\n'); w.writeheader(); w.writerows(rows)
+    with open(os.path.join(D, 'name_crosswalk_v48.tsv'), 'w', newline='', encoding='utf-8') as fh:
+        fh.write('\t'.join(['genome', 'family_v48', 'confident_bp_v48', 'status', 'family_v49', 'v49_families']) + '\n')
+    print(f'{G}: {why}; {len(rows)} families keep the names of this run')
+    return {r['family'] for r in fams}
+
+
 def is_complex(G, f): return re.fullmatch(fr'{G}Sat\d+', f or '') is not None
 
 
@@ -60,7 +96,9 @@ def class_match(G, prev, new, root):
     by_arr = collections.defaultdict(list)
     for k in s9: by_arr[k[0]].append(k)
     red = collections.defaultdict(list)
-    for d in (os.path.join(root, 'out', f'fClaHyb_{G}_satellites'), os.path.join(root, f'new03_{G}')):
+    try: dirs = (sc5.out_dir(G, root.replace(chr(92), '/')), sc5.new_dir(G, root.replace(chr(92), '/')))      # 2026-11-29: prefix from the genome config
+    except KeyError: dirs = (os.path.join(root, 'out', f'fClaHyb_{G}_satellites'), os.path.join(root, f'new03_{G}'))
+    for d in dirs:
         for r in rd(os.path.join(d, '03_unit_reduction.tsv')):
             if r.get('decision') == 'applied':
                 for t in r['subunit_classes'].split(','):
@@ -71,6 +109,8 @@ def class_match(G, prev, new, root):
 
 def run(G, a, hand_map):
     D = os.path.join(a.defs, G); src = os.path.join(D, 'prerename')
+    if not a.prev or not os.path.exists(os.path.join(a.prev, G, 'classes_families.tsv')):
+        return no_previous(G, a, D, 'no older definitions given: names of this run kept' if not a.prev else f'older definitions not found for {G} ({a.prev}): names of this run kept')
     if not os.path.isdir(src):                                   # keep the tables of denovo_final.py once; reruns start from them
         os.makedirs(src)
         for f in os.listdir(D):
@@ -82,9 +122,24 @@ def run(G, a, hand_map):
     fams9 = rd(os.path.join(src, 'families.tsv')); fams8 = {r['family']: r for r in rd(os.path.join(a.prev, G, 'families.tsv'))}
     s8, s9, by_arr, red = class_match(G, a.prev, a.defs, a.root)
     W = collections.defaultdict(collections.Counter); kinds = collections.Counter(); bp8 = collections.Counter()
+    BYSEQ = getattr(a, 'match', 'sequence') == 'sequence'
+    idx = seq_index(s9, {c for c in s9 if fam9.get(c, 'unsupported') != 'unsupported'}) if BYSEQ else None
     for r in cf8:
         k = (r['array_id'], r['monomer_class']); f8 = r['family']; q = s8.get(k, ''); bp8[f8] += int(r['good_bp']); tg = []
-        if k in s9 and circ_id(q, s9[k]) >= MATCH_ID: tg = [k]; kinds['same class'] += 1
+        if BYSEQ:      # the older class is looked for by its SEQUENCE among all classes of this run (array ids of two runs are unrelated numberings)
+            cs = seq_candidates(q, idx) if q else []
+            cand = [(circ_id(q, s9[c]), gb9.get(c, 0), c) for c in cs if 0.8 <= len(s9[c]) / max(1, len(q)) <= 1.25]; cand = [x for x in cand if x[0] >= MATCH_ID]
+            if cand: tg = [max(cand)[2]]; kinds['same sequence'] += 1
+            else:
+                sd = []
+                for c in cs:
+                    kk = round(len(q) / max(1, len(s9[c])))
+                    if 2 <= kk <= 6 and abs(kk * len(s9[c]) - len(q)) <= 0.1 * len(q):
+                        v = circ_id(q, s9[c])
+                        if v >= MATCH_ID: sd.append((v, gb9.get(c, 0), c))
+                if sd: tg = [max(sd)[2]]; kinds['sub-unit of the older class (same sequence)'] += 1
+                else: kinds['unmatched'] += 1
+        elif k in s9 and circ_id(q, s9[k]) >= MATCH_ID: tg = [k]; kinds['same class'] += 1
         elif red.get(k): tg = red[k]; kinds['reduced to sub-units'] += 1      # 2026-11-20: the split parent goes to its sub-units FIRST
         else:                                                                # (before: a leftover 686-bp class of the same parent was taken)
             cand = [(circ_id(q, s9[c]), c) for c in by_arr.get(k[0], []) if q and 0.8 <= len(s9[c]) / max(1, len(q)) <= 1.25 and fam9.get(c, 'unsupported') != 'unsupported']
@@ -192,7 +247,10 @@ def main():
     ap.add_argument('--defs', default=sc5.path('defs_final', '')); ap.add_argument('--prev', default=sc5.path('names_prev', ''))
     ap.add_argument('--root', default=ROOT, help='tree with out/ and new03_<G>/ (03_unit_reduction.tsv)'); ap.add_argument('--tags', default=','.join(sc5.genomes()))
     ap.add_argument('--hand', default=sc5.path('hand_decisions', '')); ap.add_argument('--hand-out', default=os.path.join(ROOT, 'run_inputs', 'hand_decisions_v49.tsv'))
+    ap.add_argument('--match', default='sequence', choices=['sequence', 'array'], help='how a class of the older definitions is found in this run: by its sequence among all classes '
+                    '(default since 2026-11-29: a de novo run numbers its arrays again) or by array id as before (only valid when both runs share the step-03 arrays)')
     a = ap.parse_args()
+    if a.prev and not os.path.isdir(a.prev): print(f'NOTE: older definitions {a.prev} not found: optional, the names of this run are kept', flush=True); a.prev = ''
     print(f'stable_names.py PICKED: definitions {a.defs} | v4.8 definitions {a.prev} | step-03 tree {a.root} | hand decisions {a.hand} -> {a.hand_out}', flush=True)
     hand_map = {}; names = {}
     for G in a.tags.split(','): names[G] = run(G, a, hand_map)
