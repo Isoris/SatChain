@@ -96,7 +96,7 @@ check('NEG- G06 units stop on an absent table, a missing column, a reversed unit
 # ---- G07 stage blocks
 with open(f'{ROOT}/dag/stages.toml', 'rb') as fh: ST = {s['id']: s for s in tomllib.load(fh)['stage']}
 def flat(s): return [t for c in s['cmds'] for t in c]
-gates = {sid: (ST[sid]['cmds'][0][1].endswith('rec_phase_tools.py') and ST[sid]['cmds'][0][2:5] == ['gate', '--phase', ph] and ST[sid]['cmds'][1][1].endswith('rec03_tokens.py') and ST[sid]['state'] == 'wired')
+gates = {sid: (ST[sid]['cmds'][0][1].endswith('rec_phase_tools.py') and ST[sid]['cmds'][0][2:5] == ['gate', '--phase', ph] and ST[sid]['cmds'][1][1].endswith('rec03_tokens.py') and ST[sid]['state'] == ('wired' if ph == 'A' else 'optional'))
          for sid, ph in (('rec_tokens', 'A'), ('rec_tokens_B', 'B'), ('rec_tokens_C', 'C'))}
 outA = set(ST['rec_tokens']['outputs']); B = ST['rec_tokens_B']; Cc = ST['rec_tokens_C']; fb = flat(B); fc = flat(Cc)
 own = not (outA & set(B['outputs'])) and not (outA & set(Cc['outputs'])) and all('recurrence_phaseB/' in o for o in B['outputs']) and all('recurrence_phaseC/' in o for o in Cc['outputs'])

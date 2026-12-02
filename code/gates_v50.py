@@ -13,17 +13,25 @@ check is a check again (the nine checks that a 100-bp split had turned into INFO
 Each gate prints PASS|FAIL|INFO <item> <text>, writes <tree>/logs/gate_<gate>[_<set>_<G>].txt (+ .json) and exits 1 when an item FAILs.
 SATCHAIN_GATE_ACCEPT="id1 id2" (or the old V49B_ACCEPT) turns the named FAIL items into FAIL(ACCEPTED): only on the author's decision,
 logged. The hand review of the gene-array hand decisions is confirmed with SATCHAIN_HAND_OK=1 (old name V49B_HAND_OK).
-g03 v2 (PROPOSAL of lane L20, 2026-12-02; author 2 Dec 2026: "the new v5.0 gate should distinguish unchanged arrays, boundary
-modifications, newly detected arrays, removed arrays, split arrays and merged arrays. Each difference should be recorded and explained",
-"Do not silently waive checks"): the baseline checks of g03 (g03_input02, g03_status_vs_prev, g03_confinement, g03_pilot_frozen2) are
-keyed BY COORDINATES (code/g03_classes.py) instead of by array id, which a masked interval renumbers. Every array of the run and of
-the baseline gets a class; every difference is written to logs/gate_g03_<set>_<G>_differences.tsv with the rule that explains it or
-UNEXPLAINED; each of the four checks FAILS on an UNEXPLAINED row of its kind. The item names are unchanged (g03all, [gates] accept).
+g03 v3 (lane L21, 2026-12-02): structural validation (FAIL, exit 1) is separate from the regression comparison with the baseline
+(REVIEW_REQUIRED, exit 12, when a difference is not explained by a tested rule; PASS_WITH_WARNINGS, exit 0, when every difference is
+explained or exactly the reviewed rows are accepted in config/gate_review_accept.toml by digest). g03all and gfinal: the comparisons
+with older runs are regression items too. Module: code/g03_classes.py.
 gates: g03 --set sat|new --genome G | g03all | gdefs | gA | gcat | gprod | gfinal | gfork | gxsp      (see each function)"""
 import sys, os, csv, json, re, argparse, hashlib, collections, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sc5
 csv.field_size_limit(1 << 30)
+REVIEW_EFFECT = {
+    'g03_confinement': 'biological: the tiles (copy positions, unit classes) of the listed arrays differ from v4.9, so copy numbers and later family / subfamily assignment of these arrays can differ. computational: step 03 is not at fault by the structural items; every later stage reads these tables.',
+    'g03_input02': 'biological: the listed loci enter, leave or change in the array catalogue. computational: array ids and every per-array table follow.',
+    'g03_status_vs_prev': 'biological: the listed arrays have or lack a decomposition that v4.9 had. computational: arrays that are not DECOMPOSED give no copies downstream.',
+    '*': 'biological and computational: the number compared with the older run leaves its bound; see the rows for the parts it is made of.'}
+REVIEW_ADVICE = {
+    'g03_confinement': 'read the rows: seeded arrays without a seed class need a step-03 run of these arrays without seeds to show the cause; accept only if a change of the copies of these arrays (counts above) is tolerable for the release, otherwise make that run first.',
+    'g03_input02': 'do not accept: find why the array differs (rerun 57 / 58 / 58b / 58c at that place).', 'g03_status_vs_prev': 'do not accept: find why the status differs.',
+    '*': 'compare the parts named in the row with the g03 tables; accept only when the part that moves the number is identified.'}
+REVIEW_EXIT = 12     # gate state REVIEW_REQUIRED (satchain_v5.py stops and says so; FAIL stays 1)
 
 
 def P(p):
@@ -49,6 +57,19 @@ def load_accept(settings=None):
         if not isinstance(e, dict) or not str(e.get('item', '')).strip() or not str(e.get('reason', '')).strip(): raise ValueError(f'settings.toml [gates] accept: every entry needs item and reason, got {e!r}')
         ACCEPT.add(e['item']); ACCEPT_WHY[e['item']] = '; '.join(f'{k} {e[k]}' for k in ('reason', 'by', 'date') if e.get(k))
 SETNAME = {'sat': 'existing', 'new': 'new'}
+
+
+def review_accepts(path=None):
+    """entries of config/gate_review_accept.toml. Not a settings.toml section on purpose: a settings section is part of the fingerprint of
+    every gate, so accepting rows of a later gate would make the earlier gates stale. The file is under config/ (freeze + git)."""
+    import tomllib
+    p = path or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'config', 'gate_review_accept.toml')
+    if not os.path.isfile(p): return []
+    E = tomllib.load(open(p, 'rb')).get('accept', [])
+    for e in E:
+        miss = [k for k in ('gate', 'check', 'digest', 'n_rows', 'reason', 'by', 'date') if not str(e.get(k, '')).strip()]
+        if miss: raise ValueError(f'{p}: every accept entry needs gate, check, digest, n_rows, reason, by, date; missing {miss} in {e!r}')
+    return E
 SPLIT = False     # v5.0 (2026-11-26): the fork mode is removed; the satDNA path always holds every copy, so every baseline check is a check
 
 
@@ -68,10 +89,10 @@ load_accept()
 
 class Gate:
     def __init__(self, tree, name):
-        self.tree, self.name, self.lines, self.fails, self.data = tree, name, [], [], {}
+        self.tree, self.name, self.lines, self.fails, self.data = tree, name, [], [], {}; self.reviews, self.warns = [], []
         self.logdir = os.environ.get('SATCHAIN_GATE_LOGDIR') or os.path.join(tree, 'logs'); os.makedirs(self.logdir, exist_ok=True)
     def say(self, st, item, txt):
-        if st == 'FAIL' and item in ACCEPT:
+        if st == 'FAIL' and item in ACCEPT and not item.startswith('g03s_'):      # the structural items of g03 v3 cannot be accepted
             st = 'FAIL(ACCEPTED)'; txt += ' | accepted: ' + ACCEPT_WHY.get(item, 'environment variable SATCHAIN_GATE_ACCEPT (no reason recorded)'); self.data.setdefault('accepted', {})[item] = ACCEPT_WHY.get(item, 'environment variable')
         if st == 'FAIL': self.fails.append(item)
         l = f'{st:<5} {item} {txt}'; print(l, flush=True); self.lines.append(l)
@@ -81,14 +102,28 @@ class Gate:
         only, so the number is another quantity: written as INFO with both values, not as PASS / FAIL. (Checks on units >= 100 bp stay checks.)"""
         if SPLIT: self.say('INFO', item, txt + ' | NOT COMPARABLE: the baseline run had no fork (it counts units < 100 bp); fork_mode = split')
         else: self.check(ok, item, txt)
+    def warn(self, item, txt): self.warns.append(item); self.say('WARN', item, txt)
+    def review(self, item, rows, txt, effect=''):
+        """a regression item whose rows are not explained by a tested rule: REVIEW_REQUIRED, unless config/gate_review_accept.toml holds an
+        entry for THIS gate and item with the digest and the count of exactly these rows. SATCHAIN_GATE_ACCEPT / [gates] accept do not act here."""
+        import g03_classes as GC
+        dg = GC.review_digest(rows); e = [x for x in review_accepts() if (x['gate'], x['check'], x['digest'], int(x['n_rows'])) == (self.name, item, dg, len(rows))]
+        GC.write_tsv(os.path.join(self.logdir, f'gate_{self.name}_review_{item}.tsv'), GC.DIFF_COLS, rows)
+        self.data.setdefault('review', {})[item] = dict(digest=dg, n_rows=len(rows), accepted=e[0] if e else None)
+        if e: self.warn(item, f'{txt} | {len(rows)} rows ACCEPTED by {e[0]["by"]} {e[0]["date"]}: {e[0]["reason"]} (digest {dg})')
+        else:
+            with open(os.path.join(self.logdir, f'gate_{self.name}_review_{item}.txt'), 'w', encoding='utf-8') as fh:
+                fh.write(f'gate {self.name}, item {item}: {len(rows)} discrepancies, digest {dg}\n{txt}\n\nDISCREPANCIES\n' + '\n'.join(f'  {r.get("kind", "")} {r.get("array_id_run", "")} = {r.get("array_id_baseline", "")} {r.get("chrom", "")}:{r.get("start_run", "") or r.get("start_baseline", "")}-{r.get("end_run", "") or r.get("end_baseline", "")} {r.get("detail", "")} | {r.get("explanation", "")}' for r in rows)
+                         + f'\n\nCONSEQUENCES\n{effect or REVIEW_EFFECT.get(item, REVIEW_EFFECT["*"])}\n\nRECOMMENDATION\n{REVIEW_ADVICE.get(item, REVIEW_ADVICE["*"])}\nNothing is accepted automatically.\n')
+            self.reviews.append(item); self.say('REVIEW', item, f'{txt} | {len(rows)} rows need the author: gate_{self.name}_review_{item}.tsv, digest {dg}')
     def nobase(self, item, G, what): self.say('INFO', item, f'{G}: no baseline in config/genomes.toml, regression check not made ({what})')
     def done(self):
-        st = 'FAIL' if self.fails else 'PASS'
-        self.say('INFO', 'gate', f'{self.name}: {st} ({len(self.fails)} failed: {" ".join(self.fails) or "-"}) {time.strftime("%Y-%m-%d %H:%M:%S")}')
+        st = 'FAIL' if self.fails else 'REVIEW_REQUIRED' if self.reviews else 'PASS_WITH_WARNINGS' if self.warns else 'PASS'
+        self.say('INFO', 'gate', f'{self.name}: {st} ({len(self.fails)} failed: {" ".join(self.fails) or "-"}; review: {" ".join(self.reviews) or "-"}; warnings: {len(self.warns)}) {time.strftime("%Y-%m-%d %H:%M:%S")}')
         b = os.path.join(self.logdir, f'gate_{self.name}')
         open(b + '.txt', 'w', encoding='utf-8').write('\n'.join(self.lines) + '\n')
-        self.data.update(gate=self.name, result=st, fails=self.fails); json.dump(self.data, open(b + '.json', 'w'), indent=1)
-        sys.exit(1 if self.fails else 0)
+        self.data.update(gate=self.name, result=st, fails=self.fails, reviews=self.reviews, warnings=self.warns); json.dump(self.data, open(b + '.json', 'w'), indent=1)
+        sys.exit(1 if self.fails else REVIEW_EXIT if self.reviews else 0)
 
 
 def rd(p): return list(csv.DictReader((l for l in open(p, newline='', encoding='utf-8') if not l.startswith('#')), delimiter='\t'))
@@ -152,44 +187,40 @@ def g03(a):
     cons = {(r['array_id'], r['monomer_class']) for r in rd(os.path.join(D, '03_array_consensus.tsv'))}
     nop = sum(1 for r in rd(os.path.join(D, '03_unit_reduction.tsv')) if (r['array_id'], r['parent_class']) not in cons) if os.path.exists(os.path.join(D, '03_unit_reduction.tsv')) else 0
     g.say('INFO', 'g03_parent_in_consensus', f'reduced parent classes not in 03_array_consensus.tsv: {nop} (an applied parent is replaced by its sub-unit classes)')
+    # g03 v3: A structural validation (FAIL) and B regression comparison by coordinates (REVIEW_REQUIRED); see g03_classes.py
+    import g03_classes as GC
+    K = GC.gate_setup(sc5, G, a.tree, P)
+    g.say('INFO', 'g03_v3_setup', 'masked intervals ' + ('; '.join(f'{c}:{s}-{e}' for c, v in sorted(K['mask'].items()) for s, e, n in v) or 'none') + f' | FASTA index {K["fai"]} | counterfactual {a.cf_dir or K["cf_dir"]} | edge_bp {K["edge_bp"]}')
+    seedp = sc5.g(G, 'seeds', None); seeds = {r['array_id'] for r in rd(P(seedp))} if seedp and os.path.exists(P(seedp)) else set()
+    pilot = os.path.join(B['pilot'], G) if D9 and st == 'sat' and B.get('pilot') else None
+    if B.get('rerun_list'): g.say('INFO', 'g03_rerun_list', 'a rerun list exempts no array in v3 (its arrays are compared like every other)')
+    res = GC.compare_set(G, st, D, D9, K['mask'], seeds, pilot, a.cf_dir or K['cf_dir'], K['L'], GC.min_array_bp_of(sw), K['edge_bp'], K['min_rec'], run_root=a.tree)
+    tot, tot9 = res['totals'], res['totals_base']; g.data.update(set=st, genome=G, totals=dict(tot), decisions=dict(dc), copies_delta=res['copies_delta'], totals_base=dict(tot9))
+    for item, (ok, txt) in res['structural'].items(): g.check(ok, item, txt)
+    if pilot and not os.path.isdir(pilot): g.check(False, 'g03_pilot_frozen2', f'pilot folder {pilot} missing: the pilot check could not be made')
+    if st == 'sat' and D9: g.check(dc['not_reduced_primitive'] > 0, 'g03_primitive_present', f'not_reduced_primitive {dc["not_reduced_primitive"]} > 0')
     if D9:
-        # v2: arrays of the run and of the baseline are matched BY COORDINATES and classified (g03_classes.py); the checks below are made on the
-        # matched arrays (unchanged + boundary_modified). A check FAILS when a difference of its kind is UNEXPLAINED. Nothing is waived.
-        import g03_classes as GC
-        K = GC.gate_setup(sc5, G, a.tree, P)
-        g.say('INFO', 'g03_v2_setup', 'masked intervals ' + ('; '.join(f'{c}:{s}-{e}' for c, v in sorted(K['mask'].items()) for s, e, n in v) or 'none') + f' | explanation rules on: {", ".join(K["rules"])} | reciprocal overlap cut {K["min_rec"]}')
-        for rl, w in K['why'].items(): g.say('INFO', f'g03_rule_{rl}', 'explanation rule named in settings.toml [g03_classes] explain: ' + w)
-        rerun = set(ids(B['rerun_list'])) if B.get('rerun_list') and os.path.exists(B['rerun_list']) else set()
-        seedp = sc5.g(G, 'seeds', None); seeds = {r['array_id'] for r in rd(P(seedp))} if seedp and os.path.exists(P(seedp)) else set()
-        pd = os.path.join(B['pilot'], G) if st == 'sat' and B.get('pilot') else None
-        op = os.path.join(g.logdir, f'gate_g03_sat_{G}_classes.tsv'); other = rd(op) if st == 'new' and os.path.exists(op) else None      # main-set classes, for the column other_set_overlap
-        res = GC.compare_set(G, st, D, D9, K['mask'], seeds, rerun, pd if pd and os.path.isdir(pd) else None, K['explainer'], K['min_rec'], other=other)
-        tot, tot9, dc9, ck, c, cb = res['totals'], res['totals_base'], res['decisions_base'], res['checks'], res['counts'], res['counts_base']
-        g.data.update(set=st, genome=G, totals=dict(tot), decisions=dict(dc))
-        GC.write_tsv(os.path.join(g.logdir, f'gate_g03_{st}_{G}_classes.tsv'), GC.CLASS_COLS, res['rows'])
-        GC.write_tsv(os.path.join(g.logdir, f'gate_g03_{st}_{G}_differences.tsv'), GC.DIFF_COLS, res['diffs'])
-        g.say('INFO', 'g03_classes', f'{res["n_run"]} arrays, baseline {res["n_base"]}: ' + ', '.join(f'{k} {c[k]}' for k in GC.CLASSES) + f' | unchanged with another id {res["id_changed"]} | baseline side: '
-              + (', '.join(f'{k} {cb[k]}' for k in GC.CLASSES if cb[k]) or 'none') + f' (gate_g03_{st}_{G}_classes.tsv)')
-        g.check(ck['g03_input02'][0], 'g03_input02', '02 table against the baseline 02 table BY COORDINATES: every array classified, every class and input-field difference explained by rule | ' + ck['g03_input02'][1])
-        g.check(ck['g03_status_vs_prev'][0], 'g03_status_vs_prev', 'every matched array DECOMPOSED or with the same non-DECOMPOSED status as its baseline array, or the difference explained by rule | ' + ck['g03_status_vs_prev'][1])
-        g.say('INFO', 'g03_decisions', 'this run ' + ' '.join(f'{k}={v}' for k, v in sorted(dc.items())) + ' | baseline ' + ' '.join(f'{k}={v}' for k, v in sorted(dc9.items())))
-        g.check(dc['applied'] <= dc9['applied'], 'g03_applied_le_prev', f'applied {dc["applied"]} <= baseline {dc9["applied"]}')
-        if st == 'sat': g.check(dc['not_reduced_primitive'] > 0, 'g03_primitive_present', f'not_reduced_primitive {dc["not_reduced_primitive"]} > 0')
+        c, cb, dc9 = res['counts'], res['counts_base'], res['decisions_base']
+        GC.write_tsv(os.path.join(g.logdir, f'gate_g03_{st}_{G}_classes.tsv'), GC.CLASS_COLS, res['rows']); GC.write_tsv(os.path.join(g.logdir, f'gate_g03_{st}_{G}_differences.tsv'), GC.DIFF_COLS, res['diffs'])
         with open(os.path.join(g.logdir, f'gate_g03_{st}_{G}_arrays.tsv'), 'w', newline='') as fh:
             w = csv.writer(fh, delimiter='\t', lineterminator='\n'); w.writerow(['array_id', 'group', 'array_id_baseline', 'class', 'identical_tiles', 'copies_baseline', 'copies_run', 'conf_bp_baseline', 'conf_bp_run']); w.writerows(res['arrays'])
-        for grp in ('strict', 'decision_changed', 'seeded', 'rerun_list'): g.say('INFO', f'g03_tiles_{grp}', f'identical {res["tiles"][(grp, True)]} | different {res["tiles"][(grp, False)]}')
-        g.check(ck['g03_confinement'][0], 'g03_confinement', 'matched arrays outside the rerun list, without seeds and with unchanged decisions have the baseline tile sets, or the difference is explained by rule | ' + ck['g03_confinement'][1])
-        dv = collections.Counter((d['verdict'], d['rule']) for d in res['diffs']); un = [d for d in res['diffs'] if d['verdict'] == 'UNEXPLAINED']
-        g.say('INFO', 'g03_differences', f'{len(res["diffs"])} differences recorded (gate_g03_{st}_{G}_differences.tsv): ' + ('; '.join(f'{k[0]} [{k[1]}] {v}' for k, v in sorted(dv.items())) or 'none'))
-        for d in un[:8]: g.say('INFO', 'g03_unexplained', f'{d["kind"]} {d["group"] or "-"} run {d["array_id_run"] or "-"} baseline {d["array_id_baseline"] or "-"} {d["chrom"]}:{d["start_run"] or d["start_baseline"]}-{d["end_run"] or d["end_baseline"]} {d["detail"][:140]}')
-        g.data.update(classes=dict(c), classes_baseline=dict(cb), differences=len(res['diffs']), unexplained=len(un), rules_on=K['rules'])
+        g.say('INFO', 'g03_classes', f'{res["n_run"]} arrays, baseline {res["n_base"]}: ' + ', '.join(f'{k} {c[k]}' for k in GC.CLASSES) + f' | unchanged with another id {res["id_changed"]} | baseline side: ' + (', '.join(f'{k} {cb[k]}' for k in GC.CLASSES if cb[k]) or 'none'))
+        g.say('INFO', 'g03_counterfactual', res['cf_note'])
+        g.say('INFO', 'g03_decisions', 'this run ' + ' '.join(f'{k}={v}' for k, v in sorted(dc.items())) + ' | baseline ' + ' '.join(f'{k}={v}' for k, v in sorted(dc9.items())))
+        for grp in ('strict', 'decision_changed', 'seeded'): g.say('INFO', f'g03_tiles_{grp}', f'identical {res["tiles"][(grp, True)]} | different {res["tiles"][(grp, False)]}')
+        kinds = dict(g03_input02=('class', 'input02'), g03_status_vs_prev=('status', 'status_unmatched'), g03_confinement=('tiles',), g03_applied_le_prev=('bound',))
+        for item, (ok, txt) in res['checks'].items():
+            ds = [d for d in res['diffs'] if d['kind'].split(':')[0] in kinds[item]]
+            if not ok:
+                un = [d for d in ds if d['verdict'] == 'UNEXPLAINED']; U = {d['array_id_run'] for d in un}; M = [x for x in res['arrays'] if x[0] in U]
+                eff = REVIEW_EFFECT.get(item, REVIEW_EFFECT['*']) + f' Measured: {len(U)} arrays; copies {sum(x[5] for x in M):,} (baseline) -> {sum(x[6] for x in M):,} (run), {100 * sum(x[6] for x in M) / max(1, tot["copies"]):.2f} % of the copies of the set; confident bp {sum(x[7] for x in M):,} -> {sum(x[8] for x in M):,} (baseline set total {tot9["conf_bp"]:,}).'
+                g.review(item, un, txt, eff)
+            elif ds: g.warn(item, txt + ' | every difference explained by a tested rule: ' + ', '.join(f'{k} {v}' for k, v in sorted(collections.Counter(d['rule'] for d in ds).items())))
+            else: g.say('PASS', item, txt)
         g.say('INFO', 'g03_confbp_below_098', f'{len(res["conf_low"])} arrays with confident bp < 0.98 x baseline (list in gate_g03_{st}_{G}_arrays.tsv)')
-        g.say('INFO', 'g03_totals', f'copies {tot["copies"]} (baseline {tot9["copies"]}), confident {tot["conf"]} ({tot9["conf"]}), confident bp {tot["conf_bp"]} ({tot9["conf_bp"]})')
-        if st == 'sat' and B.get('pilot') and not os.path.isdir(os.path.join(B['pilot'], G)): g.check(False, 'g03_pilot_frozen2', f'pilot folder {B["pilot"]}/{G} missing: the pilot check could not be made')
-        if st == 'sat' and B.get('pilot') and os.path.isdir(os.path.join(B['pilot'], G)): g.check(ck['g03_pilot_frozen2'][0], 'g03_pilot_frozen2', ck['g03_pilot_frozen2'][1])
+        g.say('INFO', 'g03_totals', f'copies {tot["copies"]} (baseline {tot9["copies"]}), confident {tot["conf"]} ({tot9["conf"]}), confident bp {tot["conf_bp"]} ({tot9["conf_bp"]}); copies run - baseline by group: ' + ', '.join(f'{k} {v:+d}' for k, v in res['copies_delta'].items()))
+        g.data.update(classes=dict(c), classes_baseline=dict(cb), differences=len(res['diffs']), unexplained=len(res['review']))
     else:
-        H, N, CB, tot = scan_copies(os.path.join(D, '03_monomer_copies.tsv'))
-        g.data.update(set=st, genome=G, totals=dict(tot), decisions=dict(dc))
         g.nobase('g03_confinement', G, 'status, decisions, tile sets and pilot arrays against the previous run')
         g.say('INFO', 'g03_totals', f'copies {tot["copies"]}, confident {tot["conf"]}, confident bp {tot["conf_bp"]}; decisions ' + ' '.join(f'{k}={v}' for k, v in sorted(dc.items())))
     ap = os.path.join(D, '03_architecture.tsv'); n3c = len({r['array_id'] for r in rd(ap) if r.get('scope') == 'array'}) if os.path.exists(ap) else 0
@@ -200,16 +231,19 @@ def g03(a):
 def g03all(a):
     g = Gate(a.tree, 'g03all')
     for G in a.genomes:
-        tot = collections.Counter(); ok = True; B = base(G)
+        tot = collections.Counter(); delta = {}; ok = True; B = base(G)
         for st in ('sat', 'new'):
             p = os.path.join(g.logdir, f'gate_g03_{st}_{G}.json')
             if not os.path.exists(p): g.check(False, f'g03all_{st}_{G}', f'{p} missing (gate g03 not run)'); ok = False; continue
             j = json.load(open(p)); acc = [f for f in j['fails'] if f not in ACCEPT]
-            g.check(not acc, f'g03all_{st}_{G}', f'gate g03 {st} {G}: {j["result"]} {j["fails"]}'); tot.update(j['totals'])
+            g.check(not acc and j['result'] != 'REVIEW_REQUIRED', f'g03all_{st}_{G}', f'gate g03 {st} {G}: {j["result"]} fails {j["fails"]} review {j.get("reviews", [])}'); tot.update(j['totals']); delta.update({f'{st}:{k}': v for k, v in j.get('copies_delta', {}).items()})
         if not ok: continue
         if 'copies_old' in B:
-            g.check(B['copies_old'] <= tot['copies'] <= B['copies_prev'], f'g03all_copies_{G}', f'copies {tot["copies"]} between {B["copies_old"]} and {B["copies_prev"]} (older and previous run)')
-            g.check(tot['conf_bp'] >= B['confbp_old'], f'g03all_confbp_{G}', f'confident bp {tot["conf_bp"]} >= older run {B["confbp_old"]}')
+            why = 'copies run - baseline by group: ' + (', '.join(f'{k} {v:+d}' for k, v in delta.items()) or 'not in the g03 JSON') + ' (seeded = arrays with detector seeds, which the baseline ran without {definition})'
+            for item, good, txt in ((f'g03all_copies_{G}', B['copies_old'] <= tot['copies'] <= B['copies_prev'], f'copies {tot["copies"]} between {B["copies_old"]} and {B["copies_prev"]} (older and previous run)'),
+                                    (f'g03all_confbp_{G}', tot['conf_bp'] >= B['confbp_old'], f'confident bp {tot["conf_bp"]} >= older run {B["confbp_old"]}')):
+                if good: g.say('PASS', item, txt)
+                else: g.review(item, [dict(genome=G, kind='bound:' + item, detail=txt + ' | ' + why, rule='none', verdict='UNEXPLAINED')], txt + ' | ' + why)
         else: g.nobase(f'g03all_copies_{G}', G, f'copies {tot["copies"]}, confident bp {tot["conf_bp"]}')
     g.done()
 
@@ -352,6 +386,9 @@ def gprod(a):
 def gfinal(a):
     g = Gate(a.tree, 'gfinal'); T = a.tree; num = [f for f in os.listdir(os.path.join(T, 'run')) if f.startswith('NUMBERS_')] if os.path.isdir(os.path.join(T, 'run')) else []
     g.check(bool(num), 'gfinal_numbers', f'run/NUMBERS_*.tsv written ({num})')
+    for ph, gn in (('A', 'grec'), ('B', 'grec_B'), ('C', 'grec_C')):      # an absent layer is NOT ASSESSED, never "none found"
+        p = os.path.join(T, 'logs', f'gate_{gn}.json'); r_ = json.load(open(p)).get('result') if os.path.exists(p) else None
+        g.say('INFO', f'gfinal_recurrence_{ph}', f'recurrence phase {ph}: ' + (f'gate {gn} {r_}' if r_ else 'ABSENT from this release: NOT ASSESSED (no statement about presence or absence of recurrence follows from it)')); g.data.setdefault('recurrence_layers', {})[ph] = r_ or 'NOT_ASSESSED'
     s = os.path.join(T, 'run', 'compare', 'vs_old', 'summary.txt')
     Bs = {G: base(G) for G in a.genomes}; have = [G for G in a.genomes if Bs[G].get('prev_tree')]
     if not have: g.say('INFO', 'gfinal_compare', 'no genome has a baseline: version comparison not made'); g.done()
@@ -359,12 +396,18 @@ def gfinal(a):
     txt = open(s, encoding='utf-8').read()
     for G in have:
         m = re.search(rf'^{G}: synteny-inferred.*verdict changed (\d+)', txt, re.M); v = int(m.group(1)) if m else None
-        g.check(v is not None and v <= Bs[G]['verdict_changed_prev'], f'gfinal_verdicts_{G}', f'candidate-region verdict changed {v} (previous run {Bs[G]["verdict_changed_prev"]})')
+        txt_ = f'candidate-region verdict changed {v} (previous run {Bs[G]["verdict_changed_prev"]})'
+        if v is None: g.check(False, f'gfinal_verdicts_{G}', txt_ + ': line missing in the summary')
+        elif v <= Bs[G]['verdict_changed_prev']: g.say('PASS', f'gfinal_verdicts_{G}', txt_)
+        else: g.review(f'gfinal_verdicts_{G}', [dict(genome=G, kind='bound:gfinal_verdicts', detail=txt_)], txt_)
     s9 = os.path.join(Bs[have[0]]['prev_tree'], 'run', 'compare', 'v49_vs_v48', 'summary.txt')
     kp = lambda t: re.findall(r'^  \S+ \(.*?\): v4\.8 .*$', t.split('--- known pairs')[-1].split('--- pilot')[0], re.M)
     if os.path.exists(s9):
         a1, a9 = kp(txt), kp(open(s9, encoding='utf-8').read())
-        g.check(a1 == a9, 'gfinal_known_pairs', f'known pairs identical to the previous run ({len(a1)} lines; differ {sum(x != y for x, y in zip(a1, a9)) + abs(len(a1) - len(a9))})')
+        g.check(bool(a1) and bool(a9), 'gfinal_known_pairs_read', f'known-pairs lines read: this run {len(a1)}, previous run {len(a9)}')
+        if a1 == a9: g.say('PASS', 'gfinal_known_pairs', f'known pairs identical to the previous run ({len(a1)} lines)')
+        else: g.review('gfinal_known_pairs', [dict(kind='known_pair:' + w, detail=l) for w, p, q in (('only this run', a1, a9), ('only previous run', a9, a1)) for l in p if l not in q] or [dict(kind='known_pair:order', detail=repr(a1))],
+                       'known pairs against the previous run; compare_v49_v48.py joins classes by array id, and ids are renumbered after a masked interval {definition}')
     else: g.check(False, 'gfinal_known_pairs', f'{s9} missing')
     g.done()
 
@@ -451,7 +494,7 @@ def gxsp(a):
 if __name__ == '__main__':
     GATES = ['g03', 'g03all', 'gdefs', 'gA', 'gcat', 'gprod', 'gfinal', 'gfork', 'gsplit', 'gxsp']
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); ap.add_argument('gate', choices=GATES)
-    ap.add_argument('--tree', default=None); ap.add_argument('--set', choices=['sat', 'new']); ap.add_argument('--genome'); ap.add_argument('--dir', help='g03: the step-03 folder to check')
+    ap.add_argument('--tree', default=None); ap.add_argument('--set', choices=['sat', 'new']); ap.add_argument('--genome'); ap.add_argument('--cf-dir', dest='cf_dir', help='g03: folder of the counterfactual tables (default [g03_classes] counterfactual_dir or <run>/g03cf/<G>)'); ap.add_argument('--dir', help='g03: the step-03 folder to check')
     a = ap.parse_args(); a.tree = P(a.tree or sc5.run_root()); a.dir = P(a.dir) if a.dir else None
     a.genomes = [a.genome] if a.genome else sc5.genomes()
     if a.gate == 'g03' and not (a.set and a.genome): ap.error('g03 needs --set and --genome')

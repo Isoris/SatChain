@@ -1,0 +1,4 @@
+# Rows of a REVIEW_REQUIRED gate item that the author accepts. One [[accept]] table per item; every key is required:
+#   gate = "g03_new_Gar"   check = "g03_confinement"   digest = "sha256:..."   n_rows = 16   reason = "..."   by = "..."   date = "..."
+# gate names carry set and genome. The digest is over exactly the rows of logs/gate_<gate>_review_<check>.tsv: other rows, other digest,
+# not accepted. A change of this file needs a new freeze (config/); no finished unit becomes stale (not a settings.toml section).

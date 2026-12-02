@@ -509,6 +509,7 @@ def cmd_run(ctx, stages, args):
         if both: print(f'-- {s["id"]} [{u}]: the stage env sets {", ".join(both)}, which the driver sets too: the stage value is used', flush=True)
         for d in {os.path.dirname(p) for p in outs if p}: os.makedirs(d, exist_ok=True)
         if os.path.exists(log): os.replace(log, log + '.prev')     # the log holds THIS attempt only (gates read it); the attempt before is kept as .prev
+        review = False
         with open(log, 'w', encoding='utf-8') as lf:
             for c in cmds:
                 c2 = c
@@ -523,10 +524,15 @@ def cmd_run(ctx, stages, args):
                     print(f'== {s["id"]} [{u}] NOT STARTED (exit {rc}: the acceptance this stage waits for is absent; reason in {log}). '
                           'Stages that do not depend on it still run; its downstream stages are listed in the summary.', flush=True)
                     return rc, 'NOT_STARTED_ACCEPTANCE', fp, f'log {log}'
+                if rc == 12 and s['gate']: review = True; continue      # [2026-12-02, g03 v3] REVIEW_REQUIRED: the other commands of the gate still run, so the author sees every row at once; a FAIL below wins
                 if rc != 0:
                     print(f'!! {s["id"]} [{u}] FAILED (exit {rc}) after {(time.time() - t0) / 60:.0f} min; log {log}'
                           + ('  (GATE: a failed check is reported, not loosened; see the gate file)' if s['gate'] else ''))
                     return rc, 'FAILED', fp, f'log {log}'
+        if review:
+            print(f'!! {s["id"]} [{u}] REVIEW_REQUIRED (exit 12): nothing structural failed; the rows and their digest are in the gate files and {log}. '
+                  'The author accepts exactly these rows in config/gate_review_accept.toml, or not; then freeze and run again.')
+            return 12, 'REVIEW_REQUIRED', fp, f'log {log}'
         absent = [p for p in outs if not os.path.exists(p)]
         if absent: print(f'!! {s["id"]} [{u}] ended without error but declared outputs are absent: ' + '; '.join(absent)); return 7, 'OUTPUT_ABSENT', fp, '; '.join(absent[:4])
         with open(dp, 'w') as fh:
@@ -563,14 +569,14 @@ def cmd_run(ctx, stages, args):
                 res = []
                 for r in group:
                     res.append(run_unit(r))
-                    if res[-1][0]: break
+                    if res[-1][0] and res[-1][1] != 'REVIEW_REQUIRED': break      # a review of one genome does not hide the rows of the next
             for r, (rc_, st_) in zip(group, res): outcome[(r[0]['id'], r[1])] = st_
             bad = [(r, rc_, st_) for r, (rc_, st_) in zip(group, res) if rc_]
             if bad:
                 r_, rc_, st_ = bad[0]; stopped[s0['id']] = (st_, rc_)
                 for r in group[len(res):]: skip(r, 'NOT_RUN_STAGE_STOPPED', f'unit {r_[1]} of this stage stopped first ({st_}, exit {rc_})')
                 if all(x[2] == 'NOT_STARTED_ACCEPTANCE' for x in bad): soft = soft or rc_; continue
-                r_, rc_, st_ = [x for x in bad if x[2] != 'NOT_STARTED_ACCEPTANCE'][0]
+                r_, rc_, st_ = sorted([x for x in bad if x[2] != 'NOT_STARTED_ACCEPTANCE'], key=lambda x: x[2] == 'REVIEW_REQUIRED')[0]      # a FAIL is named before a review
                 hard = (s0['id'], r_[1], st_, rc_); final = rc_; break
         final = final or soft
         return final

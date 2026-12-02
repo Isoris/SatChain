@@ -52,6 +52,13 @@ exclude = ["D:/fClaHyb_v1.0.2_2026-11-29/MASK_INTERVALS_v1.0.2.bed", "F:/data/ma
 genomes = ["Gar", "Mac"]
 scan = { Gar = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15/scan57/scan57_Gar_job0.tsv", Mac = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15/scan57/scan57_Mac_job0.tsv" }
 
+[g03_classes]
+# gate g03 v3 (2026-12-02), read by code/g03_classes.py and code/g03_counterfactual.py. No explanation rule is switched on or off here.
+counterfactual_dir = "{run}/g03cf/{g}"
+edge_bp = 5000                      # longest unmasked piece at a mask edge that the mask accounts for (one step of the 02 grid)
+min_reciprocal_overlap = 0.5
+prev_fasta = { Gar = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Gar/fClaHyb_Gar_genome/fClaHyb_Gar_LG.fa", Mac = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac/fClaHyb_Mac_genome/fClaHyb_Mac_LG.fa" }     # FASTA of the baseline scan (config/genomes.toml fasta): the replay of the baseline scan
+
 [gates]
 # Gate items the author accepts for this run although they fail (written FAIL(ACCEPTED), with the reason, in the gate log and JSON).
 # ADDED 2026-11-29 (F0 inventory item 11): gdefs compares the family / subfamily / letter counts with the older runs within 0.9-1.1 x;

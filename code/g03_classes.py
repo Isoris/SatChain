@@ -1,93 +1,117 @@
 #!/usr/bin/env python3
-"""g03_classes.py (lane L20, 2026-12-02; PROPOSAL, not part of the SatChain tree): the baseline comparison of gate g03 keyed BY
-GENOMIC COORDINATES, with every difference classified, recorded and explained by rule, or marked UNEXPLAINED. No check of the
-present gate (code/gates_v50.py g03) is dropped: each one is repeated on the coordinate match (see PROPOSAL_gate_g03_v2_2026-12-02.md).
+"""g03_classes.py (SatChain v5.0, gate g03 v3, 2026-12-02; lane L21): the checks of gate g03 in two groups, and the gate state.
 
-1 ARRAY CLASSES (run against baseline, same set; coordinates chrom, start_0based, end of the 02 tables)
-  unchanged            identical coordinates
-  boundary_modified    one run array and one baseline array, each the other's largest overlap, reciprocal overlap >= --min-reciprocal
-                       (0.5) measured on the part of both arrays OUTSIDE the masked intervals; shift of start / end and the raw
-                       reciprocal overlap are written, and whether the baseline array reaches into a masked interval
-  new                  run array that overlaps no non-identical baseline array (an overlap with an UNCHANGED baseline array, which the
-                       02 tables allow, is written in its own column)
-  removed              baseline array without a run array (mask_relation: inside / partial / outside the masked intervals)
-  split                one baseline array, two or more run arrays
-  merged               two or more baseline arrays, one run array
-  unresolved_overlap   any other overlap pattern (one-to-one below the reciprocal cut, or several-to-several): never forced into a class
-  Groups are the connected components of the 'largest overlap' links (each non-identical array points to the array of the other table
-  it overlaps most); other overlaps are listed in the column partners.
-2 CHECKS on unchanged and boundary_modified arrays, keyed by the coordinate match
-  input02    the 02 fields step 03 reads (period_mode_bp, array_length_bp) equal the baseline row                 [new in v2]
-  status     an array that is not DECOMPOSED has the status of its baseline array (the gate's rule); other status changes are recorded
-  tiles      per array: order-free hash of the tile set + copy number equal the baseline (the gate's scan_copies), in the gate's
-             groups: seeded (array in the seed table of the run) / decision_changed (unit-reduction rows differ) / strict (neither)
-  pilot      (set sat) the frozen pilot arrays, matched by coordinates, reproduce tiles and reduction rows
-3 EXPLANATIONS, by rule only (column rule; verdict EXPLAINED / ALLOWED_BY_GROUP / UNEXPLAINED)
-  masked_interval          the baseline array lies in or reaches into an interval that is N in this assembly version   {data version}
-  scan57_stream_shift      (sets whose 02 rows come from scan 57) the array lies on the masked chromosome or on a later one in FASTA
-                           order AND at least one scan-57 window under it has other values than in the baseline scan: step 57 draws
-                           its shuffles from ONE seeded stream in file order and draws nothing for windows that are > 50 % N, so the
-                           null of every window scanned after the masked interval changes     {data version} through a {definition}
-                           For a period_mode_bp difference the rule needs the direct link: the run period is the best lag of a
-                           changed run window under the array and the baseline period the best lag of a changed baseline window.
-                           For a membership difference (new / removed / split / merged) it is location + changed windows only.
-  input_row_differs        tiles / status of a strict array whose 02 input row differs: explained when the input difference is
-  other_set_array_changed  the array overlaps an array of the other set (main set, for the new set) that is not 'unchanged' AND whose
-                           own differences are all EXPLAINED; an overlap with an array whose change is unexplained explains nothing
-  group seeded / decision_changed   the present gate does not require identical tile sets there: ALLOWED_BY_GROUP (recorded, not
-                           explained array by array)
-  anything else            UNEXPLAINED
-PASS RULE (stated, for the summary): a set passes when it has no UNEXPLAINED difference. Nothing is waived: a rule either applies to
-the data of that array or the row stays UNEXPLAINED.
-
-Reads only. Defaults are resolved from the SatChain config (no argument needed for the run of record of 2026-12-01):
-  python -B -X utf8 g03_classes.py [--run-root D:/...] [--genomes-toml F:/data/SatChain/config/genomes_v102.toml] [--genome Gar Mac]
-         [--set sat new] [--out RESULTS] [--date 2026-12-02] [--no-rule scan57_stream_shift] [--min-reciprocal 0.5]
-Outputs: G03_CLASSES_<G>_<set>_<date>.tsv, G03_DIFFERENCES_<date>.tsv, G03_CLASSES_summary_<date>.txt
-The copies tables are streamed (one pass each, one process); memory is a few numbers per array."""
-import sys, os, csv, glob, hashlib, collections, argparse, datetime
+A  STRUCTURAL VALIDATION (mandatory; a failed item = FAIL, the run stops). The run judged on its own tables, plus the reproducibility
+   of step 03 where its input is the same (a property of the run, not a comparison of results):
+     g03s_02_table        02 ids unique; coordinates inside the chromosome (FASTA index); array_length_bp = end - start; no array
+                          overlaps a masked interval
+     g03s_status_rows     every 02 array has exactly one status row and every status row an 02 array
+     g03s_status_rule     each status agrees with the input row by the rules of 03_monomer_copies.py: SKIPPED_BELOW_MIN_ARRAY_BP <=>
+                          length < --min-array-bp (from SWITCHES); SKIPPED_FEWER_THAN_THREE_PERIODS => min(length, 150,000) <
+                          3 x period; DECOMPOSED => neither; INVALID_PERIOD_OR_INTERVAL => period <= 0
+     g03s_copies          copies only for DECOMPOSED arrays and every DECOMPOSED array has copies; every tile on the chromosome of
+                          its array, inside the array, inside the chromosome, outside the masked intervals; monomer_index unique
+                          per array; the rows of an array contiguous; every tile class has a consensus row
+     g03s_reproducible    strict arrays (no seed unit, same unit-reduction rows) whose input fields (coordinates, period_mode_bp,
+                          array_length_bp: all that step 03 reads of a 02 row) equal the baseline have the baseline tile set
+                          (hash + copy number, as gates_v50.scan_copies) and status. Step 03 has no random number generator.
+     g03_pilot_frozen2    the frozen pilot arrays, matched by coordinates, reproduce tiles + reduction rows (a rerun control)
+     (gates_v50.py)       g03_switches, g03_seed_md5, g03_status, g03_no_floor, g03_03c, g03_primitive_present: unchanged
+B  REGRESSION COMPARISON with the baseline run (by COORDINATES; ids are renumbered by a masked interval). Every array gets a class:
+   unchanged / boundary_modified / new / removed / split / merged / unresolved_overlap (classify(), as in v2). Every difference gets
+   ONE explanation by a rule that is TESTED on the data of that array, or UNEXPLAINED:
+     mask            the masked bases account for it: a removed baseline array lies inside the masked intervals, or at least half of it does and its
+                     unmasked part is at most edge_bp long and touches a masked interval; a boundary_modified pair where the run array lies
+                     inside the baseline array, holds no masked base, and each piece it lost is at least half masked, its unmasked part
+                     at most edge_bp long and touching a masked interval. (v2 explained ANY difference of an array with 1 masked bp.)
+     mask_cf         (sets with a counterfactual) the baseline arrays at the position overlap a masked interval and the hybrid
+                     rerun (no stream shift) gives at that position exactly the run's arrays: the masked sequence alone gives it
+     counterfactual  (sets with a counterfactual: the scan-57 new sets) the control rerun H0 (58 > 58b > 58c on the run's scan)
+                     reproduces the run 02 table EXACTLY (every row, every field, ids included), and the hybrid rerun H1 (every scan
+                     window the mask does not touch takes the baseline-scan row) has at the position of the difference exactly the
+                     baseline arrays (every field but array_id): the difference is the shifted shuffle stream of step 57
+                     {data version} through a {definition}. If H0 differs from the run table at all, the rule explains nothing.
+     seeding         tile difference of an array with detector seed units in the run seed table AND a seed class (D..) in its run
+                     tiles: the seed entered the result; the baseline ran without seeds {definition}. Without a D class: unexplained.
+     reduction       tile difference of an array whose APPLIED unit reductions (parent classes) differ from the baseline's
+                     {execution version: unit-reduction rules of step 03}. Other reduction-label changes: unexplained.
+     follows         a tile / status difference of an array whose own input-field or class difference is explained, and whose
+                     status agrees with its row (g03s_status_rule): the same verdict
+   REMOVED from v2: scan57_stream_shift (a zone rule: location + one changed window) and other_set_array_changed (explained arrays
+   outside the mask through an overlap). An entry in [g03_classes] explain raises.
+   The status of EVERY run array without a one-to-one baseline array is tested (status_unmatched rows).
+   Numeric bound: g03_applied_le_prev (count of applied reductions <= baseline): exceeded = a review row.
+C  STATE of a set: FAIL (a structural item failed) / REVIEW_REQUIRED (structural passes; at least one UNEXPLAINED row, not accepted) /
+   PASS_WITH_WARNINGS (structural passes; every difference explained by a tested rule, or the review rows accepted by digest) /
+   PASS (no difference). review_digest() = sha256 of the sorted UNEXPLAINED rows: an acceptance names the digest and the row count,
+   so it can never cover a row that was not in the reviewed table (gates_v50.py reads config/gate_review_accept.toml)."""
+import sys, os, re, csv, json, hashlib, collections
 sys.dont_write_bytecode = True
-try: import tomllib
-except ImportError: tomllib = None
 csv.field_size_limit(1 << 30)
 
-TREE_DEFAULT = 'F:/data/SatChain'
-RUN_DEFAULT = 'D:/satchain_v5.0_run_v1.0.2_2026-12-01'          # the run of record this proposal was written for
 TILE = ('chrom', 'genomic_start_0based', 'genomic_end', 'strand', 'monomer_class')     # = gates_v50.TILE
 INPUT_FIELDS = ('period_mode_bp', 'array_length_bp')            # what 03_monomer_copies.py reads from a 02 row besides the coordinates
-SETNAME = {'sat': 'existing', 'new': 'new'}
+MAX_BOOT_BP = 150000                                             # 03_monomer_copies.py line 98
+STATES = ('PASS', 'PASS_WITH_WARNINGS', 'REVIEW_REQUIRED', 'FAIL')
+EXIT = {'PASS': 0, 'PASS_WITH_WARNINGS': 0, 'REVIEW_REQUIRED': 12, 'FAIL': 1}
 CLASSES = ('unchanged', 'boundary_modified', 'new', 'removed', 'split', 'merged', 'unresolved_overlap')
-RULES = ('masked_interval', 'scan57_stream_shift', 'other_set_array_changed')
+RULES = ('mask', 'mask_cf', 'counterfactual', 'seeding', 'reduction', 'follows')
+RETIRED_RULES = ('scan57_stream_shift', 'other_set_array_changed')
+EDGE_BP = 5000
 CLASS_COLS = ['genome', 'set', 'class', 'row_of', 'array_id_run', 'array_id_baseline', 'chrom', 'start_run', 'end_run', 'start_baseline', 'end_baseline',
               'shift_start_bp', 'shift_end_bp', 'overlap_bp', 'reciprocal_overlap', 'reciprocal_overlap_outside_mask', 'baseline_bp_in_mask', 'mask_relation',
-              'partners', 'overlaps_unchanged_array', 'other_set_overlap', 'group', 'status_run', 'status_baseline', 'input_fields_differ', 'identical_tiles',
+              'partners', 'overlaps_unchanged_array', 'group', 'status_run', 'status_baseline', 'input_fields_differ', 'identical_tiles',
               'copies_baseline', 'copies_run', 'conf_bp_baseline', 'conf_bp_run', 'n_differences', 'rules', 'verdict']
 DIFF_COLS = ['genome', 'set', 'kind', 'group', 'array_id_run', 'array_id_baseline', 'chrom', 'start_run', 'end_run', 'start_baseline', 'end_baseline',
-             'detail', 'rule', 'explanation', 'cause', 'verdict']
+             'detail', 'rule', 'explanation', 'cause', 'evidence', 'verdict']
 
 
-# ------------------------------------------------------------------------------------------------------------ tables (as the gate reads them)
+# ------------------------------------------------------------------------------------------------------------ tables
 def rd(p):
     with open(p, newline='', encoding='utf-8') as fh:
         return list(csv.DictReader((l for l in fh if not l.startswith('#')), delimiter='\t'))
 
 
-def scan_copies(p, keep=None):
-    """per array: order-free hash of the tile set, copies, confident bp (complete and >= 80 %), totals: the function of gates_v50.py,
-    plus (keep = set of array ids) the tiles of those arrays as tuples, for the comparison on a common interval"""
+def scan_copies(p, keep=None, arrays=None, mask=None, L=None):
+    """ONE streamed pass over a copies table. Per array: order-free hash of the tile set, copies, confident bp (complete and >= 80 %),
+    the set of tile classes; totals (= gates_v50.scan_copies). keep = array ids whose tiles are returned as tuples. arrays = {id: 02
+    row} (+ mask, L = chromosome lengths) switches on the structural counters of g03s_copies."""
     H = collections.defaultdict(int); N = collections.Counter(); CB = collections.Counter(); tot = collections.Counter(); T = collections.defaultdict(list)
+    CL = collections.defaultdict(set); bad = collections.Counter(); ex = collections.defaultdict(set); done, cur, idx = set(), None, set()
+    mask = mask or {}
+    def flag(k, a): bad[k] += 1; (len(ex[k]) < 5) and ex[k].add(a)
     with open(p, newline='', encoding='utf-8') as fh:
         it = csv.reader(fh, delimiter='\t'); h = next(it); ix = [h.index(c) for c in TILE]
         ia, ii, il, ik = (h.index(c) for c in ('array_id', 'best_alignment_identity', 'observed_length_bp', 'complete_or_truncated'))
+        im = h.index('monomer_index') if 'monomer_index' in h else None
+        ic, isx, iex, icl = ix[0], ix[1], ix[2], ix[4]
         for r in it:
             a = r[ia]; k = '\t'.join(r[i] for i in ix)
             H[a] = (H[a] + int.from_bytes(hashlib.blake2b(k.encode(), digest_size=8).digest(), 'little')) & 0xFFFFFFFFFFFFFFFF
-            N[a] += 1; tot['copies'] += 1
+            N[a] += 1; tot['copies'] += 1; CL[a].add(r[icl])
             if keep and a in keep: T[a].append(tuple(r[i] for i in ix))
-            try: v = float(r[ii]); L = int(r[il])
+            if arrays is not None:
+                if a != cur:
+                    if a in done: flag('rows_of_an_array_not_contiguous', a)
+                    if cur is not None: done.add(cur)
+                    cur, idx = a, set()
+                if im is not None:
+                    if r[im] in idx: flag('monomer_index_repeated', a)
+                    idx.add(r[im])
+                x = arrays.get(a)
+                if x is None: flag('copies_of_an_array_not_in_02', a)
+                else:
+                    try: s, e = int(r[isx]), int(r[iex])
+                    except ValueError: flag('tile_coordinates_not_integer', a); s = e = None
+                    if s is not None:
+                        if r[ic] != x['chrom']: flag('tile_on_another_chromosome', a)
+                        if s < int(x['start_0based']) or e > int(x['end']): flag('tile_outside_its_array', a)
+                        if L is not None and (s < 0 or e <= s or e > L.get(r[ic], -1)): flag('tile_outside_chromosome_or_empty', a)
+                        if any(s < me and e > ms for ms, me, _ in mask.get(r[ic], ())): flag('tile_in_a_masked_interval', a)
+            try: v = float(r[ii]); Lb = int(r[il])
             except ValueError: continue
-            if v >= 80 and r[ik] == 'complete': tot['conf'] += 1; tot['conf_bp'] += L; CB[a] += L
-    return H, N, CB, tot, T
+            if v >= 80 and r[ik] == 'complete': tot['conf'] += 1; tot['conf_bp'] += Lb; CB[a] += Lb
+    return dict(H=H, N=N, CB=CB, tot=tot, T=T, CL=CL, bad=bad, ex={k: sorted(v) for k, v in ex.items()})
 
 
 def red_sig(p):
@@ -98,9 +122,11 @@ def red_sig(p):
     return {a: tuple(sorted(v)) for a, v in s.items()}, c
 
 
+def applied(sig): return {t[0] for t in sig if t[1] == 'applied'}
+
+
 # ------------------------------------------------------------------------------------------------------------ masked intervals
 def load_mask(paths):
-    """BED files -> {chrom: [(start, end, name), ...]} merged over the files (0-based half-open)"""
     raw = collections.defaultdict(list)
     for p in paths:
         if not p or not os.path.isfile(p): continue
@@ -121,8 +147,7 @@ def masked_bp(mask, c, s, e): return sum(max(0, min(e, me) - max(s, ms)) for ms,
 
 
 def clip(mask, c, s, e):
-    """the parts of [s, e) outside the masked intervals"""
-    seg = [(s, e)]
+    seg = [(s, e)] if e > s else []
     for ms, me, _ in mask.get(c, ()):
         nxt = []
         for a, b in seg:
@@ -141,21 +166,30 @@ def mask_relation(mask, c, s, e):
 def ovl(s1, e1, s2, e2): return max(0, min(e1, e2) - max(s1, s2))
 
 
-# ------------------------------------------------------------------------------------------------------------ 1 array classes
+def edge_pieces_ok(mask, c, pieces, edge_bp):
+    """each given segment is at least half masked, and its unmasked pieces are at most edge_bp long and touch a masked interval"""
+    ends = {x for ms, me, _ in mask.get(c, ()) for x in (ms, me)}
+    for s, e in pieces:
+        if e > s and 2 * masked_bp(mask, c, s, e) < e - s: return False          # a few masked bases do not account for a larger unmasked loss
+        for a, b in clip(mask, c, s, e):
+            if b - a > edge_bp or not (a in ends or b in ends): return False
+    return True
+
+
+# ------------------------------------------------------------------------------------------------------------ classes (as v2)
 def classify(A, B, mask=None, min_rec=0.5):
-    """A = 02 rows of the run, B = 02 rows of the baseline -> (rows, pairs)
-    rows: one dict per array of the run, plus one per baseline array without a one-to-one counterpart (CLASS_COLS subset)
-    pairs: [(run id, baseline id, class)] for unchanged and boundary_modified arrays (the arrays the checks are made on)"""
+    """A = 02 rows of the run, B = of the baseline -> (rows, pairs); pairs = [(run id, baseline id, class)] for unchanged and
+    boundary_modified arrays. Each row carries _grp_run / _grp_base: the arrays of its overlap group (the footprint of a difference)."""
     mask = mask or {}
     a = [(r['array_id'], r['chrom'], int(r['start_0based']), int(r['end'])) for r in A]
     b = [(r['array_id'], r['chrom'], int(r['start_0based']), int(r['end'])) for r in B]
     rows = []; pairs = []
-    def row(cls, of, x=None, y=None, **kw):
+    def row(cls, of, x=None, y=None, gx=None, gy=None, **kw):
         d = dict.fromkeys(CLASS_COLS, ''); d.update({'class': cls, 'row_of': of})
         if x: d.update(array_id_run=x[0], chrom=x[1], start_run=x[2], end_run=x[3])
         if y: d.update(array_id_baseline=y[0], chrom=y[1], start_baseline=y[2], end_baseline=y[3], baseline_bp_in_mask=masked_bp(mask, *y[1:]), mask_relation=mask_relation(mask, *y[1:]))
-        d.update(kw); rows.append(d); return d
-    # identical coordinates (arrays with the same coordinates inside one table are matched in table order)
+        d.update(kw); d['_grp_run'] = list(gx) if gx is not None else ([x] if x else []); d['_grp_base'] = list(gy) if gy is not None else ([y] if y else [])
+        rows.append(d); return d
     kb = collections.defaultdict(list)
     for y in b: kb[y[1:]].append(y)
     ra, used = [], set(); exact_b = collections.defaultdict(list); exact_a = collections.defaultdict(list)
@@ -165,11 +199,10 @@ def classify(A, B, mask=None, min_rec=0.5):
             row('unchanged', 'both', x, y, shift_start_bp=0, shift_end_bp=0, overlap_bp=x[3] - x[2], reciprocal_overlap='1.000', reciprocal_overlap_outside_mask='1.000')
         else: ra.append(x)
     rb = [y for y in b if y[0] not in used]
-    # largest-overlap links among the non-identical arrays
     byc_a = collections.defaultdict(list); byc_b = collections.defaultdict(list)
     for x in ra: byc_a[x[1]].append(x)
     for y in rb: byc_b[y[1]].append(y)
-    O = collections.defaultdict(dict)                        # ('a', id) -> {('b', id): bp}
+    O = collections.defaultdict(dict)
     for c in set(byc_a) & set(byc_b):
         for x in byc_a[c]:
             for y in byc_b[c]:
@@ -187,8 +220,7 @@ def classify(A, B, mask=None, min_rec=0.5):
     comp = collections.defaultdict(lambda: ([], []))
     for i in A_: comp[find(('a', i))][0].append(A_[i])
     for i in B_: comp[find(('b', i))][1].append(B_[i])
-    def unchanged_overlaps(z, table):                         # an unmatched array against the exact-matched arrays of the other table
-        return ','.join(w[0] for w in table.get(z[1], ()) if ovl(z[2], z[3], w[2], w[3]) > 0)
+    def unchanged_overlaps(z, table): return ','.join(w[0] for w in table.get(z[1], ()) if ovl(z[2], z[3], w[2], w[3]) > 0)
     def partners(k): return ','.join(f'{t[1]}:{bp}' for t, bp in sorted(O.get(k, {}).items(), key=lambda t: -t[1]))
     for xs, ys in sorted(comp.values(), key=lambda t: ((t[0] or t[1])[0][1], (t[0] or t[1])[0][2])):
         xs.sort(key=lambda t: t[2]); ys.sort(key=lambda t: t[2])
@@ -206,147 +238,139 @@ def classify(A, B, mask=None, min_rec=0.5):
             if cls == 'boundary_modified': pairs.append((x[0], y[0], cls))
         else:
             cls = 'split' if len(ys) == 1 and len(xs) >= 2 else 'merged' if len(xs) == 1 and len(ys) >= 2 else 'unresolved_overlap'
-            for x in xs: row(cls, 'run', x, None, array_id_baseline=','.join(y[0] for y in ys), partners=partners(('a', x[0])), overlap_bp=sum(O.get(('a', x[0]), {}).values()))
-            for y in ys: row(cls, 'baseline', None, y, array_id_run=','.join(x[0] for x in xs), partners=partners(('b', y[0])), overlap_bp=sum(O.get(('b', y[0]), {}).values()))
+            for x in xs: row(cls, 'run', x, None, xs, ys, array_id_baseline=','.join(y[0] for y in ys), partners=partners(('a', x[0])), overlap_bp=sum(O.get(('a', x[0]), {}).values()))
+            for y in ys: row(cls, 'baseline', None, y, xs, ys, array_id_run=','.join(x[0] for x in xs), partners=partners(('b', y[0])), overlap_bp=sum(O.get(('b', y[0]), {}).values()))
     return rows, pairs
 
 
-# ------------------------------------------------------------------------------------------------------------ scan-57 windows (evidence of the stream rule)
-def scan_windows(path, want):
-    """want = {chrom: [(s, e), ...]} -> {(chrom, s, e): {(scale, ws, we): (max_excess, best_lag)}}; one streamed pass"""
-    W = collections.defaultdict(dict)
-    if not want: return W
-    with open(path, encoding='utf-8') as fh:
-        next(fh)
-        for l in fh:
-            f = l.rstrip('\n').split('\t')
-            if f[0] not in want: continue
-            s, e = int(f[2]), int(f[3])
-            for ks, ke in want[f[0]]:
-                if s < ke and e > ks: W[(f[0], ks, ke)][(f[1], s, e)] = (f[5], f[6])
-    return W
+# ------------------------------------------------------------------------------------------------------------ counterfactual
+def _key(r): return tuple(sorted((k, v) for k, v in r.items() if k != 'array_id'))
 
 
-class Explainer:
-    """the rules of section 3. rules = the names switched on; order = {chrom: index in FASTA order}; scan_run / scan_prev = scan-57
-    tables of the run and of the baseline (both needed for the window evidence; without them scan57_stream_shift is not applied)"""
-    def __init__(self, mask, rules=RULES, order=None, scan_run=None, scan_prev=None):
-        self.mask, self.rules, self.order = mask or {}, set(rules), order or {}
-        self.scan_run = scan_run if scan_run and os.path.isfile(scan_run) else None; self.scan_prev = scan_prev if scan_prev and os.path.isfile(scan_prev) else None
-        self.win = {}
-        idx = [(self.order[c], s) for c, v in self.mask.items() if c in self.order for s, e, n in v]
-        self.first = min(idx) if idx else None               # (chromosome index, start) of the first masked base in FASTA order
-
-    def in_zone(self, c):
-        """scanned after the masked interval: the masked chromosome (its large-scale windows are all scanned after its small-scale
-        ones) or a later chromosome"""
-        return self.first is not None and c in self.order and self.order[c] >= self.first[0]
-
-    def load_windows(self, intervals):
-        want = collections.defaultdict(list)
-        for c, s, e in set(intervals):
-            if self.in_zone(c) and (c, s, e) not in self.win: want[c].append((s, e))
-        if not want or not (self.scan_run and self.scan_prev): return
-        wr, wp = scan_windows(self.scan_run, want), scan_windows(self.scan_prev, want)
-        for c, v in want.items():
-            for s, e in v:
-                a, b = wr.get((c, s, e), {}), wp.get((c, s, e), {}); keys = set(a) | set(b)
-                ch = [k for k in keys if a.get(k) != b.get(k)]
-                self.win[(c, s, e)] = (len(keys), len(ch), sum(1 for k in ch if a.get(k, ('', ''))[1] != b.get(k, ('', ''))[1]),
-                                       {a[k][1]: k for k in ch if k in a}, {b[k][1]: k for k in ch if k in b})      # n, changed, best lag changed, lag -> changed window (run / baseline)
-
-    def locate(self, st, source_scan, intervals_base, intervals_all, other_changed='', period=None):
-        """rule for a difference located on the genome -> (rule, explanation, cause, verdict). period = (baseline, run) for a
-        period_mode_bp difference: the stream rule then needs the direct link (58 takes the unit of a region from the best lag of
-        its maximum-excess window): the run period is the best lag of a CHANGED run window under the array and the baseline period the
-        best lag of a changed baseline window"""
-        if 'masked_interval' in self.rules:
-            hit = [(c, s, e, n) for c, s, e in intervals_base for ms, me, n in self.mask.get(c, ()) if ovl(s, e, ms, me) > 0]
-            if hit:
-                c, s, e, n = hit[0]; rel = mask_relation(self.mask, c, s, e)
-                return ('masked_interval', f'baseline array {c}:{s}-{e} lies {"inside" if rel == "inside" else "partly in"} the masked interval {n} '
-                        f'({masked_bp(self.mask, c, s, e)} of {e - s} bp): N in this assembly version', '{data version}', 'EXPLAINED')
-        if 'other_set_array_changed' in self.rules and other_changed:
-            return ('other_set_array_changed', f'overlaps an array of the other set whose own change is EXPLAINED: {other_changed}', 'as for that array', 'EXPLAINED')
-        if 'scan57_stream_shift' in self.rules and source_scan and intervals_all and all(self.in_zone(c) for c, s, e in intervals_all):
-            ev = [self.win.get(k) for k in dict.fromkeys(intervals_all)]        # an unchanged array gives the same interval twice (run, baseline)
-            if all(v is not None and v[1] > 0 for v in ev):
-                n, d, dl = sum(v[0] for v in ev), sum(v[1] for v in ev), sum(v[2] for v in ev)
-                if period is None:
-                    return ('scan57_stream_shift', f'scan-57 windows under the array with other values than in the baseline scan: {d} of {n} ({dl} with another best lag); shuffle stream of step 57 shifted from the '
-                            f'masked interval on; candidate region, unit lag or tier of 58 / 58b follow (location + changed windows: not a per-array proof of the membership change)', '{data version} through {definition}', 'EXPLAINED')
-                kr = next((v[3][str(period[1])] for v in ev if str(period[1]) in v[3]), None); kb = next((v[4][str(period[0])] for v in ev if str(period[0]) in v[4]), None)
-                if kr is not None and kb is not None:
-                    return ('scan57_stream_shift', f'the period is the best lag of a scan-57 window whose values changed: baseline {period[0]} bp = window {kb[0]} {kb[1]}-{kb[2]} of the baseline scan, run {period[1]} bp = '
-                            f'window {kr[0]} {kr[1]}-{kr[2]} of the run scan ({d} of {n} windows under the array changed; shuffle stream of step 57 shifted from the masked interval on)', '{data version} through {definition}', 'EXPLAINED')
-        return ('none', 'UNEXPLAINED', 'not established', 'UNEXPLAINED')
+def index_rows(rows):
+    ix = collections.defaultdict(list)
+    for r in rows: ix[r['chrom']].append(r)
+    return ix
 
 
-# ------------------------------------------------------------------------------------------------------------ 2 + 3 one set
-def compare_set(G, st, D, D9, mask=None, seeds=None, rerun=None, pilot_dir=None, explainer=None, min_rec=0.5, other=None, log=print):
-    """the baseline comparison of one genome and set. D = step-03 folder of the run, D9 = of the baseline.
-    other = (class rows of the other set) or None, for the column other_set_overlap.
-    -> dict(rows, diffs, counts, checks, totals, totals_base, decisions, decisions_base, pairs)"""
-    mask = mask or {}; seeds = seeds or set(); rerun = rerun or set(); ex = explainer or Explainer(mask)
-    A = rd(os.path.join(D, '02_satellite_arrays.tsv')); B = rd(os.path.join(D9, '02_satellite_arrays.tsv'))
-    rows, pairs = classify(A, B, mask, min_rec)
+def rows_at(index, c, ivs):
+    return sorted(_key(r) for r in index.get(c, ()) if any(ovl(int(r['start_0based']), int(r['end']), s, e) for s, e in ivs))
+
+
+class Counterfactual:
+    """H0 / H1 02 tables written by code/g03_counterfactual.py. ok = H0 equals the run 02 table exactly (rows, order, every field)."""
+    def __init__(self, folder, run_rows, set_name='new', run_root=None, genome=None):
+        self.folder = (folder or '').replace('\\', '/'); self.ok = False; self.why = 'no counterfactual for this set (02 rows not from scan 57)'; self.idx = {}; self.manifest = {}
+        if set_name != 'new': return
+        if not folder: self.why = 'no counterfactual folder configured'; return
+        h0p, h1p, mp = (os.path.join(folder, f) for f in ('H0_02_new.tsv', 'H1_02_new.tsv', 'MANIFEST.json'))
+        if not (os.path.isfile(h0p) and os.path.isfile(h1p)): self.why = f'counterfactual tables missing in {folder}'; return
+        H0 = rd(h0p); H1 = rd(h1p)
+        if os.path.isfile(mp): self.manifest = json.load(open(mp, encoding='utf-8'))
+        if [tuple(sorted(r.items())) for r in H0] != [tuple(sorted(r.items())) for r in run_rows]:
+            n = sum(1 for p, q in zip(H0, run_rows) if p != q) + abs(len(H0) - len(run_rows))
+            self.why = f'H0 (58 > 58b > 58c rerun on the run scan) differs from the run 02 table in {n} rows: the run table is not what its scan gives; the counterfactual rule explains nothing'
+            return
+        M = self.manifest; rp = M.get('replay_run') or {}; rb_ = M.get('replay_baseline')
+        if rp.get('different') != 0 or not rp.get('windows'): self.why = f'scan-57 replay of the run scan missing or different ({rp}): the run scan is not shown to be what step 57 gives'; return
+        if not isinstance(rb_, dict) or rb_.get('different') != 0 or not rb_.get('windows'): self.why = f'scan-57 replay of the baseline scan missing or different ({rb_})'; return
+        for k, p in (('H0', h0p), ('H1', h1p)):
+            if (M.get('outputs') or {}).get(k, {}).get('sha256') != hashlib.sha256(open(p, 'rb').read()).hexdigest(): self.why = f'{k} is not the file of MANIFEST.json'; return
+        sc_ = os.path.join(run_root, 'scan57', f'scan57_{genome}_job0.tsv') if run_root else None
+        if sc_ and (hashlib.sha256(open(sc_, "rb").read()).hexdigest() if os.path.isfile(sc_) else "missing") != (M.get('inputs') or {}).get('scan_run', {}).get('sha256'): self.why = 'the run scan changed after the counterfactual was made'; return
+        self.ok = True; self.why = f'replay: {rp["windows"]} run and {rb_["windows"]} baseline scan windows recomputed, 0 different; H0 = run 02 table ({len(H0)} rows, every field, ids included); H1 {len(H1)} rows'; self.idx = index_rows(H1)
+
+    def at(self, c, ivs): return rows_at(self.idx, c, ivs)
+
+
+# ------------------------------------------------------------------------------------------------------------ one set
+def status_rule(row, status, min_bp):
+    """None when the status agrees with the 02 row by the rules of 03_monomer_copies.py, else the reason"""
+    n = int(row['end']) - int(row['start_0based']); p = int(row['period_mode_bp']); L = int(row['array_length_bp'])
+    few = p > 0 and min(n, MAX_BOOT_BP) < 3 * p
+    if status == 'SKIPPED_BELOW_MIN_ARRAY_BP': return None if L < min_bp else f'length {L} >= --min-array-bp {min_bp}'
+    if L < min_bp: return f'length {L} < --min-array-bp {min_bp} but status {status}'
+    if status == 'INVALID_PERIOD_OR_INTERVAL': return None if (p <= 0 or n <= 0) else f'period {p} > 0'
+    if status == 'SKIPPED_FEWER_THAN_THREE_PERIODS': return None if few else f'{min(n, MAX_BOOT_BP)} bp >= 3 x period {p}'
+    if status == 'DECOMPOSED' and few: return f'DECOMPOSED although {min(n, MAX_BOOT_BP)} bp < 3 x period {p}'
+    return None
+
+
+def compare_set(G, st, D, D9, mask=None, seeds=None, pilot_dir=None, cf_dir=None, fai_len=None, min_array_bp=5000, edge_bp=EDGE_BP, min_rec=0.5, run_root=None):
+    """structural validation + regression comparison of one genome and set. D = step-03 folder of the run, D9 = of the baseline (None:
+    structural only). -> dict(structural, rows, diffs, checks, state, review, digest, totals, totals_base, copies_delta, ...)"""
+    mask = mask or {}; seeds = seeds or set()
+    A = rd(os.path.join(D, '02_satellite_arrays.tsv')); ra = {r['array_id']: r for r in A}
+    Srows = rd(os.path.join(D, '03_array_status.tsv')); S = {r['array_id']: r['status'] for r in Srows}; nS = collections.Counter(r['array_id'] for r in Srows)
+    sig, dc = red_sig(os.path.join(D, '03_unit_reduction.tsv'))
+    B = rd(os.path.join(D9, '02_satellite_arrays.tsv')) if D9 else []; rb = {r['array_id']: r for r in B}
+    rows, pairs = classify(A, B, mask, min_rec) if D9 else ([], [])
     for r in rows: r['genome'], r['set'] = G, st
-    ra = {r['array_id']: r for r in A}; rb = {r['array_id']: r for r in B}
-    source_scan = bool(A) and str(A[0].get('source', '')).startswith('scan57')
-    byrun = {r['array_id_run']: r for r in rows if r['row_of'] in ('both', 'run')}
-    # other set: overlaps with arrays of the other set that are not unchanged
-    if other:
-        oth = collections.defaultdict(list)
-        for o in other:
-            if o['class'] == 'unchanged': continue
-            for s_, e_, i_ in ((o['start_run'], o['end_run'], o['array_id_run']), (o['start_baseline'], o['end_baseline'], o['array_id_baseline'])):
-                if s_ != '': oth[o['chrom']].append((int(s_), int(e_), f"{i_}({o['class']};{o['verdict']})"))
-        for r in rows:
-            if r['class'] == 'unchanged': continue
-            iv = [(int(r[a_]), int(r[b_])) for a_, b_ in (('start_run', 'end_run'), ('start_baseline', 'end_baseline')) if r[a_] != '']
-            r['other_set_overlap'] = ','.join(sorted({n for s_, e_, n in oth.get(r['chrom'], ()) for p, q in iv if ovl(p, q, s_, e_) > 0}))
-            r['_other_explained'] = ','.join(n for n in r['other_set_overlap'].split(',') if n.endswith(';EXPLAINED)'))
-    S = {r['array_id']: r['status'] for r in rd(os.path.join(D, '03_array_status.tsv'))}; S9 = {r['array_id']: r['status'] for r in rd(os.path.join(D9, '03_array_status.tsv'))}
-    sig, dc = red_sig(os.path.join(D, '03_unit_reduction.tsv')); sig9, dc9 = red_sig(os.path.join(D9, '03_unit_reduction.tsv'))
     bm = [(x, y) for x, y, c in pairs if c == 'boundary_modified']
-    H, N, CB, tot, T = scan_copies(os.path.join(D, '03_monomer_copies.tsv'), keep={x for x, y in bm})
-    H9, N9, CB9, tot9, T9 = scan_copies(os.path.join(D9, '03_monomer_copies.tsv'), keep={y for x, y in bm})
-    diffs = []
+    C = scan_copies(os.path.join(D, '03_monomer_copies.tsv'), keep={x for x, y in bm}, arrays=ra, mask=mask, L=fai_len)
+    H, N, CB, tot, T, CL = C['H'], C['N'], C['CB'], C['tot'], C['T'], C['CL']
+    cons = collections.defaultdict(set)
+    for r in rd(os.path.join(D, '03_array_consensus.tsv')): cons[r['array_id']].add(r['monomer_class'])
+    # ================================================================ A structural
+    sc = collections.OrderedDict()
+    ids = [r['array_id'] for r in A]; dup = [x for x, n in collections.Counter(ids).items() if n > 1]
+    outc = [r['array_id'] for r in A if fai_len is not None and (r['chrom'] not in fai_len or int(r['start_0based']) < 0 or int(r['end']) > fai_len[r['chrom']] or int(r['end']) <= int(r['start_0based']))]
+    lenb = [r['array_id'] for r in A if int(r['array_length_bp']) != int(r['end']) - int(r['start_0based'])]
+    inm = [r['array_id'] for r in A if masked_bp(mask, r['chrom'], int(r['start_0based']), int(r['end']))]
+    sc['g03s_02_table'] = (not (dup or outc or lenb or inm) and fai_len is not None, f'{len(A)} arrays: duplicated ids {len(dup)} {dup[:5]}; outside the chromosome ' + (f'{len(outc)} {outc[:5]}' if fai_len is not None else 'NOT TESTED: no FASTA index')
+                           + f'; array_length_bp != end - start {len(lenb)} {lenb[:5]}; overlapping a masked interval {len(inm)} {inm[:5]}')
+    nost = [x for x in ids if x not in S]; multi = [x for x, n in nS.items() if n > 1]; orphan = [x for x in S if x not in ra]
+    sc['g03s_status_rows'] = (not (nost or multi or orphan), f'02 arrays without a status row {len(nost)} {nost[:5]}; with several {len(multi)} {multi[:5]}; status rows without a 02 array {len(orphan)} {orphan[:5]}')
+    srule = [(x, w) for x in ids if x in S for w in [status_rule(ra[x], S[x], min_array_bp)] if w]
+    sc['g03s_status_rule'] = (not srule, f'statuses that disagree with their input row (min-array-bp {min_array_bp}, 3 periods within {MAX_BOOT_BP:,} bp): {len(srule)} {srule[:4]}')
+    withc_notdec = [a for a in N if S.get(a) != 'DECOMPOSED']; dec_noc = [a for a, s in S.items() if s == 'DECOMPOSED' and not N.get(a)]
+    nocons = [a for a in CL if CL[a] - cons.get(a, set())]; bad = dict(C['bad'])
+    sc['g03s_copies'] = (not (withc_notdec or dec_noc or nocons or bad), f'{tot["copies"]:,} copies: arrays with copies but not DECOMPOSED {len(withc_notdec)} {withc_notdec[:5]}; DECOMPOSED without copies {len(dec_noc)} {dec_noc[:5]}; '
+                         f'tile classes without a consensus row {len(nocons)} {nocons[:5]}; ' + ('; '.join(f'{k} {v} {C["ex"].get(k, [])}' for k, v in sorted(bad.items())) or 'every tile on its chromosome, inside its array and the chromosome, outside the masked intervals; monomer_index unique; rows contiguous'))
+    diffs = []; checks = collections.OrderedDict()
+    res = dict(structural=sc, rows=rows, diffs=diffs, checks=checks, totals=tot, totals_base=collections.Counter(), decisions=dc, decisions_base=collections.Counter(), pairs=pairs,
+               n_run=len(A), n_base=len(B), pilot=[], copies_delta={}, tiles=collections.Counter(), arrays=[], review=[], digest='', counts=collections.Counter(),
+               counts_base=collections.Counter(), id_changed=0, conf_low=[], cf_note='no baseline')
+    if not D9:
+        res['state'] = 'PASS' if all(v[0] for v in sc.values()) else 'FAIL'; return res
+    # ================================================================ B regression
+    S9 = {r['array_id']: r['status'] for r in rd(os.path.join(D9, '03_array_status.tsv'))}
+    sig9, dc9 = red_sig(os.path.join(D9, '03_unit_reduction.tsv'))
+    C9 = scan_copies(os.path.join(D9, '03_monomer_copies.tsv'), keep={y for x, y in bm})
+    H9, N9, CB9, tot9, T9 = C9['H'], C9['N'], C9['CB'], C9['tot'], C9['T']
+    res.update(totals_base=tot9, decisions_base=dc9)
+    byrun = {r['array_id_run']: r for r in rows if r['row_of'] in ('both', 'run')}
+    cf = Counterfactual(cf_dir, A, st, run_root, G); idx_run, idx_base = index_rows(A), index_rows(B)
     def diff(kind, r, detail, group=''):
         d = dict.fromkeys(DIFF_COLS, ''); d.update(genome=G, set=st, kind=kind, group=group, detail=detail)
         for k in ('array_id_run', 'array_id_baseline', 'chrom', 'start_run', 'end_run', 'start_baseline', 'end_baseline'): d[k] = r[k]
         d['_row'] = r; diffs.append(d); return d
-    # --- class differences (one row per array that is not unchanged)
     for r in rows:
         if r['class'] == 'unchanged': continue
         if r['class'] == 'boundary_modified':
-            det = (f"start {r['shift_start_bp']:+d} bp, end {r['shift_end_bp']:+d} bp; reciprocal overlap {r['reciprocal_overlap']} ({r['reciprocal_overlap_outside_mask']} outside the masked intervals); "
-                   f"baseline bp in a masked interval {r['baseline_bp_in_mask']}")
-        elif r['class'] == 'new':
-            det = 'no baseline array overlaps it' + (f"; it overlaps the unchanged baseline array(s) {r['overlaps_unchanged_array']}" if r['overlaps_unchanged_array'] else '')
-        elif r['class'] == 'removed':
-            det = f"no run array overlaps it; masked interval: {r['mask_relation']}" + (f"; it overlaps the unchanged run array(s) {r['overlaps_unchanged_array']}" if r['overlaps_unchanged_array'] else '')
-        else:
-            det = f"{r['row_of']} array of a {r['class']} group; overlaps (id:bp) {r['partners']}" + (f"; reciprocal overlap {r['reciprocal_overlap']}" if r['reciprocal_overlap'] else '')
+            det = f"start {r['shift_start_bp']:+d} bp, end {r['shift_end_bp']:+d} bp; reciprocal overlap {r['reciprocal_overlap']} ({r['reciprocal_overlap_outside_mask']} outside the masked intervals); baseline bp in a masked interval {r['baseline_bp_in_mask']}"
+        elif r['class'] == 'new': det = 'no baseline array overlaps it' + (f"; it overlaps the unchanged baseline array(s) {r['overlaps_unchanged_array']}" if r['overlaps_unchanged_array'] else '')
+        elif r['class'] == 'removed': det = f"no run array overlaps it; masked interval: {r['mask_relation']}" + (f"; it overlaps the unchanged run array(s) {r['overlaps_unchanged_array']}" if r['overlaps_unchanged_array'] else '')
+        else: det = f"{r['row_of']} array of a {r['class']} group; overlaps (id:bp) {r['partners']}" + (f"; reciprocal overlap {r['reciprocal_overlap']}" if r['reciprocal_overlap'] else '')
         diff('class:' + r['class'], r, det)
-    # --- checks on the matched arrays
-    cat = collections.Counter(); arr_rows = []; nonid = collections.Counter(); st_odd = []
+        x = r['array_id_run']
+        if r['class'] != 'boundary_modified' and r['row_of'] in ('run', 'both') and x in ra and S.get(x) != 'DECOMPOSED':
+            diff('status_unmatched', r, f'run array without a one-to-one baseline array has status {S.get(x, "MISSING")} (input row: {ra[x]["array_length_bp"]} bp, period {ra[x]["period_mode_bp"]})')
+    cat = collections.Counter(); arr_rows = []; nonrepro = []; delta = collections.Counter(); n_tested = 0
     for x, y, cls in pairs:
-        r = byrun[x]; fd = [f for f in INPUT_FIELDS if f in ra[x] and f in rb[y] and ra[x][f] != rb[y][f] and not (f == 'array_length_bp' and cls == 'boundary_modified')]
-        for f in set(ra[x]) & set(rb[y]):
-            if ra[x][f] != rb[y][f] and f not in ('array_id', 'chrom', 'start_0based', 'end'): nonid[f] += 1
+        r = byrun[x]; fd = [f for f in INPUT_FIELDS if ra[x].get(f) != rb[y].get(f) and not (f == 'array_length_bp' and cls == 'boundary_modified')]
         r['input_fields_differ'] = ';'.join(f'{f}:{rb[y][f]}->{ra[x][f]}' for f in fd)
-        grp = 'rerun_list' if x in rerun else 'seeded' if x in seeds else 'decision_changed' if sig.get(x) != sig9.get(y) else 'strict'
+        grp = 'seeded' if x in seeds else 'decision_changed' if sig.get(x) != sig9.get(y) else 'strict'
         same = H.get(x) == H9.get(y) and N.get(x, 0) == N9.get(y, 0)
         r.update(group=grp, status_run=S.get(x, 'MISSING'), status_baseline=S9.get(y, 'MISSING'), identical_tiles=int(same), copies_baseline=N9.get(y, 0), copies_run=N.get(x, 0), conf_bp_baseline=CB9.get(y, 0), conf_bp_run=CB.get(x, 0))
-        cat[(grp, same)] += 1; arr_rows.append((x, grp, y, cls, int(same), N9.get(y, 0), N.get(x, 0), CB9.get(y, 0), CB.get(x, 0)))
-        for f in fd:
-            d_ = diff('input02:' + f, r, f'{f} baseline {rb[y][f]} -> run {ra[x][f]} (step 03 reads this field)', grp)
-            if f == 'period_mode_bp': d_['_period'] = (rb[y][f], ra[x][f])
-        if S.get(x) != S9.get(y):
-            gate = S.get(x) != 'DECOMPOSED'
-            if gate: st_odd.append(x)
-            diff('status' if gate else 'status_now_DECOMPOSED', r, f'status baseline {S9.get(y, "MISSING")} -> run {S.get(x, "MISSING")}' + ('' if gate else ' (the present gate accepts DECOMPOSED)'), grp)
+        cat[(grp, same)] += 1; delta[grp] += N.get(x, 0) - N9.get(y, 0)
+        arr_rows.append((x, grp, y, cls, int(same), N9.get(y, 0), N.get(x, 0), CB9.get(y, 0), CB.get(x, 0)))
+        if grp == 'strict' and cls == 'unchanged' and not fd:
+            n_tested += 1
+            if not same or S.get(x) != S9.get(y): nonrepro.append(f'{x}={y} copies {N9.get(y, 0)}->{N.get(x, 0)} status {S9.get(y)}->{S.get(x)}')
+            continue                                                         # structural (g03s_reproducible), not a regression row
+        for f in fd: diff('input02:' + f, r, f'{f} baseline {rb[y][f]} -> run {ra[x][f]} (step 03 reads this field)', grp)
+        if S.get(x) != S9.get(y): diff('status', r, f'status baseline {S9.get(y, "MISSING")} -> run {S.get(x, "MISSING")}', grp)
         if not same:
             det = f'copies baseline {N9.get(y, 0)} -> run {N.get(x, 0)}; confident bp {CB9.get(y, 0)} -> {CB.get(x, 0)}'
             if cls == 'boundary_modified':
@@ -354,144 +378,111 @@ def compare_set(G, st, D, D9, mask=None, seeds=None, rerun=None, pilot_dir=None,
                 inside = lambda t: {q for q in t if int(q[1]) >= lo and int(q[2]) <= hi}
                 tx, ty = inside(T.get(x, ())), inside(T9.get(y, ()))
                 det += f'; tiles inside the common interval {lo}-{hi}: shared {len(tx & ty)}, only baseline {len(ty - tx)}, only run {len(tx - ty)}'
-            if grp == 'decision_changed': det += f'; reduction rows baseline {len(sig9.get(y, ()))} ({",".join(sorted({t[1] for t in sig9.get(y, ())})) or "none"}) -> run {len(sig.get(x, ()))} ({",".join(sorted({t[1] for t in sig.get(x, ())})) or "none"})'
+            if grp == 'seeded': det += f'; seed classes (D..) in the run tiles: {",".join(sorted(k for k in CL.get(x, ()) if k.startswith("D"))) or "none"}'
+            if grp == 'decision_changed': det += f'; applied reductions baseline {sorted(applied(sig9.get(y, ())))} -> run {sorted(applied(sig.get(x, ())))}'
             diff('tiles', r, det, grp)
-    # --- pilot arrays (frozen pilot: baseline ids; matched by coordinates)
-    pilot = []
+    delta['unmatched_run_arrays'] = sum(N.get(x, 0) for x in ra) - sum(N.get(x, 0) for x, y, c in pairs)
+    delta['unmatched_baseline_arrays'] = -(sum(N9.get(y, 0) for y in rb) - sum(N9.get(y, 0) for x, y, c in pairs))
+    res['copies_delta'] = dict(delta)
+    sc['g03s_reproducible'] = (not nonrepro, f'strict arrays with identical input fields tested {n_tested}; with another tile set or status than the baseline: {len(nonrepro)} {nonrepro[:5]}')
     if pilot_dir and os.path.isdir(pilot_dir):
         kk = collections.defaultdict(list)
         for r in A: kk[(r['chrom'], r['start_0based'], r['end'])].append(r['array_id'])
-        Hp, Np, _, _, _ = scan_copies(os.path.join(pilot_dir, '03_monomer_copies.tsv')); sigp, _ = red_sig(os.path.join(pilot_dir, '03_unit_reduction.tsv'))
+        Cp = scan_copies(os.path.join(pilot_dir, '03_monomer_copies.tsv')); sigp, _ = red_sig(os.path.join(pilot_dir, '03_unit_reduction.tsv'))
         for p in rd(os.path.join(pilot_dir, '02_satellite_arrays.tsv')):
-            x = (kk.get((p['chrom'], p['start_0based'], p['end'])) or [None])[0]; c, s, e = p['chrom'], int(p['start_0based']), int(p['end'])
-            ok = x is not None and H.get(x) == Hp.get(p['array_id']) and N.get(x) == Np.get(p['array_id']) and sig.get(x) == sigp.get(p['array_id'])
-            pilot.append((p['array_id'], x or '', c, s, e, ok))
-            if not ok:
-                fake = dict.fromkeys(CLASS_COLS, ''); fake.update(array_id_run=x or '', array_id_baseline=p['array_id'], chrom=c, start_baseline=s, end_baseline=e, start_run=s if x else '', end_run=e if x else '')
-                d = diff('pilot', fake, 'no run array at the coordinates of the pilot array' if x is None else f'copies pilot {Np.get(p["array_id"])} -> run {N.get(x)}; tiles equal {H.get(x) == Hp.get(p["array_id"])}; reduction rows equal {sig.get(x) == sigp.get(p["array_id"])}')
-                d['_row'] = None
-    # --- explanations
-    def ivs(d, which):
-        out = []
-        if which in ('base', 'all') and d['start_baseline'] != '': out.append((d['chrom'], int(d['start_baseline']), int(d['end_baseline'])))
-        if which in ('run', 'all') and d['start_run'] != '': out.append((d['chrom'], int(d['start_run']), int(d['end_run'])))
+            x = (kk.get((p['chrom'], p['start_0based'], p['end'])) or [None])[0]
+            ok = x is not None and H.get(x) == Cp['H'].get(p['array_id']) and N.get(x) == Cp['N'].get(p['array_id']) and sig.get(x) == sigp.get(p['array_id'])
+            res['pilot'].append((p['array_id'], x or '', p['chrom'], int(p['start_0based']), int(p['end']), ok))
+        ptxt = ', '.join(a_ + ' = ' + (x_ or 'none') + (' reproduces' if ok_ else ' DIFFERENT') for a_, x_, c_, s_, e_, ok_ in res['pilot']) or 'pilot folder without arrays'
+        sc['g03_pilot_frozen2'] = (bool(res['pilot']) and all(t[5] for t in res['pilot']), 'pilot arrays (baseline id = run id, matched by coordinates; tiles + reduction rows): ' + ptxt)
+    # ---------------------------------------------------------------- explanations
+    def footprint(d):
+        r = d['_row']; out = [(x[2], x[3]) for x in r['_grp_run']] + [(y[2], y[3]) for y in r['_grp_base']]
+        for a_, b_ in (('start_run', 'end_run'), ('start_baseline', 'end_baseline')):
+            if d[a_] != '' and (int(d[a_]), int(d[b_])) not in out: out.append((int(d[a_]), int(d[b_])))
         return out
-    if source_scan: ex.load_windows([k for d in diffs if d['kind'].startswith(('class:', 'input02:')) for k in ivs(d, 'all')])
-    upstream = {}                                             # run id -> verdict tuple of its input02 difference(s)
+    def explain_located(d):
+        r = d['_row']; c = d['chrom']; fp = footprint(d); kind = d['kind']
+        base_here, run_here = rows_at(idx_base, c, fp), rows_at(idx_run, c, fp)
+        bmask = [y for y in r['_grp_base'] if masked_bp(mask, c, y[2], y[3])]
+        span = f'{c}:{min(s for s, e in fp)}-{max(e for s, e in fp)}'
+        if kind == 'class:removed':
+            y = r['_grp_base'][0]
+            if r['mask_relation'] == 'inside' or (r['mask_relation'] == 'partial' and edge_pieces_ok(mask, c, [(y[2], y[3])], edge_bp)):
+                return ('mask', f'baseline array {c}:{y[2]}-{y[3]} lies {r["mask_relation"]} in the masked interval ({masked_bp(mask, c, y[2], y[3])} of {y[3] - y[2]} bp masked; '
+                        f'an unmasked piece, if any, is <= {edge_bp} bp at the mask edge)', '{data version}', f'masked-interval BED; baseline 02 row {y[0]}')
+        if kind == 'class:boundary_modified':
+            x, y = r['_grp_run'][0], r['_grp_base'][0]
+            if bmask and x[2] >= y[2] and x[3] <= y[3] and not masked_bp(mask, c, x[2], x[3]) and edge_pieces_ok(mask, c, [(y[2], x[2]), (x[3], y[3])], edge_bp):
+                return ('mask', f'run array {x[2]}-{x[3]} = baseline array {y[2]}-{y[3]} without its {masked_bp(mask, c, y[2], y[3])} masked bp and at most {edge_bp} bp at the mask edge',
+                        '{data version}', f'masked-interval BED; 02 rows {x[0]} / {y[0]}')
+        if cf.ok:
+            h1 = cf.at(c, fp)
+            if bmask and h1 == run_here and h1 != base_here:
+                return ('mask_cf', f'the hybrid rerun without the stream shift gives at {span} exactly the run arrays ({len(run_here)}); the baseline arrays there overlap the masked interval',
+                        '{data version}', f'{cf.folder}/H1_02_new.tsv at {span}')
+            if h1 == base_here and base_here != run_here:
+                return ('counterfactual', f'H0 = run table; the hybrid rerun (no stream shift) gives at {span} exactly the baseline arrays ({len(base_here)}, every field but the id): '
+                        'the shuffle stream of step 57 shifted by the masked interval', '{data version} through {definition}', f'{cf.folder}/H1_02_new.tsv at {span}')
+        return None
+    lead = {}
     for d in diffs:
-        r = d['_row']; oc = r.get('_other_explained', '') if r else ''
-        if d['kind'].startswith('class:') or d['kind'].startswith('input02:') or d['kind'] == 'pilot':
-            v = ex.locate(st, source_scan and d['kind'] != 'pilot', ivs(d, 'base'), ivs(d, 'all'), oc, d.get('_period'))
-            d['rule'], d['explanation'], d['cause'], d['verdict'] = v
-            if d['kind'].startswith('input02:'):
-                prev = upstream.get(d['array_id_run'])
-                upstream[d['array_id_run']] = v if prev is None or v[3] == 'UNEXPLAINED' else prev
+        if d['kind'].startswith(('class:', 'input02:')):
+            v = explain_located(d)
+            if v: d['rule'], d['explanation'], d['cause'], d['evidence'] = v; d['verdict'] = 'EXPLAINED'
+            else:
+                d['rule'], d['cause'], d['evidence'], d['verdict'] = 'none', 'not established', '', 'UNEXPLAINED'
+                d['explanation'] = 'no tested rule applies' + (f' ({cf.why})' if st == 'new' and not cf.ok else '')
+            if id(d['_row']) not in lead or d['verdict'] == 'UNEXPLAINED': lead[id(d['_row'])] = d
     for d in diffs:
         if d['verdict']: continue
-        r = d['_row']; up = upstream.get(d['array_id_run']); cls_d = next((q for q in diffs if q['_row'] is r and q['kind'].startswith('class:')), None)
-        if cls_d is not None:                                # boundary_modified: the interval itself changed
-            d['rule'] = 'interval_changed -> ' + cls_d['rule']; d['cause'] = cls_d['cause']; d['verdict'] = cls_d['verdict']
-            d['explanation'] = 'the interval of the array changed (class boundary_modified), so the tables are not expected to be equal; the interval change: ' + cls_d['explanation']
-        elif up is not None:
-            d['rule'] = 'input_row_differs -> ' + up[0]; d['cause'] = up[2]; d['verdict'] = up[3]
-            d['explanation'] = f"the 02 input row of step 03 differs ({r['input_fields_differ']}); the input difference: {up[1]}"
-        elif d['kind'] == 'status_now_DECOMPOSED':
-            d['rule'] = 'present gate rule'; d['verdict'] = 'ALLOWED_BY_GROUP'; d['cause'] = 'not examined'; d['explanation'] = 'DECOMPOSED in this run: accepted by the present gate (g03_status_vs_prev tests only arrays that are not DECOMPOSED)'
-        elif d['kind'] == 'tiles' and d['group'] in ('seeded', 'decision_changed', 'rerun_list'):
-            d['rule'] = 'group ' + d['group']; d['verdict'] = 'ALLOWED_BY_GROUP'; d['cause'] = '{definition} at group level; not examined array by array'
-            d['explanation'] = {'seeded': 'the array has detector seed units in the seed table of this run (re-keyed by coordinates): the present gate does not require the baseline tile set',
-                                'decision_changed': 'the unit-reduction rows of the array differ from the baseline: the present gate does not require the baseline tile set',
-                                'rerun_list': 'the array is in the rerun list of the baseline table'}[d['group']]
+        r = d['_row']; up = lead.get(id(r)); x = d['array_id_run']
+        srule = status_rule(ra[x], S.get(x, ''), min_array_bp) if x in ra else 'no run row'
+        if up is not None:
+            ok = up['verdict'] == 'EXPLAINED' and (d['kind'] == 'tiles' or srule is None)
+            d['rule'] = 'follows ' + up['rule']; d['cause'] = up['cause']; d['evidence'] = up['evidence']; d['verdict'] = 'EXPLAINED' if ok else 'UNEXPLAINED'
+            d['explanation'] = f'follows the {up["kind"]} difference of this array ({up["verdict"]})' + ('' if d['kind'] == 'tiles' else f'; status agrees with the input row: {"yes" if srule is None else srule}')
+        elif d['kind'] == 'tiles' and d['group'] == 'seeded' and any(k.startswith('D') for k in CL.get(x, ())) and not any(k.startswith('D') for k in C9['CL'].get(d['array_id_baseline'], ())):
+            d['rule'] = 'seeding'; d['verdict'] = 'EXPLAINED'; d['cause'] = '{definition}: the baseline ran without detector seeds'
+            d['evidence'] = f'seed table of the run; run tiles of {x} carry {",".join(sorted(k for k in CL[x] if k.startswith("D")))}'
+            d['explanation'] = 'detector seed units in the run seed table and a seed class (D..) in the run tiles of the array, none in the baseline tiles: the seed entered the result'
+        elif d['kind'] == 'tiles' and d['group'] == 'decision_changed' and applied(sig.get(x, ())) != applied(sig9.get(d['array_id_baseline'], ())):
+            d['rule'] = 'reduction'; d['verdict'] = 'EXPLAINED'; d['cause'] = '{execution version}: unit-reduction rules of step 03'; d['evidence'] = '03_unit_reduction.tsv of run and baseline'
+            d['explanation'] = 'the applied unit reductions of the array differ from the baseline (an applied reduction replaces a class by its sub-unit classes)'
         else:
-            d['rule'] = 'none'; d['explanation'] = 'UNEXPLAINED'; d['cause'] = 'not established'; d['verdict'] = 'UNEXPLAINED'
-    rank = {'UNEXPLAINED': 3, 'ALLOWED_BY_GROUP': 2, 'EXPLAINED': 1}
-    per = collections.defaultdict(list)
+            d['rule'] = 'none'; d['verdict'] = 'UNEXPLAINED'; d['cause'] = 'not established'
+            d['explanation'] = {'seeded': 'seeded array without a seed class (D..) in its run tiles: the seed cannot be shown to have entered the result',
+                                'decision_changed': 'reduction rows differ but the applied reductions are the same: the tile difference is not accounted for'}.get(d['group'], 'no tested rule applies') \
+                if d['kind'] == 'tiles' else 'status changed with the same input row' if d['kind'] == 'status' else 'no tested rule applies'
+    if dc['applied'] > dc9['applied']:
+        d = dict.fromkeys(DIFF_COLS, ''); d.update(genome=G, set=st, kind='bound:g03_applied_le_prev', detail=f'applied {dc["applied"]} > baseline {dc9["applied"]}', rule='none',
+                                                   explanation='numeric bound of the regression group exceeded', cause='not established', verdict='UNEXPLAINED'); d['_row'] = None; diffs.append(d)
+    rank = {'UNEXPLAINED': 2, 'EXPLAINED': 1}; per = collections.defaultdict(list)
     for d in diffs:
-        if d['_row'] is not None: per[id(d['_row'])].append(d)
+        if d.get('_row') is not None: per[id(d['_row'])].append(d)
     for r in rows:
-        ds = per.get(id(r), [])
-        r['n_differences'] = len(ds); r['rules'] = ' | '.join(sorted({d['rule'] for d in ds})); r['verdict'] = max((d['verdict'] for d in ds), key=lambda v: rank[v]) if ds else 'NO_DIFFERENCE'
+        ds = per.get(id(r), []); r['n_differences'] = len(ds); r['rules'] = ' | '.join(sorted({d['rule'] for d in ds}))
+        r['verdict'] = max((d['verdict'] for d in ds), key=lambda v: rank[v]) if ds else 'NO_DIFFERENCE'
     counts = collections.Counter(r['class'] for r in rows if r['row_of'] in ('both', 'run')); counts_b = collections.Counter(r['class'] for r in rows if r['row_of'] == 'baseline')
     unexp = lambda kinds: [d for d in diffs if d['verdict'] == 'UNEXPLAINED' and d['kind'].split(':')[0] in kinds]
-    checks = collections.OrderedDict()
-    checks['g03_input02'] = (not unexp(('class', 'input02')), f"arrays by coordinates: {dict((c, counts[c]) for c in CLASSES if counts[c])} | baseline-side rows {dict((c, counts_b[c]) for c in CLASSES if counts_b[c])}; "
+    checks['g03_input02'] = (not unexp(('class', 'input02')), f"arrays by coordinates: {dict((c, counts[c]) for c in CLASSES if counts[c])} | baseline side {dict((c, counts_b[c]) for c in CLASSES if counts_b[c])}; "
                              f"input-field differences {sum(1 for d in diffs if d['kind'].startswith('input02:'))}; UNEXPLAINED {len(unexp(('class', 'input02')))}")
-    checks['g03_status_vs_prev'] = (not unexp(('status',)), f"matched arrays not DECOMPOSED with another status than the baseline: {len(st_odd)}; UNEXPLAINED {len(unexp(('status',)))}")
-    strict_bad = [d for d in diffs if d['kind'] == 'tiles' and d['group'] == 'strict']
-    checks['g03_confinement'] = (not unexp(('tiles',)), f"strict arrays with another tile set than the baseline: {len(strict_bad)}; all tile differences {sum(1 for d in diffs if d['kind'] == 'tiles')}; UNEXPLAINED {len(unexp(('tiles',)))}")
-    if pilot_dir:
-        ptxt = ', '.join(a_ + ' = ' + (x_ or 'none') + (' reproduces' if ok_ else ' DIFFERENT') for a_, x_, c_, s_, e_, ok_ in pilot) or 'pilot folder without arrays'
-        checks['g03_pilot_frozen2'] = (bool(pilot) and not unexp(('pilot',)), 'pilot arrays (baseline id = run id, matched by coordinates; tiles + reduction rows): ' + ptxt)
-    checks['g03_applied_le_prev'] = (dc['applied'] <= dc9['applied'], f"applied {dc['applied']} <= baseline {dc9['applied']} (a count: not keyed by array)")
-    for d in diffs: d.pop('_row', None); d.pop('_period', None)
-    return dict(rows=rows, diffs=diffs, counts=counts, counts_base=counts_b, checks=checks, totals=tot, totals_base=tot9, decisions=dc, decisions_base=dc9, pairs=pairs,
-                tiles=cat, arrays=arr_rows, nonid_fields=nonid, pilot=pilot, n_run=len(A), n_base=len(B), id_changed=sum(1 for x, y, c in pairs if c == 'unchanged' and x != y), conf_low=[x for x, y, c in pairs if CB9.get(y, 0) > 0 and CB.get(x, 0) < 0.98 * CB9[y]])
+    checks['g03_status_vs_prev'] = (not unexp(('status', 'status_unmatched')), f"status differences (matched arrays and run arrays without a one-to-one baseline array) {sum(1 for d in diffs if d['kind'] in ('status', 'status_unmatched'))}; UNEXPLAINED {len(unexp(('status', 'status_unmatched')))}")
+    checks['g03_confinement'] = (not unexp(('tiles',)), f"tile differences of matched arrays outside g03s_reproducible {sum(1 for d in diffs if d['kind'] == 'tiles')}; UNEXPLAINED {len(unexp(('tiles',)))}")
+    checks['g03_applied_le_prev'] = (not unexp(('bound',)), f'applied {dc["applied"]} <= baseline {dc9["applied"]} (a count)')
+    for d in diffs: d.pop('_row', None)
+    for r in rows: r.pop('_grp_run', None); r.pop('_grp_base', None)
+    review = [d for d in diffs if d['verdict'] == 'UNEXPLAINED']
+    state = 'FAIL' if not all(v[0] for v in sc.values()) else 'REVIEW_REQUIRED' if review else 'PASS_WITH_WARNINGS' if diffs else 'PASS'
+    res.update(state=state, review=review, digest=review_digest(review), counts=counts, counts_base=counts_b, tiles=cat, arrays=arr_rows, cf_note=cf.why,
+               id_changed=sum(1 for x, y, c in pairs if c == 'unchanged' and x != y), conf_low=[x for x, y, c in pairs if CB9.get(y, 0) > 0 and CB.get(x, 0) < 0.98 * CB9[y]])
+    return res
 
 
-# ------------------------------------------------------------------------------------------------------------ defaults from the config
-def load_config(tree, genomes_toml, run_root):
-    if tomllib is None: raise SystemExit('Python >= 3.11 (tomllib) is needed to read the config')
-    with open(genomes_toml, 'rb') as fh: C = tomllib.load(fh)
-    sp = os.path.join(tree, 'config', 'settings.toml'); S = {}
-    if os.path.isfile(sp):
-        with open(sp, 'rb') as fh: S = tomllib.load(fh)
-    def exp(v): return str(v).replace('\\', '/').replace('{run}', run_root).replace('{root}', tree)
-    return C, S, exp
-
-
-def resolve(G, C, S, exp, run_root):
-    """every path of one genome, from its [genome.<G>] table (and [paths] assembly_exclude_bed of settings.toml)"""
-    g = C['genome'][G]; B = g.get('baseline', {}); prefix = g.get('prefix', 'fClaHyb_' + G); R = {}
-    for st in ('sat', 'new'):
-        d = os.path.join(run_root, 's03_pristine', G, SETNAME[st])
-        if not os.path.isdir(d): d = os.path.join(run_root, 'out', f'{prefix}_satellites') if st == 'sat' else os.path.join(run_root, f'new03_{G}')
-        pt = exp(B['prev_tree']) if B.get('prev_tree') else None
-        R[st] = (d, (os.path.join(pt, 'out', f"{B.get('prev_prefix', prefix)}_satellites") if st == 'sat' else os.path.join(pt, f'new03_{G}')) if pt else None)
-    R['seeds'] = exp(g['seeds']) if g.get('seeds') else None
-    R['pilot'] = os.path.join(exp(B['pilot']), G) if B.get('pilot') else None
-    src = exp(g.get('source_fasta') or g.get('fasta') or '')
-    R['mask'] = sorted(glob.glob(os.path.join(os.path.dirname(src), 'MASK_INTERVALS*.bed'))) if src else []
-    xb = S.get('paths', {}).get('assembly_exclude_bed')
-    if xb: R['mask'].append(exp(xb))
-    R['fai'] = next((p for p in (src + '.fai', exp(g.get('fasta', '')) + '.fai') if os.path.isfile(p)), None)
-    R['scan_run'] = os.path.join(run_root, 'scan57', f'scan57_{G}_job0.tsv')
-    R['scan_prev'] = exp(g['scan57_pinned']) if g.get('scan57_pinned') else (os.path.join(exp(B['old_tree']), 'scan57', f'scan57_{G}_job0.tsv') if B.get('old_tree') else None)
-    R['rerun'] = exp(B['rerun_list']) if B.get('rerun_list') else None
-    R['baseline'] = B
-    return R
-
-
-def fasta_order(fai):
-    return {l.split('\t')[0]: i for i, l in enumerate(open(fai, encoding='utf-8'))} if fai and os.path.isfile(fai) else {}
-
-
-def gate_setup(sc5, G, run_root, P=lambda p: p):
-    """for code/gates_v50.py g03 (v2): masked intervals, FASTA order, scan tables and the explanation rules that are ON, from the
-    config the gate already reads. NO key of [genome.<G>] is needed (a value change there marks every finished unit of the genome
-    stale): masks = settings.toml [inputs_excluding] exclude + [paths] assembly_exclude_bed (both exist since 2026-11-29); the
-    baseline scan = [inputs_excluding] scan. New, optional section [g03_classes]:
-        min_reciprocal_overlap = 0.5
-        explain = [{ rule = "scan57_stream_shift", reason = "...", evidence = "...", by = "author", date = "..." }]
-    masked_interval and other_set_array_changed are always on (they are read from the data of the array); scan57_stream_shift is on
-    only when [g03_classes] explain names it WITH a reason (an entry without rule or reason raises, as [gates] accept does)."""
-    S = sc5.settings(); X = S.get('g03_classes', {}); IE = S.get('inputs_excluding', {}); g = sc5.config()['genome'][G]
-    beds = [P(sc5._expand(p, G)) for p in X.get('mask_beds', IE.get('exclude', []))]
-    xb = S.get('paths', {}).get('assembly_exclude_bed')
-    if xb and P(sc5._expand(xb)) not in beds: beds.append(P(sc5._expand(xb)))
-    fai = next((p for p in (P(sc5._expand(g[k], G)) + '.fai' for k in ('fasta', 'source_fasta') if g.get(k)) if os.path.isfile(p)), None); order = fasta_order(fai)
-    mask = load_mask(beds)
-    if order: mask = {c: v for c, v in mask.items() if c in order}
-    rules = ['masked_interval', 'other_set_array_changed']; why = {}
-    for e in X.get('explain', []):
-        if not isinstance(e, dict) or e.get('rule') not in RULES or not str(e.get('reason', '')).strip():
-            raise ValueError(f'settings.toml [g03_classes] explain: every entry needs a rule of {RULES} and a reason, got {e!r}')
-        if G in e.get('genomes', [G]) and e['rule'] not in rules: rules.append(e['rule'])
-        why[e['rule']] = '; '.join(f'{k} {e[k]}' for k in ('reason', 'evidence', 'by', 'date') if e.get(k))
-    sp = X.get('scan57_prev', IE.get('scan', {}))
-    scan_prev = P(sc5._expand(sp[G], G)) if isinstance(sp, dict) and sp.get(G) else None
-    scan_run = P(os.path.join(run_root, 'scan57', f'scan57_{G}_job0.tsv'))
-    return dict(mask=mask, order=order, rules=rules, why=why, beds=beds, fai=fai, min_rec=float(X.get('min_reciprocal_overlap', 0.5)),
-                explainer=Explainer(mask, rules, order, scan_run, scan_prev), scan_run=scan_run, scan_prev=scan_prev)
+def review_digest(rows):
+    """sha256 over the sorted UNEXPLAINED rows (kind, ids, coordinates, detail): an acceptance names this digest and the row count"""
+    keys = sorted('\t'.join(str(d.get(k, '')) for k in ('genome', 'set', 'kind', 'group', 'array_id_run', 'array_id_baseline', 'chrom', 'start_run', 'end_run', 'start_baseline', 'end_baseline', 'detail')) for d in rows)
+    return ('sha256:' + hashlib.sha256('\n'.join(keys).encode('utf-8')).hexdigest()) if keys else ''
 
 
 def write_tsv(path, cols, rows):
@@ -500,64 +491,28 @@ def write_tsv(path, cols, rows):
         for r in rows: w.writerow([r.get(c, '') for c in cols])
 
 
-def main(argv=None):
-    here = os.path.dirname(os.path.abspath(__file__))
-    ap = argparse.ArgumentParser(description='g03 baseline comparison by coordinates, with classes and explanations (lane L20 proposal)')
-    ap.add_argument('--tree', default=TREE_DEFAULT, help='SatChain tree (read only: config)'); ap.add_argument('--genomes-toml', default=None)
-    ap.add_argument('--run-root', default=os.environ.get('SATCHAIN_ROOT') or RUN_DEFAULT); ap.add_argument('--genome', nargs='*', default=None); ap.add_argument('--set', nargs='*', default=['sat', 'new'], choices=['sat', 'new'])
-    ap.add_argument('--out', default=os.path.join(os.path.dirname(here), 'RESULTS')); ap.add_argument('--date', default=datetime.date.today().isoformat())
-    ap.add_argument('--min-reciprocal', type=float, default=0.5); ap.add_argument('--no-rule', nargs='*', default=[], choices=RULES, help='switch an explanation rule off (its rows become UNEXPLAINED)')
-    ap.add_argument('--mask-bed', nargs='*', default=None, help='masked intervals (default: MASK_INTERVALS*.bed beside source_fasta + settings.toml [paths] assembly_exclude_bed)')
-    a = ap.parse_args(argv); run = a.run_root.replace('\\', '/'); tree = a.tree.replace('\\', '/')
-    gt = a.genomes_toml or os.path.join(tree, 'config', 'genomes_v102.toml'); C, S, exp = load_config(tree, gt, run)
-    genomes = a.genome or [g for g, v in C['genome'].items() if v.get('use', True) and v.get('baseline', {}).get('prev_tree')]
-    rules = [r for r in RULES if r not in a.no_rule]; os.makedirs(a.out, exist_ok=True); out = []; alld = []; verdict = {}
-    def say(s=''): print(s, flush=True); out.append(s)
-    say(f'g03_classes.py {datetime.datetime.now():%Y-%m-%d %H:%M}  run {run} | config {gt}\nrules on: {", ".join(rules)} | reciprocal overlap cut {a.min_reciprocal}')
-    say('PASS RULE: a set passes when no difference is UNEXPLAINED. EXPLAINED = a rule applies to the data of that array; ALLOWED_BY_GROUP = tile difference of a seeded / decision_changed array '
-        '(not required to be identical by the present gate; recorded, not explained array by array). Not repeated here: the checks of g03 that use no baseline key (switches, seed md5, status complete, no floor rows, 03c).')
-    for G in genomes:
-        R = resolve(G, C, S, exp, run); mask = load_mask(a.mask_bed if a.mask_bed is not None else R['mask']); order = fasta_order(R['fai'])
-        say(f'\n##### {G}: masked intervals ' + '; '.join(f'{c}:{s}-{e}' for c, v in mask.items() for s, e, n in v if c in order or not order) + f' | FASTA order from {R["fai"]}')
-        seeds = {r['array_id'] for r in rd(R['seeds'])} if R['seeds'] and os.path.isfile(R['seeds']) else set()
-        rerun = {l.strip() for l in open(R['rerun'])} if R['rerun'] and os.path.isfile(R['rerun']) else set()
-        ex = Explainer({c: v for c, v in mask.items()}, rules, order, R['scan_run'], R['scan_prev'])
-        if 'scan57_stream_shift' in rules and not (ex.scan_run and ex.scan_prev): say(f'   NOTE scan57_stream_shift cannot be applied: scan tables missing ({R["scan_run"]}, {R["scan_prev"]})')
-        prev_rows = None; tot = collections.Counter()
-        for st in [s for s in ('sat', 'new') if s in a.set]:
-            D, D9 = R[st]
-            if not D9: say(f'== {G} {st}: no baseline in the config: nothing compared'); continue
-            res = compare_set(G, st, D, D9, mask, seeds, rerun, R['pilot'] if st == 'sat' else None, ex, a.min_reciprocal, other=prev_rows)
-            if prev_rows is None: prev_rows = res['rows']
-            tot.update(res['totals']); alld += res['diffs']
-            write_tsv(os.path.join(a.out, f'G03_CLASSES_{G}_{st}_{a.date}.tsv'), CLASS_COLS, res['rows'])
-            c, cb = res['counts'], res['counts_base']
-            say(f'\n== {G} {st}: {res["n_run"]} arrays in the run, {res["n_base"]} in the baseline ({D9})')
-            say('   classes (arrays of the run): ' + ', '.join(f'{k} {c[k]}' for k in CLASSES) + f' | unchanged arrays whose id changed: {res["id_changed"]}')
-            say('   baseline arrays without a one-to-one counterpart: ' + (', '.join(f'{k} {cb[k]}' for k in CLASSES if cb[k]) or 'none'))
-            rem = collections.Counter(r['mask_relation'] for r in res['rows'] if r['class'] == 'removed'); say(f'   removed arrays by masked interval: inside {rem["inside"]}, partial {rem["partial"]}, outside {rem["outside"]}')
-            say('   02 fields that differ among matched arrays (all fields): ' + (', '.join(f'{k} {v}' for k, v in sorted(res['nonid_fields'].items())) or 'none'))
-            for grp in ('strict', 'decision_changed', 'seeded', 'rerun_list'): say(f'   tiles, {grp}: identical {res["tiles"][(grp, True)]} | different {res["tiles"][(grp, False)]}')
-            say(f'   totals: copies {res["totals"]["copies"]:,} (baseline {res["totals_base"]["copies"]:,}); confident bp {res["totals"]["conf_bp"]:,} ({res["totals_base"]["conf_bp"]:,}); arrays with confident bp < 0.98 x baseline {len(res["conf_low"])}')
-            dv = collections.Counter((d['kind'], d['group'], d['rule'], d['verdict']) for d in res['diffs'])
-            say('   differences (kind | group | rule | verdict : n)')
-            for k, v in sorted(dv.items()): say(f'      {k[0]} | {k[1] or "-"} | {k[2]} | {k[3]} : {v}')
-            ok = True
-            for item, (good, txt) in res['checks'].items(): say(f'   {"PASS" if good else "FAIL"}  {item}  {txt}'); ok = ok and good
-            un = [d for d in res['diffs'] if d['verdict'] == 'UNEXPLAINED']
-            for d in un[:20]: say(f'      UNEXPLAINED {d["kind"]} {d["group"]} run {d["array_id_run"] or "-"} baseline {d["array_id_baseline"] or "-"} {d["chrom"]}:{d["start_run"] or d["start_baseline"]}-{d["end_run"] or d["end_baseline"]} {d["detail"][:160]}')
-            verdict[(G, st)] = ok; say(f'   => {G} {st} under the stated pass rule: {"PASS" if ok else "FAIL"} ({len(un)} UNEXPLAINED of {len(res["diffs"])} differences)')
-        B = R['baseline']
-        if 'copies_old' in B and tot['copies']:
-            g1 = B['copies_old'] <= tot['copies'] <= B['copies_prev']; g2 = tot['conf_bp'] >= B['confbp_old']
-            say(f'   NOTE gate g03all (counts, not keyed by array; not changed by this proposal): copies of both sets {tot["copies"]:,} between {B["copies_old"]:,} and {B["copies_prev"]:,}: {"PASS" if g1 else "FAIL"}; '
-                f'confident bp {tot["conf_bp"]:,} >= {B["confbp_old"]:,}: {"PASS" if g2 else "FAIL"}')
-    write_tsv(os.path.join(a.out, f'G03_DIFFERENCES_{a.date}.tsv'), DIFF_COLS, alld)
-    say('\n##### OVERALL: ' + '; '.join(f'{G} {st} {"PASS" if v else "FAIL"}' for (G, st), v in verdict.items()))
-    vc = collections.Counter((d['genome'], d['set'], d['verdict']) for d in alld); say('differences by verdict: ' + '; '.join(f'{k[0]} {k[1]} {k[2]} {v}' for k, v in sorted(vc.items())))
-    with open(os.path.join(a.out, f'G03_CLASSES_summary_{a.date}.txt'), 'w', encoding='utf-8', newline='\n') as fh: fh.write('\n'.join(out) + '\n')
-    return 0 if all(verdict.values()) else 1
+def fasta_lengths(fai):
+    if not fai or not os.path.isfile(fai): return None
+    return {l.split('\t')[0]: int(l.split('\t')[1]) for l in open(fai, encoding='utf-8')}
 
 
-if __name__ == '__main__':
-    sys.exit(main())
+def min_array_bp_of(switches_text, default=5000):
+    m = re.search(r'--min-array-bp\s+(\d+)', switches_text or '')
+    return int(m.group(1)) if m else default
+
+
+def gate_setup(sc5, G, run_root, P=lambda p: p):
+    """for gates_v50.py g03: masked intervals ([inputs_excluding] exclude + [paths] assembly_exclude_bed, or [g03_classes] mask_beds),
+    FASTA lengths, counterfactual folder ([g03_classes] counterfactual_dir, default {run}/g03cf/{g}), edge_bp. [g03_classes] explain
+    is retired: an entry raises, nothing is switched on by configuration."""
+    S = sc5.settings(); X = S.get('g03_classes', {}); IE = S.get('inputs_excluding', {}); g = sc5.config()['genome'][G]
+    for e in X.get('explain', []) or []:
+        raise ValueError(f'settings.toml [g03_classes] explain is retired in g03 v3 (rules {RETIRED_RULES} were removed; explanations are tested per array): {e!r}')
+    beds = [P(sc5._expand(p, G)) for p in X.get('mask_beds', IE.get('exclude', []))]
+    xb = S.get('paths', {}).get('assembly_exclude_bed')
+    if xb and P(sc5._expand(xb)) not in beds: beds.append(P(sc5._expand(xb)))
+    fai = next((p for p in (P(sc5._expand(g[k], G)) + '.fai' for k in ('fasta', 'source_fasta') if g.get(k)) if os.path.isfile(p)), None)
+    L = fasta_lengths(fai); mask = load_mask(beds)
+    if L: mask = {c: v for c, v in mask.items() if c in L}
+    cfd = str(X.get('counterfactual_dir', '{run}/g03cf/{g}')).replace('{run}', run_root).replace('{g}', G)
+    return dict(mask=mask, beds=beds, fai=fai, L=L, cf_dir=P(cfd), edge_bp=int(X.get('edge_bp', EDGE_BP)), min_rec=float(X.get('min_reciprocal_overlap', 0.5)))
