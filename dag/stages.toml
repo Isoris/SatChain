@@ -88,8 +88,8 @@ runner = "wsl"
 after = ["genome"]
 inputs = ["{g.fasta}"]
 outputs = ["{out}/01_trf_calls_extended.tsv"]
-cmds = [["python3", "-B", "{code}/upstream_v45/01_trf_calls_extended.py", "--genome", "{g.fasta}", "--tag", "{g}", "--out", "{out}", "--threads", "4"]]
-source = "driver 1 (pipeline_v4_5_fixed/run_all.sh step 1); needs the trf binary (WSL)"
+cmds = [["bash", "-c", "source ~/mambaforge/etc/profile.d/conda.sh && conda activate \"${SATCHAIN_CONDA_ENV:-assembly}\" && exec python3 -B \"$@\"", "up01_trf", "{code}/upstream_v45/01_trf_calls_extended.py", "--genome", "{g.fasta}", "--tag", "{g}", "--out", "{out}", "--threads", "4"]]
+source = "driver 1 (pipeline_v4_5_fixed/run_all.sh step 1); needs the trf binary (WSL); conda env activated as in wsl_03_v50.sh (1 Dec: trf is only in the env)"
 
 [[stage]]
 id = "up02_arrays"
