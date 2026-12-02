@@ -383,6 +383,7 @@ def build_manifest(drv, ctx, stages, root, genomes_toml, cache=None, hash_inputs
         except Exception: versions[m] = 'not found'
     return dict(freeze_id=f'FZ_{today()}_{digest[:12]}', created=now(), fp_version=FP_VERSION, root=root.replace('\\', '/'),
                 genomes_toml=npath(genomes_toml).replace('\\', '/'), run_root=(ctx.run or ''), genomes=list(ctx.active),
+                selected_configuration=(drv.step03_config().summary(drv.HERE) if hasattr(drv, 'step03_config') and os.path.isfile(os.path.join(drv.HERE, 'step03_config.py')) else {}),      # [2026-12-03] the record, its fingerprint, evidence, limitations and approval
                 code_digest=digest, n_enforced_files=n_enf, complete=not bad, required_missing_or_empty=[r['path'] for r in bad],
                 git=git, python=sys.version.split()[0], platform=platform.platform(), packages=versions,
                 counts=dict(tree_files=len(files), tree_bytes=nbytes, inputs=len(ins), inputs_hashed=sum(1 for r in ins if r['sha256']),

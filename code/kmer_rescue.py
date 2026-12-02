@@ -34,7 +34,8 @@ MAX_ITER2 = 3
 NOVEL_FRAC, MARGIN_MIN, NET_MIN = 0.02, 2.0, 3
 DUP_ID, CONTAIN_ID = 90.0, 85.0
 CAND_COLS = ['candidate', 'peak_bp', 'peak_pairs', 'anchor_pairs', 'windows', 'win_len_median', 'length', 'dup_of', 'contains',
-             'support', 'novel_bp', 'lost_under_K', 'margin', 'decision', 'reasons']
+             'support', 'novel_bp', 'lost_under_K', 'margin', 'decision', 'reasons', 'gain_pts', 'deviation_copies', 'deviation_bp']
+SEED_DEVREC = os.environ.get('SATCHAIN_SEED_DEVREC', '0')    # 0 off | 1 deviation copies anywhere | 2 deviation copies in tandem (runs of >= 3 consecutive)
 LIB_COLS = ['versioned_id', 'source', 'length', 'copies_library', 'copies_loop2', 'copies_final', 'sequence']
 
 
@@ -114,13 +115,16 @@ def sd_dec(M, fa, n, lib, tmp, tag):
     return dec, st
 
 
-def rescue(M, aid, full, fa, tmp, library, dec1, mode='all'):
+def rescue(M, aid, full, fa, tmp, library, dec1, mode='all', cands=None, prefix='K', need_abs=False, gain_min=None, rebuild=True):
+    # PILOT 2026-12-01: cands = external candidates (detector seeds, prefix 'D') judged by the same loop; need_abs = the F1 absolute
+    # novel-bp floor; gain_min = mean identity gain of the placed copies over the tandem of the best 1-6 bp motif (v49_fixes evidence rule)
     n = len(full); A = list(library); L1 = tiles_of(dec1); x1 = explained(L1, n)
     poor = ~x1 if mode == 'poor' else np.ones(n, bool)
-    cands, hist = discover(M, full, poor)
+    if cands is None: cands, hist = discover(M, full, poor)
+    else: hist = None
     keep = []
     for k, c in enumerate(cands, 1):
-        c['id'] = f'K{k:02d}'; c['length'] = len(c['seq']); c['dup_of'] = ''; c['contains'] = []
+        c['id'] = f'{prefix}{k:02d}'; c['length'] = len(c['seq']); c['dup_of'] = ''; c['contains'] = []
         for nm, s in A:
             pid, cov, _ = M.circ_match(c['seq'], s)
             if pid >= DUP_ID and abs(len(c['seq']) - len(s)) <= M.LEN_TOL * max(len(c['seq']), len(s)): c['dup_of'] = nm
@@ -147,7 +151,7 @@ def rescue(M, aid, full, fa, tmp, library, dec1, mode='all'):
             if len(cp) < M.MIN_CLASS: fate[kid] = f'no_support_iter{it}'; moved = True; continue
             big = cp if len(cp) <= M.CLUSTER_SAMPLE else [cp[i] for i in np.linspace(0, len(cp) - 1, M.CLUSTER_SAMPLE).astype(int)]
             ref = min(big, key=lambda x: abs(len(x) - np.median([len(y) for y in big])))
-            ns = M.consensus_of(big, ref); newK[kid] = ns
+            ns = M.consensus_of(big, ref) if rebuild else s; newK[kid] = ns      # PILOT: a detector seed keeps its unit (rebuild shrank 10-15 bp units to 7-10 bp)
             if M.circ_match(ns, s)[0] < 99.5: moved = True
         K = newK
         if not moved: break
@@ -168,7 +172,7 @@ def rescue(M, aid, full, fa, tmp, library, dec1, mode='all'):
             ev['support'] = len(sup); ev['novel_bp'] = int((kx & ~x1).sum()); ev['lost_under_K'] = int((x1 & ~x2 & ku).sum())
             mg = [t[4] - t[5] for t in sup if t[5] >= 0]
             ev['margin'] = round(float(np.median(mg)), 2) if mg else 'NA'
-            need = max(5 * len(K[kid]), 300) if F1 else max(3 * len(K[kid]), NOVEL_FRAC * n)
+            need = max(5 * len(K[kid]), 300) if (F1 or need_abs) else max(3 * len(K[kid]), NOVEL_FRAC * n)
             if ev['support'] < M.MIN_CLASS: ev['reasons'].append('support_below_MIN_CLASS')
             if ev['novel_bp'] < need: ev['reasons'].append(f'novel_bp_below_{int(need)}')
             if mg and ev['margin'] < MARGIN_MIN: ev['reasons'].append('margin_below_2')
@@ -177,6 +181,28 @@ def rescue(M, aid, full, fa, tmp, library, dec1, mode='all'):
             if len(cs) == 1:                                    # harmonic: one loop-1 class at a whole multiple of its length
                 la = len(dict(A)[cs[0]]); r_ = len(K[kid]) / la
                 if round(r_) >= 2 and abs(r_ - round(r_)) <= 0.05 * round(r_): ev['reasons'].append(f'harmonic_{round(r_)}x_{cs[0]}')
+            if gain_min is not None and sup:
+                import v49_fixes as V
+                mo = V.prim_share(K[kid])[1]; samp = sup if len(sup) <= 100 else [sup[i] for i in np.linspace(0, len(sup) - 1, 100).astype(int)]
+                g = [100 * ((1 - V._ed(q, K[kid]) / max(len(q), len(K[kid]))) - V._prim_id(q, mo))
+                     for q in ((full[t[0]:t[1]] if t[3] == '+' else M.rc(full[t[0]:t[1]])) for t in samp)]
+                ev['gain_pts'] = round(float(np.mean(g)), 1); scale = len(sup) / max(1, len(samp))
+                ev['deviation_copies'] = int(round(scale * sum(1 for x in g if x > 0.01)))
+                ev['deviation_bp'] = int(round(scale * sum(t[1] - t[0] for t, x in zip(samp, g) if x > 0.01)))
+                devrec = SEED_DEVREC == '1' and ev['deviation_copies'] >= M.MIN_CLASS and ev['deviation_bp'] >= max(5 * len(K[kid]), 300)
+                if SEED_DEVREC == '2':                              # the deviation-carrying copies must stand in tandem: runs of >= 3 consecutive copies
+                    ss = sorted(sup, key=lambda t: t[0]); dv = [100 * ((1 - V._ed(q, K[kid]) / max(len(q), len(K[kid]))) - V._prim_id(q, mo)) > 0.01
+                                                                for q in ((full[t[0]:t[1]] if t[3] == '+' else M.rc(full[t[0]:t[1]])) for t in ss)]
+                    runs = []; cur = []
+                    for t, d in zip(ss, dv):
+                        if d and cur and t[0] - cur[-1][1] <= 2: cur.append(t)
+                        else:
+                            if len(cur) >= 3: runs.append(cur)
+                            cur = [t] if d else []
+                    if len(cur) >= 3: runs.append(cur)
+                    ev['deviation_copies'] = sum(len(r) for r in runs); ev['deviation_bp'] = sum(t[1] - t[0] for r in runs for t in r)
+                    devrec = ev['deviation_copies'] >= M.MIN_CLASS and ev['deviation_bp'] >= max(5 * len(K[kid]), 300)
+                if ev['gain_pts'] < gain_min and not devrec: ev['reasons'].append(f'gain_over_motif_below_{int(gain_min)}')
             c['seq_final'] = K[kid]
         c.update(ev); c['decision'] = 'rejected' if ev['reasons'] else 'accepted'
         if c['decision'] == 'accepted': accepted.append(kid)

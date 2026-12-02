@@ -84,7 +84,7 @@ def cmd_crosswalk(a):
         if r['genome'] not in X: continue
         if r['level'] != 'family': drop(r, 'level is not family (the token labels of the coarse level are families)'); continue
         if (r.get('successor') or '').strip(): drop(r, 'superseded row (successor set)'); continue
-        if r['status'] not in ('assigned', 'new') or not r['global_id']: drop(r, f'status {r["status"] or "(blank)"}: no single global family'); continue
+        if r['status'] not in ('assigned', 'new', 'ASSIGNED_PROVISIONAL') or not r['global_id']: drop(r, f'status {r["status"] or "(blank)"}: no single global family'); continue      # ASSIGNED_PROVISIONAL: decision 13 (2026-12-02)
         keep.setdefault(r['local_id'], []).append(r)
     for lid, rs in sorted(keep.items()):
         if len({r['global_id'] for r in rs}) > 1:
@@ -93,7 +93,7 @@ def cmd_crosswalk(a):
         r = rs[0]; out.append(dict(local_id=lid, global_id=r['global_id'], genome=';'.join(sorted({x['genome'] for x in rs})), level='family', status=';'.join(sorted({x['status'] for x in rs}))))
     per = collections.Counter(g for r in out for g in r['genome'].split(';'))
     for g in a.genomes:
-        if not per.get(g): die(f'{a.global_ids}: genome {g} has no usable family row. Nothing was written.')
+        if not any(r['genome'] == g and r['level'] == 'family' for r in rows) or not per.get(g): die(f'{a.global_ids}: genome {g} has no usable family row. Nothing was written.')
     byg = collections.defaultdict(set)
     for r in out: byg[r['global_id']].update(r['genome'].split(';'))
     shared = sum(1 for v in byg.values() if len(v) >= 2)
@@ -101,7 +101,7 @@ def cmd_crosswalk(a):
     stem = a.out[:-4] if a.out.endswith('.tsv') else a.out
     write(stem + '_excluded.tsv', ['genome', 'local_id', 'level', 'global_id', 'status', 'reason'], exc, ['rows of the library left out of the crosswalk of phase C, with the reason'])
     # NO comment line in this table: rec03_tokens.py reads it with pandas and no comment character (its first line must be the header).
-    # The status of the library is carried as it stands (assigned / new): a global id is a library assignment, not a validated homology (contract v1, C5).
+    # The status of the library is carried as it stands (assigned / new / ASSIGNED_PROVISIONAL): a global id is a library assignment, not a validated homology (contract v1, C5).
     write(a.out, ['local_id', 'global_id', 'genome', 'level', 'status'], out)
     print(f'crosswalk: {len(out)} local families ({dict(per)}), {shared} global families in both genomes, {len(exc)} rows left out -> {a.out}', flush=True)
 

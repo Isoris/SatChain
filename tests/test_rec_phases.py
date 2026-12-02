@@ -193,7 +193,7 @@ flat = lambda s: [t for c in s['cmds'] for t in c]
 try:
     aB, gBs, aC, gCs = ST['rec_assemble_B'], ST['grec_B'], ST['rec_assemble_C'], ST['grec_C']; fa, fg, fc, fgc = flat(aB), flat(gBs), flat(aC), flat(gCs)
     okS = (aB['after'] == ['rec_tokens_B'] and gBs['after'] == ['rec_assemble_B'] and aC['after'] == ['rec_tokens_C'] and gCs['after'] == ['rec_assemble_C'] and aC['scope'] == gCs['scope'] == 'pair' and aB['scope'] == gBs['scope'] == 'joint'
-           and all(s['state'] == 'wired' for s in (aB, gBs, aC, gCs)) and fa[fa.index('--phase') + 1] == 'B' and fg[fg.index('--phase') + 1] == 'B' and fc[fc.index('--phase') + 1] == 'C' and fgc[fgc.index('--phase') + 1] == 'C'
+           and all(s['state'] == 'optional' for s in (aB, gBs, aC, gCs)) and fa[fa.index('--phase') + 1] == 'B' and fg[fg.index('--phase') + 1] == 'B' and fc[fc.index('--phase') + 1] == 'C' and fgc[fgc.index('--phase') + 1] == 'C'
            and fa[fa.index('--out') + 1] == '{run}/recurrence_phaseB' and fc[fc.index('--out') + 1] == '{run}/recurrence_phaseC/{a}_{b}' and all('recurrence_phaseB/' in o for o in aB['outputs']) and all('recurrence_phaseC/{a}_{b}/' in o for o in aC['outputs'])
            and gBs['outputs'] == ['{run}/logs/gate_grec_B.json'] and gCs['outputs'] == ['{run}/logs/gate_grec_C_{a}_{b}.json'] and fgc[fgc.index('--gate-name') + 1] == 'grec_C_{a}_{b}'
            and aB['env']['SATCHAIN_REC_LOCI'].startswith('{s.arch_phase_b}') and not (set(aB['outputs']) | set(aC['outputs'])) & set(ST['rec_assemble']['outputs'])

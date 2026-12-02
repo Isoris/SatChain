@@ -71,10 +71,10 @@ def split(mode):
 DA, RA = split('layers')
 
 
-@claim('C01', 'Step-03 code is byte-identical to freeze 2', 'unit: md5 of the 8 files against code/step03_freeze/FROZEN_MD5_v50.txt')
+@claim('C01', 'Step-03 code is byte-identical to the frozen list (configuration L since 2026-12-03)', 'unit: md5 of every file of code/step03_freeze/FROZEN_MD5_v50.txt')
 def _():
     bad = [l.split()[1].lstrip('*') for l in open(os.path.join(CODE, 'step03_freeze', 'FROZEN_MD5_v50.txt')) if md5(os.path.join(CODE, l.split()[1].lstrip('*'))) != l.split()[0]]
-    return not bad, f'mismatch: {bad}' if bad else '8 of 8 match'
+    return not bad, f'mismatch: {bad}' if bad else 'all files match'
 
 @claim('C02', 'Every file listed as unchanged equals its source file on disk', 'unit: tools/verify_tree.py (md5 against the source now)')
 def _():

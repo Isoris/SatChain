@@ -1,0 +1,168 @@
+# config/selected_configuration.toml -- the configuration of step 03 that SatChain v5.0 runs (2026-12-03). Enforced by code/step03_config.py at every
+# production start (driver and launcher) and copied into the freeze manifest. fingerprint = sha256 of [values] + [options] + [code_md5], nothing else.
+# Written by l25_04_make_record.py (lane L25). Not edited by hand: a changed line makes every production run refuse (exit 11).
+
+name = "L"
+release = "v5.0"
+fingerprint = "0befc3752562e75fda617fb21a57a5cc569168d19d2e3cc31ea0507968d37445"
+date_selected = "2026-12-03"
+meaning = "J2 (tracts + tested seeds, acceptance v4, seed deviations in tandem) + tracts masked before the decomposition only when they make >= 5 % of the array, otherwise laid over the finished tiling"
+replaces = "configuration B (seeds direct, no tract scan, StringDecomposer wrapper): the v5.0 run of 2026-11-30 to 2026-12-02, kept as a development snapshot"
+not_adopted = "configuration M (L + per-copy motif rule, SATCHAIN_COPY_MOTIF): its code is not in the tree"
+
+[values]
+SATCHAIN_SPLIT_EVIDENCE = "1"
+SATCHAIN_SPLIT_MINSUB = "0"
+SATCHAIN_F1 = "0"
+SATCHAIN_F3 = "0"
+SATCHAIN_SD_FAST = "1"
+SATCHAIN_SEED_ADMIT = "tested"
+SATCHAIN_SEED_DEVREC = "2"
+SATCHAIN_SEED_GAIN = "10"
+SATCHAIN_TRACTS = "1"
+SATCHAIN_TRACT_MISM = "-2"
+SATCHAIN_TRACT_XDROP = "9"
+SATCHAIN_TRACT_MINSCORE = "12"
+SATCHAIN_TRACT_GAP = "30"
+SATCHAIN_TRACT_ACCEPT = "v4"
+SATCHAIN_TRACT_REGION_CAP = "100"
+SATCHAIN_TRACT_REGION_SHARE = "0.6"
+SATCHAIN_TRACT_MASK_MIN_SHARE = "0.05"
+SATCHAIN_TRIAL_BPW = "0"
+
+[options]
+min-array-bp = 500
+pool-low = true
+kmer-rescue = "all"
+sd-big-threads = 1
+edge-fix = true
+split-multiples = "clear"
+
+[code_md5]
+"03_monomer_copies.py" = "a1bd5bf7550253d297643f71b63dc6a5"
+"seedfix.py" = "a00a1f99bfc39970f6b928b0ee4558a1"
+"sd_fast.py" = "d0c5f5ba1ad16176e8d2c38473af97cc"
+"step03_defaults.py" = "85333c811ce81b0bbd79202bcc4d6b55"
+"kmer_rescue.py" = "3a7ebb41438d759917b89084b33dc578"
+"v49_fixes.py" = "65871bb7a3cc4e06df77951da11cbe08"
+"unit_reduction.py" = "c6afe8fed8fc6e4887d65dee69805bf4"
+"56_path_hmm.py" = "c108137db85f6723bc8c0299bac7399f"
+"03c_architecture.py" = "acd8e1ed7e48611e3a69eb7ef123dbfe"
+"faidx_fast.py" = "69460e0aba94c3fae3d070ea74d7a116"
+"faidx_lite.py" = "888658b05e5749b616e4795677c13320"
+"step03_config.py" = "d099f607c047d0be8326c62f4f26a3b7"
+"wsl_03_v50.sh" = "1fbeaede64cb6d197b2800e49312aa4c"
+
+[tools]
+# not part of the fingerprint; the launcher compares the two md5 before step 03
+stringdecomposer = "1.1.2"
+python_edlib = "1.3.9.post1"
+numpy = "2.0.2"
+python = "3.10.8"
+dp_md5 = "1cc7d20fba087974c87fec8da5ca7498"
+model_md5 = "cf5d88603e63adaac09532c3ed0cc220"
+
+[[evidence]]
+what = "pilot results of L (9 synthetic, 10 Gar, 1 Mac, 2 Mac complex arrays): scores against the known answers"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L10_s03_seedfix_pilot_2026-12-01/RESULTS/SYN_SCORE_seedfix_pilot_2026-12-01.tsv"
+md5 = "886d6fe777ba0d89adc0ffe1caeaa847"
+
+[[evidence]]
+what = "pilot summary per array and configuration"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L10_s03_seedfix_pilot_2026-12-01/RESULTS/SUMMARY_seedfix_pilot_2026-12-01.tsv"
+md5 = "60325788b22d925df906105617a3fed5"
+
+[[evidence]]
+what = "run log of L, 1 Dec 11:06-11:08"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L10_s03_seedfix_pilot_2026-12-01/RESULTS/RUNLOG_pilot_chain9_L_2026-12-01.txt"
+md5 = "100a5ca29a0207eca3fbc224634dc247"
+
+[[evidence]]
+what = "md5 of the pilot code when L ran"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L10_s03_seedfix_pilot_2026-12-01/RESULTS/CODE_MD5_110626.txt"
+md5 = "09df332dd2b51dd6878e05c3f71aebb5"
+
+[[evidence]]
+what = "pilot code with B switches against the run of record, tile by tile"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L10_s03_seedfix_pilot_2026-12-01/RESULTS/SAMECODE_seedfix_pilot_2026-12-01.tsv"
+md5 = "56a4e9497361bc33cf702d871dfbd313"
+
+[[evidence]]
+what = "aligner 1 against 2 threads, same md5"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L10_s03_seedfix_pilot_2026-12-01/RESULTS/DP_THREADS_clean_2026-12-01.txt"
+md5 = "dc99c4d378ff8e466866d00bbe0fa4da"
+
+[[evidence]]
+what = "gallery of the pilot configurations"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L10_s03_seedfix_pilot_2026-12-01/RESULTS/GALLERY_seedfix_pilot_2026-12-01.pdf"
+md5 = "a12e05689166391f57c5836b4ff0b62b"
+
+[[evidence]]
+what = "resume state of the pilot (sections 6 and 7: L is the candidate; residuals)"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L10_s03_seedfix_pilot_2026-12-01/RESUME_STATE_L10_2026-12-01.md"
+md5 = "0436bcf528d9283fdfb08c559a9a24b0"
+
+[[evidence]]
+what = "author constraints R0-R14"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L10_s03_seedfix_pilot_2026-12-01/SOURCES/AUTHOR_REVIEWS_in_chat_2026-12-01.md"
+md5 = "801294966cac499ed86d651686d71036"
+
+[[evidence]]
+what = "release scorecard A / B / L"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L24_benchmark_registries_2026-12-03/RELEASE_SCORECARD_synthetic_A_B_L.tsv"
+md5 = "ec716b2295f018f544f140b21997b3d2"
+
+[[evidence]]
+what = "missing benchmarks"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L24_benchmark_registries_2026-12-03/MISSING_BENCHMARKS.tsv"
+md5 = "6a530ca899f5abdb5bb00829cbf51343"
+
+[[evidence]]
+what = "author decision as relayed by the coordinator"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L25_adopt_config_L/SOURCES/AUTHOR_DECISION_configuration_L_2026-12-03.txt"
+md5 = "cba98df37f2fe2a5388f89c52a9dcdb2"
+
+[[evidence]]
+what = "port of L into the tree: tables against the pilot L tables"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L25_adopt_config_L/RESULTS/COMPARE_L_port.tsv"
+md5 = "10ff6fa5820b130e15e3437eba807958"
+
+[[evidence]]
+what = "port with B switches against the run of record and pilot B"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L25_adopt_config_L/RESULTS/COMPARE_B_port.tsv"
+md5 = "b281f5d2e8b0c1d5a66bae9dafd30645"
+
+[[evidence]]
+what = "port: synthetic scores against the pilot scores"
+path = "F:/data/_WL_SatChain_v50_closure_2026-11-29/L25_adopt_config_L/RESULTS/SYN_SCORE_port.tsv"
+md5 = "54ba14cce549b6fc2d8389a8e2b65155"
+
+[scorecard]
+# synthetic known answers; A = seeds off, B = seeds direct, L = selected (RELEASE_SCORECARD_synthetic_A_B_L.tsv)
+S1_interruptions_as_own_tile_of_289 = { A = 0, B = 0, L = 282 }
+S2_unit_classes_in_tract = { A = 9, B = 9, L = 0 }
+S2_copies_8_30bp_in_tract = { A = 90, B = 90, L = 0 }
+S3_unit_copies_of_1500 = { A = 1493, B = 1493, L = 1493 }
+S4_unit_copies_of_900 = { A = 894, B = 894, L = 894 }
+S5_unit_copies_of_110 = { A = 109, B = 109, L = 109 }
+S6_unit27_copies_of_111 = { A = 0, B = 0, L = 0 }
+S7_unit10_copies_of_30 = { A = 0, B = 30, L = 30 }
+S7_tract_copies_8_30bp = { A = 224, B = 247, L = 29 }
+S8_unit_copies_of_105 = { A = 103, B = 103, L = 103 }
+S9_unit_copies_of_290 = { A = 253, B = 253, L = 253 }
+
+[limitations]
+tuned_on_calibration_set = "L was tuned on the calibration set: the nine synthetic arrays and the real panel are the cases its rules were written on. They are not held-out data."
+no_numeric_thresholds = "No numeric pass threshold was written before the calibration; the expectations are in words, so a pass is a reading."
+S6_unresolved = "S6 (27-bp unit nested in a 40-bp array): 0 of 111 copies in A, B and L. UNRESOLVED; its control was superseded by S7 (item SAT.S03SEED.I034), which does not test nesting."
+residual_low_identity = "Gar_SAT00624, Gar_SAT00936, Mac_SAT01511, Gar_SAT00094 keep thousands of copies at 64-75 % identity to short classes in B, L and M; step 03 has no state for sequence that is not a copy of the unit."
+not_tested = ["whole genomes (22 arrays were run: 9 synthetic, 10 Gar, 3 Mac)", "held-out synthetic set", "curated real arrays with independent truth", "boundary accuracy per copy", "T and I00 tiles in the stages downstream of step 03 (checked on the panel only up to fork_split, lane L25)", "v4.9 program on the synthetic set"]
+seedfix_bytes = "The L run of 1 Dec used seedfix.py md5 6f1446e9...; that file was edited afterwards for configuration M and its exact bytes are not on disk. The tree holds the later file without the M rule; output equality with the L tables is the evidence. 03_monomer_copies.py without M, kmer_rescue.py and sd_fast.py have the md5 of the L run."
+threads = "L ran with --sd-big-threads 1; configuration B with 2. The rows of the aligner are the same (DP_THREADS_clean), memory is twice as large with 2."
+
+[approval]
+approved_by = "author"
+date = "2026-12-03"
+source = "author decision of 3 Dec 2026, about 00:45 (+07:00), relayed by coordinator WL42: \"Adopt configuration L as the selected configuration for SatChain v5.0.\" (text: first evidence file named author decision)"
+scope = "The author approved configuration L by name. The fingerprint below was computed by lane L25 after the decision, from the ported code; the coordinator confirms it when the patch is applied."
+approved_fingerprint = "0befc3752562e75fda617fb21a57a5cc569168d19d2e3cc31ea0507968d37445"

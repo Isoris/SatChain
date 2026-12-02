@@ -28,20 +28,24 @@ Nothing is dropped: every object is in locus_objects.tsv with a locus id, or wit
 A layer whose source was absent in the rejoin (rejoin/sources.tsv, state absent) gets BLANK counts in every locus, never 0; a missing
 optional input (global ids, architecture loci) is a line of INPUTS_MISSING.txt.
 MEMORY: one chromosome of the feature table is held at a time (the table is written chromosome by chromosome by the rejoin).
-Also writes architecture_x_family.tsv: architecture class x global family (xsp/library/global_ids.tsv), loci per genome.
+Also writes architecture_x_family.tsv: architecture class x local family (and the cross-species state of the family), loci per genome.
+2026-12-02 (lane L23; author: the cross-species classification is a downstream layer): the LOCAL family is always written; the merge needs no
+global id. Without --xsp (the core stage) every cross-species cell says NOT_RUN, an object without a local family says NOT_APPLICABLE; with
+--xsp <library> the cells hold the state of the family (layer_states.FAMILY) and, where the state carries one, the provisional id.
 usage: locus_table.py --run <run root> --out <dir> [--genomes G ...] [--gap 20000] [--arch <dir>] [--xsp <library dir>] [--rejoin <dir>]
                       [--forming monomer_run,compound_block,class_segment]"""
 import argparse, bisect, collections, csv, itertools, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sc5, sizerule
 import layers_common as LC
+import layer_states as LS
 csv.field_size_limit(1 << 30); TAB = '\t'
 LAYERS = ['monomer_run', 'class_segment', 'motif_tract', 'E_element', 'compound_block', 'compound_module', 'interruption', 'gap']
 WAY = {'monomer_run': 'monomer_way', 'class_segment': 'monomer_way', 'interruption': 'monomer_way', 'motif_tract': 'E_way', 'E_element': 'E_way', 'compound_block': 'E_way', 'compound_module': 'E_way',
        'gap': 'annotation', 'arch': 'annotation'}
 SWEEP = (0, 2000, 5000, 10000, 20000, 50000)
 OC = ['genome', 'locus_id', 'layer', 'object_id', 'chrom', 'start0', 'end', 'way', 'forming', 'family', 'global_family', 'unit_bp', 'unit_class', 'element_class', 'old_id', 'evidence_label', 'library', 'library_id',
-      'size_bin_legacy_v49', 'size_bin_design', 'motif', 'detail']
+      'size_bin_legacy_v49', 'size_bin_design', 'motif', 'detail', 'cross_species_state']
 BYCOLS = [f'{nm}_union_bp_by_{c}' for nm in ('run', 'segment') for c in ('evidence_label', 'size_bin_legacy_v49', 'size_bin_design')]
 # 2026-12-01 (contract v1, row C9: REVISE): the column was named n_compound_modules_supported until 2026-11-30. It counts the compound modules
 # whose module test PASSED (status test=module_support...), a raw test result: 'supported' read as the evidence status SUPPORTED, which it is
@@ -49,7 +53,7 @@ BYCOLS = [f'{nm}_union_bp_by_{c}' for nm in ('run', 'segment') for c in ('eviden
 # before this date carries the old header (MODULES_TEST_PASSED_OLD): no script of the tree reads the column by name.
 MODULES_TEST_PASSED = 'n_compound_modules_test_passed'; MODULES_TEST_PASSED_OLD = 'n_compound_modules_supported'
 LCOLS = (['genome', 'locus_id', 'chrom', 'start0', 'end', 'span_bp', 'coord_version', 'composition', 'layers_present', 'n_layers', 'forming_layers', 'n_runs'] + [c for l in LAYERS for c in (f'n_{l}', f'{l}_union_bp')] + BYCOLS +
-         ['families', 'global_families', 'n_compound_blocks', 'compound_block_classes', 'E_classes', 'E_families', 'n_E_families', 'n_E_copies', MODULES_TEST_PASSED, 'motifs_union_bp', 'architecture_loci',
+         ['families', 'global_families', 'cross_species_states', 'n_compound_blocks', 'compound_block_classes', 'E_classes', 'E_families', 'n_E_families', 'n_E_copies', MODULES_TEST_PASSED, 'motifs_union_bp', 'architecture_loci',
           'architecture_classes', 'old_array_ids', 'n_compound_modules_promoted'])     # 2026-11-29: added at the end; n_compound_modules_test_passed = the module test passed (raw result, kept), _promoted = entries of the library of record (gate gpromote)
 
 
@@ -90,6 +94,32 @@ def cluster(objs, gap, gaps):
 def top(c, k=None): return ';'.join(f'{a}:{b}' for a, b in sorted(c.items(), key=lambda kv: (-kv[1], str(kv[0])))[:k])
 
 
+class CrossSpecies(dict):
+    """(genome, local family) -> provisional global id, and the state of every family. layer = NOT_RUN without a library. Never a blank cell."""
+    def __init__(self, lib=''):
+        super().__init__(); self.layer = 'NOT_RUN'; self.states = {}; self.src = ''
+        p, q = (os.path.join(lib, 'family_states.tsv'), os.path.join(lib, 'global_ids.tsv')) if lib else ('', '')
+        if lib and os.path.exists(p):
+            self.layer = 'RUN'; self.src = p
+            for r in rd(p):
+                self.states[(r['genome'], r['local_family'])] = r['family_state']
+                if r['global_id']: self[(r['genome'], r['local_family'])] = r['global_id']
+        elif lib and os.path.exists(q):      # a library of another reading: its ids as they stand, the library status as the state
+            self.layer = 'RUN'; self.src = q
+            for r in rd(q):
+                if r['level'] == 'family' and not r['successor']:
+                    self.states[(r['genome'], r['local_id'])] = f"{r.get('id_edge_reading') or 'standard'} reading: {r['status']}"
+                    if r['global_id']: self[(r['genome'], r['local_id'])] = r['global_id']
+
+
+def xs_state(gid, G, f):
+    if not f: return 'NOT_APPLICABLE'
+    return 'NOT_RUN' if getattr(gid, 'layer', 'NOT_RUN') == 'NOT_RUN' else gid.states.get((G, f), 'NOT_CLASSIFIED')
+
+
+def xs_id(gid, G, f): return gid.get((G, f), '') or xs_state(gid, G, f)      # the id, or the reason there is none
+
+
 def is_E(o): return o['layer'] == 'E_element' or (o['layer'] == 'compound_block' and o['element_class'] == 'compound')
 
 
@@ -121,7 +151,8 @@ def locus_row(G, lid, ch, lo, hi, c, FORM, absent, gid, coord):
     ec = collections.Counter(o['library_id'] or 'no_library_id' for o in by['E_element']); mot = collections.defaultdict(list)
     for o in by['motif_tract']: mot[o['motif']].append(o)
     A = lambda l, v: '' if l in absent else v
-    row.update(families=';'.join(f for f, _ in fams.most_common(6)), global_families=';'.join(dict.fromkeys(gid.get((G, f), '') for f, _ in fams.most_common(6) if gid.get((G, f)))),
+    row.update(families=';'.join(f for f, _ in fams.most_common(6)), global_families=';'.join(dict.fromkeys(xs_id(gid, G, f) for f, _ in fams.most_common(6))) or 'NOT_APPLICABLE',
+               cross_species_states=';'.join(f'{f}:{xs_state(gid, G, f)}' for f, _ in fams.most_common(6)) or 'NOT_APPLICABLE',
                n_compound_blocks=A('compound_block', len(by['compound_block'])), compound_block_classes=A('compound_block', top(collections.Counter(o['element_class'] for o in by['compound_block']))),
                E_classes=A('compound_block', top(collections.Counter(o['status'].replace('calibrated=', '') for o in by['compound_block'] if o['element_class'] == 'compound'))),
                E_families=A('E_element', top(ec)), n_E_families=A('E_element', len(ec)), n_E_copies=A('E_element', sum(ec.values())),
@@ -142,9 +173,8 @@ def main():
     FORM = [x for x in a.forming.split(',') if x]; bad = [x for x in FORM if x not in LAYERS]
     if bad: sys.exit(f'!! --forming: unknown layer(s) {bad}; layers: {LAYERS}')
     act = sizerule.active(); missing = []
-    pg = os.path.join(a.xsp or f'{R}/xsp/library', 'global_ids.tsv')
-    if not os.path.exists(pg): missing.append(f'all: {pg} (cross-species library): global_family and global_families BLANK')
-    gid = {(r['genome'], r['local_id']): r['global_id'] for r in rd(pg) if r['level'] == 'family' and not r['successor']}
+    gid = CrossSpecies(a.xsp)      # only when --xsp is given: the merge belongs to the annotation core
+    if gid.layer == 'NOT_RUN': missing.append(f'all: cross-species layer ({a.xsp or "no --xsp"}): global_family, global_families and the cross-species states say NOT_RUN; local families are written')
     arch_all = rd(os.path.join(a.arch, 'loci.tsv')) if a.arch else []
     if not arch_all: missing.append(f'all: architecture loci ({os.path.join(a.arch, "loci.tsv") if a.arch else "no --arch"}): architecture_loci / architecture_classes BLANK, architecture_x_family.tsv empty')
     srcrows = rd(os.path.join(RJ, 'sources.tsv')); loci = []; sweep = []; nobj = collections.Counter()
@@ -167,14 +197,14 @@ def main():
                 ly = r['layer']; s, e = int(r['start0']), int(r['end'])
                 if ly == 'gap': gaps.append((s, e))
                 fam = r['library_id'] if r['library'] == 'satDNA' else ''
-                objs.append(dict(genome=G, layer=ly, object_id=r['feature_id'], chrom=ch, start0=s, end=e, way=WAY.get(ly, 'annotation'), forming=ly in FORM, family=fam, global_family=gid.get((G, fam), ''),
+                objs.append(dict(genome=G, layer=ly, object_id=r['feature_id'], chrom=ch, start0=s, end=e, way=WAY.get(ly, 'annotation'), forming=ly in FORM, family=fam, global_family=xs_id(gid, G, fam), cross_species_state=xs_state(gid, G, fam),
                                  unit_bp=r['unit_bp'], unit_class=r.get('size_bin_' + act, ''), element_class=r['feature_class'], old_id=r['array_id'], evidence_label=r['evidence_label'], library=r['library'],
                                  library_id=r['library_id'], promotion_state=r.get('promotion_state', ''), size_bin_legacy_v49=r['size_bin_legacy_v49'], size_bin_design=r['size_bin_design'], motif=r['motif'], status=r['status'],
                                  detail=(r['status'] + ';' if r['status'] else '') + r['detail']))
             gaps.sort(); G_ = {ch: gaps}
             for r in archG.pop(ch, []):
                 objs.append(dict(genome=G, layer='arch', object_id=r['locus_id'], chrom=ch, start0=int(r['start0']), end=int(r['end']), way='annotation', forming=False, family=r.get('dominant_family', ''),
-                                 global_family=gid.get((G, r.get('dominant_family', '')), ''), unit_bp=r.get('unit_bp_mode', ''), unit_class='', element_class=r.get('arch_class', ''), old_id=r['locus_id'],
+                                 global_family=xs_id(gid, G, r.get('dominant_family', '')), cross_species_state=xs_state(gid, G, r.get('dominant_family', '')), unit_bp=r.get('unit_bp_mode', ''), unit_class='', element_class=r.get('arch_class', ''), old_id=r['locus_id'],
                                  evidence_label='', library='', library_id='', size_bin_legacy_v49='', size_bin_design='', motif='', status='',
                                  detail=f"class {r.get('arch_class', '')} margin {r.get('margin', '')} borderline {r.get('borderline', '')}"))
             form = sorted((o for o in objs if o['forming']), key=lambda o: (o['start0'], o['end']))
@@ -218,11 +248,12 @@ def main():
         dict(parameter='gap_bp', value=a.gap, note='objects of the forming layers closer than this are one locus, never across an assembly gap; see locus_distance_sweep.tsv'),
         dict(parameter='both_ways', value='monomer-way object + E element', note='loci_with_both_ways and composition count an E_element copy or a block of class compound, not tracts'),
         dict(parameter='size_rule_active', value=act, note='only for the column unit_class of locus_objects.tsv; both size bins are columns, none selects'),
+        dict(parameter='cross_species_columns', value=gid.layer, note=f'global_family, global_families, cross_species_state(s): {LC.norm(gid.src) if gid.src else LS.CELL["NOT_RUN"]}; ids are provisional assignments of the library'),
         dict(parameter='rejoin', value=LC.norm(RJ), note='feature_layers_<G>.tsv read from here'),
         dict(parameter='peak_memory_mb', value=LC.peak_mb(), note=f'{round(time.time() - t0)} s')])
     m = collections.Counter()
     for r in arch_all:
-        if r['genome'] in GEN: m[(r['genome'], r.get('arch_class', ''), gid.get((r['genome'], r.get('dominant_family', '')), '') or 'no global id', r.get('dominant_family', ''))] += 1
+        if r['genome'] in GEN: m[(r['genome'], r.get('arch_class', ''), xs_id(gid, r['genome'], r.get('dominant_family', '')), r.get('dominant_family', ''))] += 1
     wr(os.path.join(a.out, 'architecture_x_family.tsv'), ['genome', 'architecture_class', 'global_family', 'local_family', 'loci'],
        [dict(genome=k[0], architecture_class=k[1], global_family=k[2], local_family=k[3], loci=v) for k, v in sorted(m.items())])
     open(os.path.join(a.out, 'INPUTS_MISSING.txt'), 'w', encoding='utf-8').write('\n'.join(missing) + ('\n' if missing else 'none\n'))

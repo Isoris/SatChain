@@ -11,6 +11,8 @@ the columns of evidence_status.py (observed, evidence_status, status_reason, met
  EVIDENCE_between_pairs          one row per locus pair x index (FCS_w, ROI_g, ROI_l, ASI, DSI, OSI, BSI, BSI_tc)
                                  F8c (2026-11-29): the CALL of a row is its decision_state, never the point q.
                                    decision_state  rejected | not_rejected | undecided | not_computed(budget) | not_tested
+                                   2026-12-02 (lane L23): a statistic the budget stopped is undecided / not_computed(budget), never not_rejected or
+                                   not_tested; a decided non-rejection in a BH family from which pairs are missing by budget states no absence
                                    decision_basis  sequential_ci (BH on the bounds of the interval of the exact P) | bh_q_fixed_rounds
                                                    (BH q on the P of a fixed schedule) | bh_q_tail_mode (a NON-DEFAULT mode: the BH
                                                    family holds P values read from the fitted tail; never above SUPPORTED_PROVISIONAL)
@@ -28,7 +30,8 @@ the columns of evidence_status.py (observed, evidence_status, status_reason, met
  GRAPH_undecided_pairs_v2        F8c: the pairs that are NOT in the edge table only because an index is undecided or was not computed
                                  (passed + open indices >= 2): edge_state 'undecided (not absent)'.
  GRAPH_summary_v2                F8c: per scope: edges, edges holding an open index, pairs undecided (not absent), pairs decided
-                                 without an edge, and the BH families under a resolution limit (SUMMARY_resolution_families).
+                                 without an edge (every index that could make the edge is decided), pairs without an edge of which an index was
+                                 not tested (unresolved, not absent), and the BH families under a resolution limit.
  PROMOTED_recurrence             the rows with evidence_status = SUPPORTED, nothing else (promotion rule of evidence_status.py)
  SUMMARY_*                       calls by class (v1 beside v2 when a baseline is given), status counts, method validation of every measure
 Status rule (evidence_status.status): tested and passed -> SUPPORTED when the method is VALIDATED, else SUPPORTED_PROVISIONAL; not passed
@@ -212,6 +215,10 @@ def pair_evidence(TK, SQ, PWt, Vt, PWs, Vs, PWx=None, Vx=None):
             # F8c: BH families (scope) of this test in which a P was read from the fitted exponential tail (schedule tail499 or any
             # rounds schedule with the tail on: NON-DEFAULT modes). The tail P is an extrapolation (mc_tail.py), and one tail P moves the
             # BH cut of the whole family, so EVERY row of such a family is capped: a call is at most SUPPORTED_PROVISIONAL, no absence.
+            cz_ = TK.budget_censored.map(_b) if 'budget_censored' in TK.columns else pd.Series(False, index=TK.index)
+            # 2026-12-02 (lane L23, four-hour limit): scope -> pairs of this BH family that the budget stopped before a count: the family is SCOPED, a non-rejection states no absence
+            scoped = {sc: int((cz_[d.index] & pd.to_numeric(d[pc], errors='coerce').isna() & ~d[dg].map(_b)).sum()) if dg in d.columns else int((cz_[d.index] & pd.to_numeric(d[pc], errors='coerce').isna()).sum()) for sc, d in TK.groupby('scope')} if pc in TK.columns else {}
+            anyP = [t + '_P' for t in T3.CTRL_TEST.values() if t + '_P' in TK.columns]
             tail_fam = set(TK.loc[TK[test + '_Phow'].fillna('').astype(str).str.startswith('exp_tail'), 'scope']) if test + '_Phow' in TK.columns else set()
             for r in TK.itertuples():
                 p = getattr(r, pc, np.nan); deg = _b(getattr(r, dg, False)); cens = _b(getattr(r, 'budget_censored', False)); cross = '+' in str(r.scope)
@@ -224,7 +231,7 @@ def pair_evidence(TK, SQ, PWt, Vt, PWs, Vs, PWx=None, Vx=None):
                 how = getattr(r, test + '_Phow', ''); how = how if isinstance(how, str) else ''; sched = getattr(r, 'mc_schedule', ''); sched = sched if isinstance(sched, str) else ''
                 tailmode = bool(not dec and r.scope in tail_fam)
                 basis = 'sequential_ci' if dec else ('bh_q_tail_mode' if tailmode else 'bh_q_fixed_rounds')
-                dstate = (dec if dec else ('rejected' if getattr(r, qc) <= C.ALPHA else 'not_rejected')) if tested else ('not_computed(budget)' if (cens and pd.isna(getattr(r, 'nA', np.nan))) else 'not_tested')      # not_computed: the budget ended before the pair was looked at at all
+                dstate = (dec if dec else ('rejected' if getattr(r, qc) <= C.ALPHA else 'undecided' if cens else 'not_rejected')) if tested else ('not_computed(budget)' if (cens and not deg and (pd.isna(getattr(r, 'nA', np.nan)) or (_b(getattr(r, 'composition_index_tested' if ix == 'FCS_w' else 'order_indices_tested', False)) and all(pd.isna(getattr(r, c, np.nan)) for c in anyP)))) else 'not_tested')      # not_computed: the budget ended before the pair was looked at at all
                 pkind = '' if pd.isna(p) else ('exact' if how.startswith('exact') else 'by_construction' if how.startswith('by_construction') else 'exp_tail (extrapolation: not a valid P value)' if how.startswith('exp_tail')
                                                else 'point_value_at_stop (descriptive: not a valid P value)' if dec else 'empirical')
                 plo, phi, ndr = getattr(r, test + '_Plo', np.nan), getattr(r, test + '_Phi', np.nan), getattr(r, test + '_n_draws', np.nan)
@@ -236,7 +243,9 @@ def pair_evidence(TK, SQ, PWt, Vt, PWs, Vs, PWx=None, Vx=None):
                     mv = mv_of(Vx if cross else Vt, index=ix, n_components=n); pw, txt = (tcx if cross else tc).get((ix, n), (None, '')) if tested else (None, '')
                 fl = getattr(r, fc, np.nan); thr = fam_thr.get(r.scope, C.ALPHA)
                 if dec: fl = np.nan                                                                       # no P floor rule under sequential_ci: the interval says what is resolved
-                if tested and not passed and (cens or und or tailmode or (pd.notna(fl) and fl > thr)): pw = None      # an unfinished or unresolvable test states no absence; nor does a family read with tail P values
+                if not tested and cens and not ntr and dstate == 'not_computed(budget)': ntr = 'wall-time budget reached before the draws of this pair (RC3)'
+                und = und or dstate == 'undecided'; scp = scoped.get(r.scope, 0)
+                if tested and not passed and (scp or cens or und or tailmode or (pd.notna(fl) and fl > thr)): pw = None      # an unfinished or unresolvable test states no absence; nor does a family read with tail P values
                 st = ES.status(tested, passed, 'PROVISIONAL' if (tailmode and mv == 'VALIDATED') else mv, pw)       # F8c: a tail-mode family is never above SUPPORTED_PROVISIONAL
                 # F8c: the text of every row states the DECISION STATE and its basis; the point q is named only where BH q on the P column
                 # IS the rule of the schedule (fixed rounds), never under sequential_ci
@@ -249,10 +258,12 @@ def pair_evidence(TK, SQ, PWt, Vt, PWs, Vs, PWx=None, Vx=None):
                 elif st == 'NOT_DETECTED_WITH_VALIDATED_POWER': why = f'{dtxt}; absence at stated power: ' + txt
                 else:
                     why = dtxt + '; ' + ('method ' + mv + '; ' if mv != 'VALIDATED' else '') + ('power cell: ' + txt if txt else 'no power cell')
-                    if und: why += (f'; undecided: the interval of its exact P [{getattr(r, test + "_Plo", np.nan):.3g}, {getattr(r, test + "_Phi", np.nan):.3g}] after {getattr(r, test + "_n_draws", np.nan):.0f} draws does not settle the BH decision of its family'
+                    if und and not dec: why += '; wall-time budget reached before the rounds of this pair were finished (RC3): unresolved, not an absence'
+                    elif und: why += (f'; undecided: the interval of its exact P [{getattr(r, test + "_Plo", np.nan):.3g}, {getattr(r, test + "_Phi", np.nan):.3g}] after {getattr(r, test + "_n_draws", np.nan):.0f} draws does not settle the BH decision of its family'
                                     + (' (wall-time budget reached)' if cens else ' (last look of this pair, or no later look could certify one more rejection)') + ': unresolved, not an absence')
                     elif cens: why += '; wall-time budget reached before the draws of this pair were finished (RC3): unresolved, not an absence'
                     elif pd.notna(fl) and fl > thr: why += f'; smallest P this test can return ({fl:.3g}: {getattr(r, test + "_Phow", "")}) is above the P one more call needs in this family ({thr:.3g}): not resolvable for this pair alone (short structures: see EVIDENCE_order_groups)'
+                if tested and scp: why += f'; BH family SCOPED: {scp} pairs of it were stopped by the wall-time budget before a count and are not in it' + ('' if passed else ': unresolved, not an absence')
                 if _b(getattr(r, 'tokens_truncated', False)): why += f'; a locus of this pair was cut to its first {T3.T.CAP} components'
                 # F8d: the point q of an UNDECIDED row is withheld (empty), so nobody can filter on it; q_note says why
                 rows.append(dict(A=r.A, B=r.B, scope=r.scope, index=ix, null=T3.NULL_NAME[test[-2:]], value=getattr(r, ix, np.nan), P=p, q=np.nan if dstate == 'undecided' else getattr(r, qc, np.nan),
@@ -278,7 +289,7 @@ def pair_evidence(TK, SQ, PWt, Vt, PWs, Vs, PWx=None, Vx=None):
             elif passed: why = f'decision rejected (BH q = {r.BSI_q:.3g} on the P of the fixed schedule); {int(r.n_blocks)} blocks' + ('' if mv == 'VALIDATED' else f'; method {mv}: not promoted')
             elif st == 'NOT_DETECTED_WITH_VALIDATED_POWER': why = f'absence at stated power: shared block >= 1.5 kb or shared tandem family at <= 10 % divergence, weakest cell recovered {pw_all:.2f} (controls of 20 kb)'
             else: why = ('method ' + mv + '; ' if mv != 'VALIDATED' else '') + 'no power cell reaches the minimum'
-            rows.append(dict(A=r.A, B=r.B, scope=r.species, index='BSI', null='shorter locus as order-2 Markov copy', value=r.BSI if pd.notna(r.BSI) else 0.0, P=r.BSI_P, q=r.BSI_q, excess=r.BSI_excess,
+            rows.append(dict(A=r.A, B=r.B, scope=r.species, index='BSI', null='shorter locus as order-2 Markov copy', value=r.BSI if pd.notna(r.BSI) else (0.0 if tested else np.nan), P=r.BSI_P, q=r.BSI_q, excess=r.BSI_excess,
                              cell_power=pw_all if tested else None, observed='yes' if (pd.notna(r.n_blocks) and r.n_blocks > 0) else 'no', evidence_status=st, status_reason=why, method='rec04.BSI', method_validation=mv, size_cell='', p_floor=np.nan, phase='A',
                              decision_state=('rejected' if r.BSI_q <= C.ALPHA else 'not_rejected') if tested else 'not_tested', decision_basis='bh_q_fixed_rounds', P_kind='empirical' if tested else ''))
             if hasattr(r, 'BSI_tc_P'):        # RC6: sharing beyond a shared tandem family, a separate index (never replaces BSI; not in the edge rule)
@@ -317,6 +328,11 @@ def graph_resolution(E, TK=None, EG=None):
       F  the BH families (token tests: rec03.resolution_table; order groups) with what their schedule can certify."""
     g, _ = _pair_states(E); g['edge'] = g.n_sig_indices >= 2; g['could'] = ~g.edge & (g.n_sig_indices + g.n_open_indices >= 2)
     U = g[g.could][['A', 'B', 'scope', 'n_sig_indices', 'indices_passed', 'n_open_indices', 'indices_open']].copy()
+    # 2026-12-02 (lane L23): what an untested index hides. missing = indices of the edge rule computed in this folder that have no decision for the pair
+    have = [i for i in EDGE_INDICES if i in set(E['index'])]; ds_ = E.decision_state.fillna('').astype(str) if 'decision_state' in E.columns else pd.Series('', index=E.index)
+    dec_ = E[E['index'].isin(EDGE_INDICES) & ds_.isin(['rejected', 'not_rejected'])].groupby(['A', 'B', 'scope']).size(); ix_ = pd.MultiIndex.from_frame(g[['A', 'B', 'scope']])
+    g['n_decided'] = dec_.reindex(ix_).fillna(0).astype(int).to_numpy(); bud_ = set(map(tuple, E[ds_.eq('not_computed(budget)')][['A', 'B', 'scope']].itertuples(index=False, name=None)))
+    g['n_untested'] = (len(have) - g.n_decided - g.n_open_indices).clip(lower=0); g['unresolved'] = ~g.edge & ~g.could & (g.n_sig_indices + g.n_open_indices + g.n_untested >= 2); g['budget'] = [k in bud_ for k in g[['A', 'B', 'scope']].itertuples(index=False, name=None)]
     U['edge_state'] = 'undecided (not absent)'
     U['reason'] = [f'{a} of the 2 indices an edge needs passed; {b} open ({io}): the statistic is undecided or was not computed, so this pair is neither an edge nor a non-edge' for a, b, io in zip(U.n_sig_indices, U.n_open_indices, U.indices_open)]
     F = T3.resolution_table(TK) if TK is not None and len(TK) else pd.DataFrame()
@@ -343,9 +359,10 @@ def graph_resolution(E, TK=None, EG=None):
         fl = lim[lim.scope == sc] if (len(lim) and sc != 'all') else lim
         ne, nu, no = int(d.edge.sum()), int(d.could.sum()), int((d.edge & (d.n_open_indices > 0)).sum())
         S.append(dict(scope=sc, pairs=len(d), edges=ne, edges_supported=int((d.edge & (d.n_supported_indices >= 2)).sum()), edges_with_an_open_index=no, pairs_undecided_not_absent=nu,
-                      pairs_decided_without_edge=int((~d.edge & ~d.could).sum()), pairs_with_an_open_index=int((d.n_open_indices > 0).sum()), bh_families_under_resolution_limit=len(fl),
+                      pairs_decided_without_edge=int((~d.edge & ~d.could & ~d.unresolved).sum()), pairs_unresolved_untested_index=int(d.unresolved.sum()), pairs_every_index_decided=int((d.n_decided >= len(have)).sum()), pairs_no_index_decided=int((d.n_decided == 0).sum()), pairs_with_a_budget_stop=int(d.budget.sum()), pairs_with_an_open_index=int((d.n_open_indices > 0).sum()), bh_families_under_resolution_limit=len(fl),
                       families_under_resolution_limit='; '.join(f'{r.scope} {r.test} (m {r.m})' for r in fl.itertuples())[:2000],
                       reading=(f'{ne} edges; {nu} further pairs are UNDECIDED (not absent): they could be edges once their open indices are settled' if nu else f'{ne} edges; no pair is held back by an open index')
+                              + (f'; {int(d.unresolved.sum())} pairs without an edge have an untested index: unresolved, not absent' if int(d.unresolved.sum()) else '')
                               + (f'; {len(fl)} BH families cannot certify a rejection at the draws available (resolution limit): a small or empty network here is NOT evidence of absence' if len(fl) else '')))
     return U, pd.DataFrame(S), F
 
@@ -382,6 +399,11 @@ def graph(E, loci, TK=None):
     nodes = loci.loc[sorted(set(E.A) | set(E.B))][['species', 'arch_class', 'dominant_family', 'span_bp']].reset_index()
     for kind, sub in (('degree_supported', ed[ed.evidence_status == 'SUPPORTED']), ('degree_all', ed)):
         nodes[kind] = nodes.locus_id.map(pd.concat([sub.A, sub.B]).value_counts()).fillna(0).astype(int)
+    # 2026-12-02 (lane L23): a degree of 0 is a count of edges, never a statement that a locus has no relation; pairs of the node that are not settled stand beside it
+    gg = g.copy(); have = [i for i in EDGE_INDICES if i in set(E['index'])]; gg['open_or_untested'] = ((gg.n_open_indices > 0) | (core.assign(d=core.decision_state.fillna('').astype(str).isin(['rejected', 'not_rejected']) if 'decision_state' in core.columns else True).groupby(['A', 'B', 'scope']).d.sum().reindex(pd.MultiIndex.from_frame(gg[['A', 'B', 'scope']])).fillna(0).to_numpy() < len(have))) & (gg.n_sig_indices < 2)
+    tot = pd.concat([gg.A, gg.B]).value_counts(); opn = pd.concat([gg.A[gg.open_or_untested], gg.B[gg.open_or_untested]]).value_counts()
+    nodes['pairs_of_locus'] = nodes.locus_id.map(tot).fillna(0).astype(int); nodes['pairs_without_edge_not_settled'] = nodes.locus_id.map(opn).fillna(0).astype(int)
+    nodes['degree_reading'] = [f'lower bound: {k} of {n} pairs of this locus have an undecided, untested or not computed index' if k else 'every pair of this locus is an edge or decided' for k, n in zip(nodes.pairs_without_edge_not_settled, nodes.pairs_of_locus)]
     return ed, nodes, pd.DataFrame(comps, columns=['edge_set', 'component', 'n_loci', 'classes', 'loci'])
 
 
@@ -457,7 +479,11 @@ def main():
         EP = pair_evidence(TK, SQ, PWt, Vt, PWs, Vs, PWx, Vx)
         if phase != 'A' and not (EP.phase.astype(str) == phase).all(): stop(f'--phase {phase}: evidence rows of another phase would be written ({sorted(set(EP.phase.astype(str)))}).')
         C.write_tsv(EP, os.path.join(out, C.fname(f'EVIDENCE_between_pairs{tag}', '.tsv.gz')))
-        s = EP.groupby(['index', 'scope', 'evidence_status']).size().unstack(fill_value=0).reset_index(); s.insert(2, 'phase', s.scope.map(EP.groupby('scope').phase.first())); C.write_tsv(s, os.path.join(out, C.fname(f'SUMMARY_pair_status_by_index{tag}'))); print(s.to_string())
+        s = EP.groupby(['index', 'scope', 'evidence_status']).size().unstack(fill_value=0).reset_index(); s.insert(2, 'phase', s.scope.map(EP.groupby('scope').phase.first()))
+        ds = EP.assign(ds=EP.decision_state.fillna('').astype(str)).groupby(['index', 'scope']).ds      # 2026-12-02: the denominators beside the counts: decided / unresolved / stopped by the budget / not tested
+        for nm, fn in (('n_pairs', len), ('n_decided', lambda v: int(v.isin(['rejected', 'not_rejected']).sum())), ('n_undecided', lambda v: int(v.eq('undecided').sum())), ('n_not_computed_budget', lambda v: int(v.eq('not_computed(budget)').sum())), ('n_not_tested', lambda v: int(v.eq('not_tested').sum()))):
+            s[nm] = [int(fn(ds.get_group(k))) for k in zip(s['index'], s.scope)]
+        C.write_tsv(s, os.path.join(out, C.fname(f'SUMMARY_pair_status_by_index{tag}'))); print(s.to_string())
         ed, nodes, comps = graph(EP, loci, TK)
         U, GS, FR = graph_resolution(EP, TK, EG)          # F8c: undecided pairs counted; resolution of every BH family beside the network
         # 2026-12-01: phase of every row of the pair-level tables (a scope belongs to ONE phase: A / B = a genome, C = X+Y), added as the last column

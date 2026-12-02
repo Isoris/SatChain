@@ -127,6 +127,7 @@ def gprof(a):
             if r['share_between'] != '' and abs(float(r['share_between']) + float(r['share_within']) - 1) > 0.002: badp.append(r['parent_id'])
             if int(r['defining_columns']) != (len(r['defining_positions'].split(';')) if r['defining_positions'] else 0): badp.append(r['parent_id'])
         g.check(not badp, f'partition_{G}', f'parents with share or count mismatches: {badp[:5] or "-"}')
+    g.say('INFO', 'pairs_scope', 'pairs linked by the cross-species library are not part of this gate (stage xsp_profile_pairs, cross-species layer): a linked pair that is not in sat_profiles_pairs.tsv was NOT compared here')
     p = os.path.join(D, 'sat_profiles_pairs.tsv')
     if os.path.exists(p):
         import re

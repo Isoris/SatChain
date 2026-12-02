@@ -227,7 +227,7 @@ source = "NEW 2026-11-29: the seed table is keyed by array_id, and a de novo run
 [[stage]]
 id = "s03_sat"
 steps = [
-  "1 seed | 03_monomer_copies.py | approximate period of the 02 table as a prior; detector seed units (seeds_v2, SATCHAIN_SEED_UNITS) enter as extra classes D01..",
+  "1 seed | 03_monomer_copies.py | approximate period of the 02 table as a prior; detector seed units (seeds_v2, SATCHAIN_SEED_UNITS) are tested candidates after the k-mer rescue: classes D01.. (seedfix.py, configuration L); 1-6 bp tracts are masked before the decomposition when they make >= 5 % of the array: classes T01.. (tract) and I00 (interruption)",
   "2 library loop | 03_monomer_copies.py + StringDecomposer | tile the array, extract copies, fix strand and phase, cluster copies into classes (identity 90 %, coverage 0.85, length), consensus per class = a library; repeat until boundaries stop moving",
   "3 pool low | 03_monomer_copies.py --pool-low | copies failing the rebuild identity gate are clustered among themselves: classes P01..",
   "4 K-MER RESCUE | kmer_rescue.py --kmer-rescue all | additive: candidate units from canonical 15-mer recurrence spacing (units 30-3,000 bp), second loop with the library frozen, accept or reject each candidate (support, new bp, margin, new >= 3 x lost, no harmonic): classes K01..; tables 03k_candidates.tsv, 03k_library.tsv",
@@ -242,16 +242,17 @@ scope = "genome"
 state = "wired"
 runner = "wsl"
 after = ["up02_arrays", "pin_arrays_sat", "seeds_rekey"]
-inputs = ["{g.fasta}", "{out}/02_satellite_arrays.tsv", "?{g.seeds|}", "{code}/step03_freeze/FROZEN_MD5_v50.txt"]
+selected_configuration = true      # 2026-12-03: refused when the code or a switch differs from the approved record
+inputs = ["{g.fasta}", "{out}/02_satellite_arrays.tsv", "?{g.seeds|}", "{code}/step03_freeze/FROZEN_MD5_v50.txt", "{root}/config/selected_configuration.toml"]
 outputs = ["{run}/s03_pristine/{g}/existing/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/existing/03_array_consensus.tsv", "{run}/s03_pristine/{g}/existing/03_array_status.tsv",
            "{run}/s03_pristine/{g}/existing/03_architecture.tsv", "{run}/s03_pristine/{g}/existing/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/existing/SWITCHES_v50.txt"]
-cmds = [["bash", "{code}/wsl_03_v50.sh", "run", "sat", "{g}", "{g.fasta}", "{out}/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/existing", "{g.seeds|-}", "{code}", "{s.release}"]]
+cmds = [["bash", "{code}/wsl_03_v50.sh", "run", "sat", "{g}", "{g.fasta}", "{out}/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/existing", "{g.seeds|-}", "{code}", "{s.release}", "{run}"]]
 source = "driver 3 (wsl_03_v49b.sh). Output goes to s03_pristine/: step-03 tables are never rewritten afterwards. About 4 h Gar, 8 h Mac"
 
 [[stage]]
 id = "s03_new"
 steps = [
-  "1 seed | 03_monomer_copies.py | approximate period of the 02 table as a prior; detector seed units (seeds_v2, SATCHAIN_SEED_UNITS) enter as extra classes D01..",
+  "1 seed | 03_monomer_copies.py | approximate period of the 02 table as a prior; detector seed units (seeds_v2, SATCHAIN_SEED_UNITS) are tested candidates after the k-mer rescue: classes D01.. (seedfix.py, configuration L); 1-6 bp tracts are masked before the decomposition when they make >= 5 % of the array: classes T01.. (tract) and I00 (interruption)",
   "2 library loop | 03_monomer_copies.py + StringDecomposer | tile the array, extract copies, fix strand and phase, cluster copies into classes (identity 90 %, coverage 0.85, length), consensus per class = a library; repeat until boundaries stop moving",
   "3 pool low | 03_monomer_copies.py --pool-low | copies failing the rebuild identity gate are clustered among themselves: classes P01..",
   "4 K-MER RESCUE | kmer_rescue.py --kmer-rescue all | additive: candidate units from canonical 15-mer recurrence spacing (units 30-3,000 bp), second loop with the library frozen, accept or reject each candidate (support, new bp, margin, new >= 3 x lost, no harmonic): classes K01..; tables 03k_candidates.tsv, 03k_library.tsv",
@@ -266,10 +267,11 @@ scope = "genome"
 state = "wired"
 runner = "wsl"
 after = ["new58c", "pin_arrays_new", "s03_sat", "seeds_rekey"]
-inputs = ["{g.fasta}", "{new}/02_satellite_arrays.tsv", "?{g.seeds|}", "{code}/step03_freeze/FROZEN_MD5_v50.txt"]
+selected_configuration = true      # 2026-12-03: refused when the code or a switch differs from the approved record
+inputs = ["{g.fasta}", "{new}/02_satellite_arrays.tsv", "?{g.seeds|}", "{code}/step03_freeze/FROZEN_MD5_v50.txt", "{root}/config/selected_configuration.toml"]
 outputs = ["{run}/s03_pristine/{g}/new/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/new/03_array_consensus.tsv", "{run}/s03_pristine/{g}/new/03_array_status.tsv",
            "{run}/s03_pristine/{g}/new/03_architecture.tsv", "{run}/s03_pristine/{g}/new/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/new/SWITCHES_v50.txt"]
-cmds = [["bash", "{code}/wsl_03_v50.sh", "run", "new", "{g}", "{g.fasta}", "{new}/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/new", "{g.seeds|-}", "{code}", "{s.release}"]]
+cmds = [["bash", "{code}/wsl_03_v50.sh", "run", "new", "{g}", "{g.fasta}", "{new}/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/new", "{g.seeds|-}", "{code}", "{s.release}", "{run}"]]
 source = "driver 3. About 40 min Gar, 26 min Mac"
 
 [[stage]]
@@ -618,67 +620,17 @@ cmds = [["{py}", "{code}/xsp_library.py", "export", "--genome", "{g}", "--defs",
 source = "NEW (04_STEP2_CROSS_SPECIES_LIBRARIES_SPEC.md)"
 
 [[stage]]
-id = "xsp_update"
-steps = [
-  "fast pass | xsp_library.py | shared canonical 8-mers on the circular sequence; simple repeats by motif",
-  "verification | xsp_library.py + edlib | circular alignment on both strands: identity, reciprocal coverage, length multiple",
-  "edges | xsp_library.py | typed by evidence: near identical, related variant, homologous family, broad lineage, same motif; ambiguous links kept",
-  "global ids | xsp_library.py | founder rule (no chaining); bridges listed, never merged; threshold sweep; release folder",
-  "collinear reading | xsp_library.py + Bio.Align | added columns (indel events counted once, collinear anchors, Kendall tau, full-count identity); global_id_if_collinear beside global_id; setting id_edge_reading chooses which reading assigns ids (default standard); provisional [xsp] thresholds",
-  "method validation | xsp_library.py | planted POS- / NEG- pairs on a fresh seed every release: xsp_method_validation.tsv (standard reading FAILED_VALIDATION on low-complexity false joins; collinear reading VALIDATED in the 2026-11-27 test)",
-]
+id = "combined_library"
 group = "5 CROSS-SPECIES: joint library and crosswalks (after the per-genome definitions)"
-title = "JOINT LIBRARY, incremental: add each new genome; edges by evidence type; global ids (founder rule)"
+title = "COMBINED LIBRARY: every unit of every genome under its local name, with provenance; nothing merged, no shared id (annotation core)"
 scope = "joint"
 state = "wired"
 after = ["xsp_export"]
 inputs = ["@each:{run}/xsp/genomes/{g}/units.tsv"]
-outputs = ["{run}/xsp/library/global_ids.tsv", "{run}/xsp/library/edges.tsv", "{run}/xsp/library/family_x_species.tsv", "{run}/xsp/library/sweep.tsv", "{run}/xsp/library/bridges.tsv", "{run}/xsp/library/xsp_method_validation.tsv"]
-cmds = [["{py}", "{code}/xsp_library.py", "update", "--lib", "{run}/xsp/library", "--genomes-dir", "{run}/xsp/genomes", "--rebuild-if-changed", "--add", "@each:{g}"]]
-memcap = 4000
-source = "NEW. A genome already in the library is not recomputed; local names never change. The library folder can live outside the run root (settings) when it must outlive a run. ADDED 2026-11-29 (F-C01 lane F9; edge_type and the global ids of the default reading unchanged): species and comparison scope per edge (two assemblies of one species = within_species), crosswalk relation and relation_status, observed phase offset, shared k-mer profile, both groupings side by side (global_id_if_standard / _if_collinear), family_review.tsv, family_x_species_by_species.tsv, xsp_metric_definitions.tsv; after a rebuild successors_from_previous_library.tsv links old and new global ids by sequence"
+outputs = ["{run}/combined_library/COMBINED_LIBRARY.tsv", "{run}/combined_library/COMBINED_LIBRARY.fa", "{run}/combined_library/COMBINED_LIBRARY_canonical.fa", "{run}/combined_library/COMBINED_MANIFEST.tsv"]
+cmds = [["{py}", "{code}/combined_library.py", "--genomes-dir", "{run}/xsp/genomes", "--out", "{run}/combined_library", "--genomes", "@each:{g}"]]
+source = "NEW 2026-12-02 (lane L23; author: a combined library preserving all sequences, local identifiers and provenance must be possible without assigning shared cross-species family IDs). STOPS when the output is not the sum of its inputs. tests/test_core_layers.py"
 
-[[stage]]
-id = "xsp_evidence"
-group = "5 CROSS-SPECIES: joint library and crosswalks (after the per-genome definitions)"
-title = "Evidence beside the library: copy-consensus comparison of every edge, held-out copy controls of the readings, evidence ledger, sparse copy links (no id changes)"
-scope = "joint"
-state = "wired"
-after = ["xsp_update", "sat_profiles"]
-inputs = ["{run}/xsp/library/edges.tsv", "{run}/xsp/library/global_ids.tsv", "@each:{run}/sat_profiles/sat_profiles_consensus_{g}.fa", "@each:{run}/sat_profiles/sat_profiles_heldout_{g}.tsv.gz",
-          "@each:{run}/sat_profiles/sat_profiles_units_{g}.tsv", "@each:{run}/sat_profiles/sat_profiles_copies_{g}.tsv.gz"]
-outputs = ["{run}/xsp/library/edges_consensus.tsv", "{run}/xsp/library/xsp_method_validation_heldout.tsv", "{run}/xsp/library/evidence_ledger.tsv", "{run}/xsp/library/copy_links.tsv"]
-cmds = [["{py}", "{code}/xsp_library.py", "consensus", "--lib", "{run}/xsp/library", "--genomes-dir", "{run}/xsp/genomes", "--fasta", "@each:{g}={run}/sat_profiles/sat_profiles_consensus_{g}.fa"],
-        ["{py}", "{code}/xsp_library.py", "validate", "--lib", "{run}/xsp/library", "--heldout", "@each:{run}/sat_profiles/sat_profiles_heldout_{g}.tsv.gz"],
-        ["{py}", "{code}/xsp_library.py", "ledger", "--lib", "{run}/xsp/library", "--profiles", "{run}/sat_profiles"],
-        ["{py}", "{code}/xsp_library.py", "copy-links", "--lib", "{run}/xsp/library", "--profiles", "{run}/sat_profiles", "--between-only"]]
-memcap = 4000
-source = "NEW STAGE 2026-11-29 (F-C01 lane F9; decisions PR1 / XS2 both representations, XS6 held-out copy controls, XS3 copy links, cross-species evidence spec). Writes tables next to the library; units, edges and global ids are not touched. Not timed on real data"
-
-[[stage]]
-id = "gxsp"
-group = "5 CROSS-SPECIES: joint library and crosswalks (after the per-genome definitions)"
-title = "GATE gxsp: every local family has one global id; local names unchanged; bridges listed"
-scope = "joint"
-state = "wired"
-gate = true
-after = ["xsp_update"]
-inputs = ["{run}/xsp/library/global_ids.tsv"]
-outputs = ["{run}/logs/gate_gxsp.json"]
-cmds = [["{py}", "{code}/gates_v50.py", "gxsp", "--tree", "{run}"]]
-source = "NEW"
-
-[[stage]]
-id = "xsp_te_link"
-group = "5 CROSS-SPECIES: joint library and crosswalks (after the per-genome definitions)"
-title = "TE library link: satellite families against the joint TE library (mapping table only)"
-scope = "joint"
-state = "optional"
-after = ["xsp_update"]
-inputs = ["{run}/xsp/library/units.tsv", "{run}/xsp/library/global_ids.tsv", "{run}/xsp/library/edges.tsv"]
-outputs = ["{run}/xsp/joint/JOINT_REPEAT_FAMILY_CROSSWALK.tsv", "{run}/xsp/joint/JOINT_REPEAT_FAMILY_MATRIX.tsv", "{run}/xsp/joint/JOINT_REPEAT_LIBRARY.fa", "{run}/xsp/joint/JOINT_REPEAT_ALIAS_PARENT.tsv", "{run}/xsp/joint/SOURCE_MANIFEST.tsv"]
-cmds = [["{py}", "{code}/xsp_library.py", "joint", "--lib", "{run}/xsp/library", "--out", "{run}/xsp/joint"]]
-reason = "IMPLEMENTED 2026-11-29 (F-C01 lane F9, JOINT_REPEAT_CROSSWALK_v1) as the command 'xsp_library.py joint': a TYPED, SEPARATE crosswalk (satellite families, E modules, TE families; own id namespace and own rule per class) and a mapping table between classes (JOINT_CLASS_LINKS.tsv). A satellite family is never absorbed into a TE family and no stage upstream needs a TE label. This stage runs the satellite part alone; the E-module and TE unit tables (--entities), the source inventory (--sources) and the gene-array list (--gene-arrays) are added to the command when lane F1 and the TE library provide them (contract: xsp_library.read_entities). Decision D11 (wire in the default chain or not) stays with the author"
 
 # =====================================================================================================================  6 small-repeat / E path
 [[stage]]
@@ -1474,13 +1426,13 @@ source = "NEW 2026-11-27 (author: characterise with profiles at every level, and
 [[stage]]
 id = "sat_profiles_pairs"
 group = "4 definitions (per genome: family > subfamily > letter)"
-title = "PROFILE COMPARISONS at every level: subfamily vs subfamily, letter vs letter, linked families, families and letters across species"
+title = "PROFILE COMPARISONS of the core: subfamily vs subfamily, letter vs letter, families linked inside a genome, the named pairs (pairs linked by the cross-species library: stage xsp_profile_pairs)"
 scope = "joint"
 state = "wired"
-after = ["sat_profiles", "xsp_update"]
-inputs = ["@each:{run}/sat_profiles/sat_profiles_units_{g}.tsv", "{run}/xsp/library/edges.tsv"]
+after = ["sat_profiles"]      # 2026-12-02 (lane L23): no library edge is read here
+inputs = ["@each:{run}/sat_profiles/sat_profiles_units_{g}.tsv"]
 outputs = ["{run}/sat_profiles/sat_profiles_pairs.tsv", "{run}/sat_profiles/sat_profiles_pair_columns.tsv.gz"]
-cmds = [["{py}", "{code}/sat_profiles.py", "pairs", "--dest", "{run}/sat_profiles", "--genomes", "@each:{g}", "--defs-dirs", "@each:{s.defs_final}/{g}", "--edges", "{run}/xsp/library/edges.tsv"]]
+cmds = [["{py}", "{code}/sat_profiles.py", "pairs", "--dest", "{run}/sat_profiles", "--genomes", "@each:{g}", "--defs-dirs", "@each:{s.defs_final}/{g}"]]
 memcap = 1500
 source = "NEW 2026-11-27. Per aligned column: conserved in both / variable in one / variable in both / fixed difference; shared conserved blocks; where stretches sit; correlation of divergence profiles; overlap of copy-divergence distributions"
 
@@ -1585,10 +1537,10 @@ group = "9 REJOIN of the two ways, matrices, numbers"
 title = "LOCUS TABLE: loci from the rejoin layers (runs, class segments, compound blocks form; tracts, E copies, modules, gaps attach)"
 scope = "joint"
 state = "wired"
-after = ["arch_tables", "gxsp", "grejoin"]
-inputs = ["@each:{run}/rejoin/feature_layers_{g}.tsv", "{run}/rejoin/sources.tsv", "{s.arch}/loci.tsv", "{run}/xsp/library/global_ids.tsv"]
+after = ["arch_tables", "grejoin"]      # 2026-12-02 (lane L23): the merge needs no global id; its cross-species columns say NOT_RUN (stage xsp_annotate joins the states in tables of the layer)
+inputs = ["@each:{run}/rejoin/feature_layers_{g}.tsv", "{run}/rejoin/sources.tsv", "{s.arch}/loci.tsv"]
 outputs = ["{run}/merge/locus_table.tsv", "{run}/merge/locus_objects.tsv", "{run}/merge/locus_distance_sweep.tsv", "{run}/merge/architecture_x_family.tsv", "{run}/merge/locus_table_params.tsv"]
-cmds = [["{py}", "{code}/locus_table.py", "--run", "{run}", "--out", "{run}/merge", "--arch", "{s.arch}", "--xsp", "{run}/xsp/library", "--genomes", "@each:{g}"]]
+cmds = [["{py}", "{code}/locus_table.py", "--run", "{run}", "--out", "{run}/merge", "--arch", "{s.arch}", "--genomes", "@each:{g}"]]
 memcap = 6000
 source = "NEW; reads ONE table per genome, the rejoin feature layers (no lane, no route). Key = coordinates. The 425-locus supermatrix lane gives the feature dictionary and the validation states to add next (stage supermatrix)"
 
@@ -1744,13 +1696,27 @@ memcap = 3000
 source = "run_after_chain.sh + run_all_v49.sh compare / compare9. KNOWN: compare_v49_v48.py prints the fixed labels v4.8 / v4.9 for old / new (in vs_prev the old side is v4.9 and the new side v5.0). Only for genomes that have earlier runs. compare_v47_v48.py (numbers-to-numbers table) took /dev/null as an argument under Git Bash and is left to a hand call; its table is not read by any stage"
 
 [[stage]]
+id = "gannot"
+group = "9 REJOIN of the two ways, matrices, numbers"
+title = "GATE gannot: ANNOTATION COMPLETENESS: every local family, subfamily and letter of every genome in the per-genome outputs and in the combined library; nothing lost, added or renamed; no file of the cross-species layer is read"
+scope = "joint"
+state = "wired"
+gate = true
+after = ["combined_library", "satlib_labels", "merge"]
+inputs = ["{run}/combined_library/COMBINED_LIBRARY.tsv", "{run}/combined_library/COMBINED_LIBRARY.fa", "{run}/combined_library/COMBINED_MANIFEST.tsv", "{run}/satlib_labels/satDNA_library.tsv", "@each:{run}/xsp/genomes/{g}/units.tsv", "@each:{s.defs_final}/{g}/families.tsv",
+          "{run}/merge/locus_table_params.tsv"]
+outputs = ["{run}/logs/gate_gannot.json"]
+cmds = [["{py}", "{code}/gates_core_xsp.py", "gannot", "--tree", "{run}"]]
+source = "NEW 2026-12-02 (lane L23; author: separate annotation completeness from cross-species classification completeness in the gates and release manifest)"
+
+[[stage]]
 id = "gfinal"
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "GATE gfinal: numbers written; candidate-region verdicts and known pairs against the previous run"
 scope = "joint"
 state = "wired"
 gate = true
-after = ["compare", "merge", "ghor", "garch", "grec", "greport", "gprof", "grunfam", "gpromote", "grejoin"]
+after = ["compare", "merge", "ghor", "garch", "grec", "greport", "gprof", "grunfam", "gpromote", "grejoin", "gannot"]
 inputs = ["{run}/run/NUMBERS_v50.tsv", "{run}/logs/gate_gpromote.json"]
 outputs = ["{run}/logs/gate_gfinal.json"]
 cmds = [["{py}", "{code}/gates_v50.py", "gfinal", "--tree", "{run}"],
@@ -2223,6 +2189,7 @@ id = "rec_crosswalk_C"
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "RECURRENCE phase C, crosswalk: local family -> global family of the cross-species library for the two genomes of the pair (family level, status assigned or new; everything left out is listed)"
 scope = "pair"
+soft_fail = true      # 2026-12-02 (lane L23): reads the cross-species layer; no shared id = phase C NOT_RUN, never a stop of the core
 reason = "recurrence phases B and C deferred by the author, 2026-12-02"
 state = "optional"     # 2026-12-02 author: recurrence B and C DEFERRED (not removed); the acceptance that starts phase A must not start them. Run later: --with
 after = ["gxsp", "grec"]
@@ -2463,3 +2430,113 @@ title = "v4.5 steps: 03 (old), 04-07, 09, 11-13, 15-19, 21, 23, 25, 27-34, 37-39
 scope = "global"
 state = "retired"
 reason = "superseded (reasons per script in docs/SCRIPT_REGISTER.tsv); 29 of 31 label HOR calls failed the sequence check. Files unchanged in retired/retired_v45_scripts.zip. 31 is no longer an input (the catalogue reads the centromere BED)"
+
+# ===================================================================================================================== 12 cross-species layer
+# 2026-12-02 (lane L23; author, 2 Dec 2026): the cross-species classification is a DOWNSTREAM layer. Every stage here comes after gate gfinal; no stage of the core
+# reads a file of this section; soft_fail = true: a failure here never stops or fails the core. Every id is PROVISIONAL (decision 13). States: code/layer_states.py.
+[[stage]]
+id = "xsp_update"
+steps = [
+  "fast pass | xsp_library.py | shared canonical 8-mers on the circular sequence; simple repeats by motif",
+  "verification | xsp_library.py + edlib | circular alignment on both strands: identity, reciprocal coverage, length multiple",
+  "edges | xsp_library.py | typed by evidence: near identical, related variant, homologous family, broad lineage, same motif; ambiguous links kept",
+  "global ids | xsp_library.py | founder rule (no chaining); bridges listed, never merged; threshold sweep; release folder",
+  "collinear reading | xsp_library.py + Bio.Align | added columns (indel events counted once, collinear anchors, Kendall tau, full-count identity); global_id_if_collinear beside global_id; setting id_edge_reading chooses which reading assigns ids (default standard); provisional [xsp] thresholds",
+  "method validation | xsp_library.py | planted POS- / NEG- pairs on a fresh seed every release: xsp_method_validation.tsv (standard reading FAILED_VALIDATION on low-complexity false joins; collinear reading VALIDATED in the 2026-11-27 test)",
+]
+group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
+title = "JOINT LIBRARY, incremental: add each new genome; edges by evidence type; global ids (founder rule)"
+scope = "joint"
+state = "wired"
+after = ["gannot", "gfinal"]      # 2026-12-02 (lane L23): the layer starts after the core is closed; nothing of the core waits for it
+soft_fail = true
+inputs = ["@each:{run}/xsp/genomes/{g}/units.tsv"]
+outputs = ["{run}/xsp/library/global_ids.tsv", "{run}/xsp/library/edges.tsv", "{run}/xsp/library/family_x_species.tsv", "{run}/xsp/library/sweep.tsv", "{run}/xsp/library/bridges.tsv", "{run}/xsp/library/xsp_method_validation.tsv", "{run}/xsp/library/family_states.tsv", "{run}/xsp/library/family_relations.tsv"]
+cmds = [["{py}", "{code}/xsp_library.py", "update", "--lib", "{run}/xsp/library", "--genomes-dir", "{run}/xsp/genomes", "--rebuild-if-changed", "--id-reading", "{s.xsp_id_reading}", "--add", "@each:{g}"]]
+memcap = 4000
+source = "2026-12-02 (lane L23): decision 13 as the named reading settings [switches] xsp_id_reading (xsp_classify.py), provisional; family_states.tsv = one state per local family. NEW. A genome already in the library is not recomputed; local names never change. The library folder can live outside the run root (settings) when it must outlive a run. ADDED 2026-11-29 (F-C01 lane F9; edge_type and the global ids of the default reading unchanged): species and comparison scope per edge (two assemblies of one species = within_species), crosswalk relation and relation_status, observed phase offset, shared k-mer profile, both groupings side by side (global_id_if_standard / _if_collinear), family_review.tsv, family_x_species_by_species.tsv, xsp_metric_definitions.tsv; after a rebuild successors_from_previous_library.tsv links old and new global ids by sequence"
+
+[[stage]]
+id = "xsp_evidence"
+group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
+title = "Evidence beside the library: copy-consensus comparison of every edge, held-out copy controls of the readings, evidence ledger, sparse copy links (no id changes)"
+scope = "joint"
+state = "wired"
+after = ["xsp_update", "sat_profiles"]
+soft_fail = true
+inputs = ["{run}/xsp/library/edges.tsv", "{run}/xsp/library/global_ids.tsv", "@each:{run}/sat_profiles/sat_profiles_consensus_{g}.fa", "@each:{run}/sat_profiles/sat_profiles_heldout_{g}.tsv.gz",
+          "@each:{run}/sat_profiles/sat_profiles_units_{g}.tsv", "@each:{run}/sat_profiles/sat_profiles_copies_{g}.tsv.gz"]
+outputs = ["{run}/xsp/library/edges_consensus.tsv", "{run}/xsp/library/xsp_method_validation_heldout.tsv", "{run}/xsp/library/evidence_ledger.tsv", "{run}/xsp/library/copy_links.tsv"]
+cmds = [["{py}", "{code}/xsp_library.py", "consensus", "--lib", "{run}/xsp/library", "--genomes-dir", "{run}/xsp/genomes", "--fasta", "@each:{g}={run}/sat_profiles/sat_profiles_consensus_{g}.fa"],
+        ["{py}", "{code}/xsp_library.py", "validate", "--lib", "{run}/xsp/library", "--heldout", "@each:{run}/sat_profiles/sat_profiles_heldout_{g}.tsv.gz"],
+        ["{py}", "{code}/xsp_library.py", "ledger", "--lib", "{run}/xsp/library", "--profiles", "{run}/sat_profiles"],
+        ["{py}", "{code}/xsp_library.py", "copy-links", "--lib", "{run}/xsp/library", "--profiles", "{run}/sat_profiles", "--between-only"]]
+memcap = 4000
+source = "NEW STAGE 2026-11-29 (F-C01 lane F9; decisions PR1 / XS2 both representations, XS6 held-out copy controls, XS3 copy links, cross-species evidence spec). Writes tables next to the library; units, edges and global ids are not touched. Not timed on real data"
+
+[[stage]]
+id = "gxsp"
+group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
+title = "GATE gxsp: CROSS-SPECIES COMPLETENESS: every local family has exactly one state; ids only where the state carries one, all PROVISIONAL; no id is required"
+scope = "joint"
+state = "wired"
+gate = true
+after = ["xsp_update"]
+soft_fail = true
+inputs = ["{run}/xsp/library/global_ids.tsv", "{run}/xsp/library/family_states.tsv", "{run}/xsp/library/family_relations.tsv"]
+outputs = ["{run}/logs/gate_gxsp.json"]
+cmds = [["{py}", "{code}/gates_v50.py", "gxsp", "--tree", "{run}"]]
+source = "NEW; 2026-12-02 (lane L23): code/gates_core_xsp.py"
+
+[[stage]]
+id = "xsp_te_link"
+group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
+title = "TE library link: satellite families against the joint TE library (mapping table only)"
+scope = "joint"
+state = "optional"
+after = ["xsp_update"]
+soft_fail = true
+inputs = ["{run}/xsp/library/units.tsv", "{run}/xsp/library/global_ids.tsv", "{run}/xsp/library/edges.tsv"]
+outputs = ["{run}/xsp/joint/JOINT_REPEAT_FAMILY_CROSSWALK.tsv", "{run}/xsp/joint/JOINT_REPEAT_FAMILY_MATRIX.tsv", "{run}/xsp/joint/JOINT_REPEAT_LIBRARY.fa", "{run}/xsp/joint/JOINT_REPEAT_ALIAS_PARENT.tsv", "{run}/xsp/joint/SOURCE_MANIFEST.tsv"]
+cmds = [["{py}", "{code}/xsp_library.py", "joint", "--lib", "{run}/xsp/library", "--out", "{run}/xsp/joint"]]
+reason = "IMPLEMENTED 2026-11-29 (F-C01 lane F9, JOINT_REPEAT_CROSSWALK_v1) as the command 'xsp_library.py joint': a TYPED, SEPARATE crosswalk (satellite families, E modules, TE families; own id namespace and own rule per class) and a mapping table between classes (JOINT_CLASS_LINKS.tsv). A satellite family is never absorbed into a TE family and no stage upstream needs a TE label. This stage runs the satellite part alone; the E-module and TE unit tables (--entities), the source inventory (--sources) and the gene-array list (--gene-arrays) are added to the command when lane F1 and the TE library provide them (contract: xsp_library.read_entities). Decision D11 (wire in the default chain or not) stays with the author"
+
+[[stage]]
+id = "xsp_profile_pairs"
+group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
+title = "PROFILE COMPARISONS of the pairs linked by the cross-species library (every level), in a folder of the layer; the core tables are read, not written"
+scope = "joint"
+state = "wired"
+after = ["gxsp", "sat_profiles_pairs"]
+soft_fail = true
+inputs = ["@each:{run}/sat_profiles/sat_profiles_units_{g}.tsv", "{run}/xsp/library/edges.tsv"]
+outputs = ["{run}/xsp/profiles/sat_profiles_pairs.tsv", "{run}/xsp/profiles/sat_profiles_pair_columns.tsv.gz"]
+cmds = [["{py}", "{code}/xsp_profile_pairs.py", "--profiles", "{run}/sat_profiles", "--out", "{run}/xsp/profiles", "--genomes", "@each:{g}", "--defs-dirs", "@each:{s.defs_final}/{g}", "--edges", "{run}/xsp/library/edges.tsv"]]
+memcap = 1500
+source = "NEW 2026-12-02 (lane L23): the part of stage sat_profiles_pairs that needed the library; same function (sat_profiles.cmd_pairs), not edited"
+
+[[stage]]
+id = "xsp_annotate"
+group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
+title = "Cross-species state and provisional id of every local family joined to the locus table and the architecture table (new tables of the layer)"
+scope = "joint"
+state = "wired"
+after = ["gxsp", "merge"]
+soft_fail = true
+inputs = ["{run}/xsp/library/family_states.tsv", "{run}/merge/locus_table.tsv", "{run}/merge/architecture_x_family.tsv"]
+outputs = ["{run}/xsp/annotation/locus_table_cross_species.tsv", "{run}/xsp/annotation/architecture_x_family_cross_species.tsv"]
+cmds = [["{py}", "{code}/xsp_annotate.py", "--merge", "{run}/merge", "--lib", "{run}/xsp/library", "--out", "{run}/xsp/annotation"]]
+memcap = 1500
+source = "NEW 2026-12-02 (lane L23). Streams the locus table"
+
+[[stage]]
+id = "release_manifest"
+group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
+title = "RELEASE MANIFEST: every layer RUN / NOT_RUN / FAILED / PARTIAL_BUDGET; annotation completeness and cross-species classification completeness as two separate values"
+scope = "joint"
+state = "wired"
+after = ["gfinal"]
+inputs = ["{run}/logs/gate_gannot.json"]
+outputs = ["{run}/release/RELEASE_LAYERS.tsv", "{run}/release/RELEASE_COMPLETENESS.tsv", "{run}/release/RELEASE_MANIFEST.json"]
+cmds = [["{py}", "{code}/release_manifest.py", "--run", "{run}", "--out", "{run}/release", "--genomes", "@each:{g}"]]
+source = "NEW 2026-12-02 (lane L23). Last in the file, so it runs after the layers of the same call; it describes the run folder AT THE TIME IT RUNS (column as_of): after a later layer, run the command again by hand"

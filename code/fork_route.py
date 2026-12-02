@@ -76,6 +76,7 @@ def main():
                 f = line.rstrip('\n').split(TAB, max(iA, iC, iS, iE, iK, iI, iT, iL) + 1)
                 try: idt = float(f[iI])
                 except ValueError: idt = 0.0
+                if idt != idt: idt = 0.0                # 2026-12-03: an interruption tile (class I00, configuration L) has no identity (nan)
                 copies[f[iA]].append((int(f[iS]), int(f[iE]), f[iK], idt, f[iT] == 'complete', f[iC], int(f[iL] or 0)))
                 n_in += 1
         for aid in list(arrays) + [x for x in copies if x not in arrays]:
@@ -113,9 +114,9 @@ def main():
         if sg['empty']:
             rows.append([G, sid, sg['array_id'], sg['set'], sg['chrom'], sg['start0'], sg['end'], sg['end'] - sg['start0'], 0, 0, '', '', 0, '', '', '', act, '', 'unrouted',
                          'array without copies in step 03', '', '', 'unrouted', 'unrouted', 'no', *sg['arch']]); continue
-        dom = sg['cc'].most_common(1)[0][0]; ulen, per, u = sg['meta'][dom]; span = sg['end'] - sg['start0']
+        dom = next((k for k, _ in sg['cc'].most_common() if sg['meta'][k][2] != 'N'), sg['cc'].most_common(1)[0][0]); ulen, per, u = sg['meta'][dom]; span = sg['end'] - sg['start0']
         res = {r: decide(per, sg['n_conf'], span, r) for r in sizerule.RULES}
-        motif = sizerule.canonical(u) if u and per < sizerule.limits('design')['sat_min'] else ''
+        motif = sizerule.canonical(u) if u and u != 'N' and per < sizerule.limits('design')['sat_min'] else ''
         rows.append([G, sid, sg['array_id'], sg['set'], sg['chrom'], sg['start0'], sg['end'], span, sg['n_copies'], sg['n_conf'], f'{sg["idsum"] / sg["n_copies"]:.2f}', dom,
                      len(sg['cc']), ulen, per, motif, act, res[act][0], res[act][1], res[act][2], res['legacy_v49'][0], res['design'][0], res['legacy_v49'][1], res['design'][1],
                      'yes' if res['legacy_v49'][:2] != res['design'][:2] else 'no', *sg['arch']])

@@ -15,6 +15,8 @@ usage (Windows, Git Bash or PowerShell):   python -B -P -X utf8 code/satchain_v5
   freeze-verify             compare the tree and the inputs with the freeze manifest (exit 8 on a difference)
   readiness                 real check-config + dry-run + input / freeze / git / test-status checks -> GO_NOGO_MANIFEST_<date>.md / .tsv:
                             one row per RUN1 / RUN2 checklist line (PASS / FAIL / NOT_TESTED / AUTHOR). It lists; the GO is the author's
+  adopt                     units finished in another run root (--from-run): verdict per unit (REUSE only when code, config values, commands,
+                            environment and the sha256 of every input and output are those of this tree and run root); --apply copies them
   run-tests [patterns...]   run tests/test_*.py one by one (5 minutes each at most) -> TEST_STATUS_<date>.tsv tied to the code digest
 options:
   --genome G [G ...]        only these genomes. Joint stages are then SKIPPED (their table holds all genomes) unless named on the command line
@@ -33,6 +35,11 @@ options:
   --no-freeze               `run` without a freeze manifest. A freeze is REQUIRED for `run --wsl-go` and (2026-12-01) for every `run` on a
                             config of record (settings.toml [freeze] configs_of_record); this is the way back for test trees
   --accept-prefreeze        in a frozen run, accept done files written before the fingerprint covered imported modules and config values
+  --development             run something else than the selected configuration of step 03, ONLY in a development run root (its folder name
+                            holds DEV and it is new / empty, or it already holds DEVELOPMENT_RUN_ROOT.txt). A development root can never
+                            become the run of record: every run in it without this option is refused, and it cannot be frozen
+  --from-run PATH           adopt: the run root whose finished units are examined (it is only read)
+  --apply                   adopt: copy the outputs and write the done files (default: list the verdict per unit, write nothing)
   --no-receipt-hash         run receipt without sha256 of inputs / outputs (sizes only)
   --out-dir DIR             freeze / readiness / run-tests: where the manifests are written (default <run root>/freeze)
   --min-free-gb N           readiness: free space the run-root drive must have (default: settings.toml [freeze] min_free_gb = 100,
@@ -46,7 +53,8 @@ An input that starts with "?" is optional (reported, never blocking).
 
 Stops of `run` (2026-12-01). A stage with the key `acceptance_exit = N` whose FIRST command exits N is NOT STARTED (the acceptance it
 waits for is absent): only its downstream stages (DAG `after`, transitively) are held back, every other stage still runs, and the
-call ends with exit N unless another stage fails. Any other stop ends the run at that stage, as before. In both cases the summary
+call ends with exit N unless another stage fails. A stage with soft_fail = true (the
+cross-species layer) that FAILS holds back its downstream stages only (exit code kept). Any other stop ends the run at that stage, as before. In both cases the summary
 and <run root>/logs/receipts/RUN_RECEIPT_<id>_not_run.tsv list EVERY stage that was not run with its reason: NOT_RUN_UPSTREAM,
 NOT_RUN_STAGE_STOPPED, NOT_REACHED (planned units), NOT_ENABLED, NOT_SELECTED, NO_UNIT (stages outside the plan).
 settings.toml [stages] enable = ["id", ...] switches optional stages on for every call (the recorded form of --with).
@@ -65,6 +73,42 @@ def die(msg, code=2):
 
 def load_toml(p):
     with open(p, 'rb') as fh: return tomllib.load(fh)
+
+
+def step03_config():
+    """code/step03_config.py (selected configuration of step 03, 2026-12-03), loaded on first use"""
+    import importlib.util
+    if 'step03_config' not in sys.modules:
+        spec = importlib.util.spec_from_file_location('step03_config', os.path.join(HERE, 'step03_config.py')); m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m); sys.modules['step03_config'] = m
+    return sys.modules['step03_config']
+
+
+def selected_configuration(ctx, stages, only, args):
+    """[2026-12-03, author decision: configuration L] the run start check -> summary dict of the record, or None when no stage of this
+    tree needs it. Asked for by every run on a config of record and by every run whose plan holds a stage with the key
+    selected_configuration = true. Stops with exit 11 (nothing is created) when the record, its approval, the code md5 or a switch differ."""
+    need = [s for s in stages if s.get('selected_configuration')]
+    if not need: return None
+    C = step03_config(); dev = C.is_development(ctx.run); want = getattr(args, 'development', False)
+    if want and not dev:
+        if 'DEV' not in os.path.basename(os.path.normpath(ctx.run)) or (os.path.isdir(ctx.run) and os.listdir(ctx.run)):
+            die(f'--development: {ctx.run} is not a development run root (a NEW or empty folder with DEV in its name, or one that holds {C.MARKER}). Nothing was created.', 11)
+        os.makedirs(ctx.run, exist_ok=True)
+        with open(os.path.join(ctx.run, C.MARKER), 'w', encoding='utf-8') as fh:
+            fh.write(f'# development run root, made {datetime.datetime.now():%F %T}: never a run of record. Lines SATCHAIN_X=value replace switches of step 03.\n')
+    if dev and not want: die(f'{ctx.run} is a DEVELOPMENT run root ({C.MARKER}): it can never be a run of record. Give --development, or another run root. Nothing was run.', 11)
+    if want:
+        print(f'== DEVELOPMENT run root {ctx.run}: the selected configuration is NOT enforced; nothing of it is of record', flush=True); return dict(name='DEVELOPMENT', check='NOT_ENFORCED')
+    plan_ids = {r[0]['id'] for r in plan(ctx, stages, only)}
+    if not config_of_record(ctx.settings) and not any(s['id'] in plan_ids for s in need): return None
+    envs = [('the environment of the driver', dict(os.environ))] + [(f'stage {s["id"]} env', {k: str(v) for k, v in s['env'].items()}) for s in need]
+    sm = C.summary(HERE, None, envs)
+    if sm['problems']:
+        print('!! RUN REFUSED: what step 03 would use is not the approved selected configuration (config/selected_configuration.toml):\n' + '\n'.join('   ' + p for p in sm['problems'])
+              + '\n   Nothing was run. Another configuration runs only in a development run root (--development).'); sys.exit(11)
+    print(f'== selected configuration {sm["name"]}, fingerprint {sm["fingerprint"][:16]}, approved by {sm["approval"]["approved_by"]} {sm["approval"]["date"]}: verified', flush=True)
+    return sm
 
 
 class Genome:
@@ -423,6 +467,7 @@ def cmd_run(ctx, stages, args):
     report, problems = check(ctx, stages, only)
     hard = [p for p in problems if p[2] in ('CONFIG', 'NOSCRIPT', 'ORDER')]
     if hard: die(f'{len(hard)} configuration / order problems: run dry-run first')
+    sel = selected_configuration(ctx, stages, only, args)      # [2026-12-03] refuses before anything is created
     # [freeze, 2026-11-30] a frozen run is held against its freeze manifest: at the start (all) and before every unit (code / config / dag)
     F = freeze_lib(); fz = F.find_freeze(ctx.run, getattr(args, 'freeze', None)); guard = None
     if fz:
@@ -438,7 +483,7 @@ def cmd_run(ctx, stages, args):
     elif args.wsl_go and not getattr(args, 'no_freeze', False):
         die('--wsl-go is the production launch and needs a freeze manifest: run `satchain_v5.py freeze` with this config and run root '
             '(it writes <run root>/freeze/FREEZE_CURRENT.json), or give --freeze FILE. For a test tree: --no-freeze.', 8)
-    elif config_of_record(ctx.settings) and not getattr(args, 'no_freeze', False):      # [2026-12-01, decision 25] every run on a config of record, not only --wsl-go
+    elif config_of_record(ctx.settings) and not getattr(args, 'no_freeze', False) and not getattr(args, 'development', False):      # [2026-12-01, decision 25] every run on a config of record, not only --wsl-go
         die(f'{GENOMES_TOML} is a config of record: every `run` on it needs a freeze manifest (run `satchain_v5.py freeze` with this config and '
             'run root: it writes <run root>/freeze/FREEZE_CURRENT.json; or give --freeze FILE). Nothing was created. For a test tree or a temporary run root: --no-freeze.', 8)
     else:
@@ -460,6 +505,7 @@ def cmd_run(ctx, stages, args):
                      + '. Run them first, or give --allow-missing-upstream if the files come from elsewhere (a test tree).', 5)
 
     rec = F.Receipt(ctx.run, sys.argv, guard.id if guard else '', hash_files=not getattr(args, 'no_receipt_hash', False), root=ROOT, genomes_toml=GENOMES_TOML)
+    rec.meta['selected_configuration'] = {k: sel[k] for k in ('name', 'fingerprint', 'check') if k in sel} if sel else {}
     print(f'== run receipt: {rec.path}', flush=True)
 
     def run_unit(row):
@@ -575,7 +621,8 @@ def cmd_run(ctx, stages, args):
             if bad:
                 r_, rc_, st_ = bad[0]; stopped[s0['id']] = (st_, rc_)
                 for r in group[len(res):]: skip(r, 'NOT_RUN_STAGE_STOPPED', f'unit {r_[1]} of this stage stopped first ({st_}, exit {rc_})')
-                if all(x[2] == 'NOT_STARTED_ACCEPTANCE' for x in bad): soft = soft or rc_; continue
+                # [2026-12-02, lane L23] stage key soft_fail = true (a stage of the cross-species layer): its failure holds back its downstream stages only; the call still ends with its exit code
+                if all(x[2] == 'NOT_STARTED_ACCEPTANCE' or (s0.get('soft_fail') and x[2] in ('FAILED', 'OUTPUT_ABSENT', 'MISSING_INPUT')) for x in bad): soft = soft or rc_; continue
                 r_, rc_, st_ = sorted([x for x in bad if x[2] != 'NOT_STARTED_ACCEPTANCE'], key=lambda x: x[2] == 'REVIEW_REQUIRED')[0]      # a FAIL is named before a review
                 hard = (s0['id'], r_[1], st_, rc_); final = rc_; break
         final = final or soft
@@ -614,6 +661,7 @@ def _out_dir(ctx, args):
 
 def cmd_freeze(ctx, stages, args):
     """the freeze manifest of this tree + config + run root. Reads files to hash them and reads git state; changes nothing else"""
+    if os.path.isfile(os.path.join(HERE, 'step03_config.py')) and step03_config().is_development(ctx.run): die(f'{ctx.run} is a DEVELOPMENT run root: it cannot be frozen', 11)
     F = freeze_lib(); out = _out_dir(ctx, args); os.makedirs(out, exist_ok=True)
     cache = F.HashCache(os.path.join(out, 'FREEZE_HASH_CACHE.json')); t0 = time.time()
     man = F.build_manifest(sys.modules[__name__], ctx, stages, ROOT, GENOMES_TOML, cache); cache.save()
@@ -625,6 +673,8 @@ def cmd_freeze(ctx, stages, args):
           f'   plan: {c["stage_instances"]} stage instances, {c["wsl_instances"]} in WSL\n'
           f'   git (read only): ' + (f'HEAD {g["head"][:10]} on {g["branch"]}, {g["n_uncommitted"]} uncommitted path(s)' if g['available'] else 'not a git working tree') + '\n'
           f'   wrote {base}.tsv, .json, FREEZE_CURRENT.json and the stage plan in {out}')
+    sc_ = man.get('selected_configuration', {})
+    if sc_: print(f'   selected configuration {sc_["name"] or "(no record)"} fingerprint {sc_["fingerprint"][:16]}: {sc_["check"]}' + ''.join('\n      ' + p for p in sc_['problems']))
     if not man['complete']:
         print(f'!! INCOMPLETE FREEZE: {len(man["required_missing_or_empty"])} required input(s) missing or empty; `run` refuses this manifest:')
         for p in man['required_missing_or_empty'][:30]: print('     ' + p)
@@ -640,6 +690,13 @@ def cmd_freeze_verify(ctx, stages, args):
     if pr: print(f'!! {len(pr)} difference(s) from the freeze {g.id} ({fz}):\n' + g.text(pr, 200)); return 8
     print(f'== the tree and the inputs equal the freeze {g.id} ({fz}); {len(notes)} note(s)')
     return 0
+
+
+def cmd_adopt(ctx, stages, args):
+    """units finished in another run root (code/adopt_units.py, 2026-12-03): verdict per unit; --apply copies and writes done files"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('adopt_units', os.path.join(HERE, 'adopt_units.py')); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m.main(sys.modules[__name__], ctx, stages, args)
 
 
 def cmd_readiness(ctx, stages, args):
@@ -759,7 +816,7 @@ def cmd_dag(ctx, stages, args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=['list', 'dry-run', 'run', 'dag', 'check-config', 'freeze', 'freeze-verify', 'readiness', 'run-tests'])
+    ap.add_argument('command', choices=['list', 'dry-run', 'run', 'dag', 'check-config', 'freeze', 'freeze-verify', 'readiness', 'run-tests', 'adopt'])
     ap.add_argument('stages', nargs='*')
     ap.add_argument('--genome', nargs='+'); ap.add_argument('--run-root'); ap.add_argument('--with', dest='with_', nargs='+')
     ap.add_argument('--force', action='store_true'); ap.add_argument('--rerun-stale', action='store_true')
@@ -769,6 +826,8 @@ def main():
     ap.add_argument('--jobs', type=int, default=1, help='per-genome units of one stage run side by side (python stages only; each unit keeps its own memory cap)')
     ap.add_argument('--freeze', help='freeze manifest (.json) of this run; default <run root>/freeze/FREEZE_CURRENT.json when it exists')
     ap.add_argument('--freeze-deep', action='store_true'); ap.add_argument('--no-freeze', action='store_true'); ap.add_argument('--accept-prefreeze', action='store_true')
+    ap.add_argument('--development', action='store_true', help='development run root only: the selected configuration of step 03 is not enforced')
+    ap.add_argument('--from-run', help='adopt: the run root whose finished units are examined (read only)'); ap.add_argument('--apply', action='store_true', help='adopt: copy and write done files')
     ap.add_argument('--no-receipt-hash', action='store_true'); ap.add_argument('--out-dir'); ap.add_argument('--min-free-gb', type=float)
     ap.add_argument('--benchmark', nargs='+'); ap.add_argument('--checklists', help='readiness: folder of the RUN1 / RUN2 checklist files')
     ap.add_argument('--work-control', help='readiness: folder with AUTHOR_DECISIONS.tsv and ITEMS.tsv (read only)')
@@ -785,7 +844,7 @@ def main():
         s['enabled'] = True; s['_named'] = True
     if patterns is not None: args.stages = patterns
     fn = {'list': cmd_list, 'dry-run': cmd_dry, 'run': cmd_run, 'dag': cmd_dag, 'check-config': cmd_check_config, 'freeze': cmd_freeze,
-          'freeze-verify': cmd_freeze_verify, 'readiness': cmd_readiness, 'run-tests': cmd_run_tests}[args.command]
+          'freeze-verify': cmd_freeze_verify, 'readiness': cmd_readiness, 'run-tests': cmd_run_tests, 'adopt': cmd_adopt}[args.command]
     sys.exit(fn(ctx, stages, args) or 0)
 
 

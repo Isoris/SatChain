@@ -78,6 +78,7 @@ not covered by a decomposer interval; it is not a confidence-filtered fraction.
                       StringDecomposer alignment. Only the report column phase_offset_bp uses a rotation search; it is read by no
                       later step. Nothing changed.
 """
+import step03_defaults                    # v5.0 (2026-12-03): the default switches and options of step 03 = configuration L; must stay the first import
 import argparse, csv, os, sys, subprocess, tempfile, collections, shutil, hashlib, gc
 import numpy as np
 import edlib
@@ -128,6 +129,18 @@ F1_OUTBAND    = os.environ.get('SATCHAIN_F1', '0') == '1'
 #                  handled by the hidden-multiple step). Recovers short real units outside the seed-period band (Mac_SAT01513 21 / 26 bp). Unset = off.
 SEED_UNITS    = os.environ.get('SATCHAIN_SEED_UNITS', '')
 _SEEDS        = None
+# --- v5.0 (2026-12-03, configuration L; lane L10 pilot of 2026-12-01, ported by lane L25): tracts at seed time, detector seeds as tested
+#     candidates, bp-weighted trial choice (seedfix.py); defaults = step03_defaults.py, configuration B = old switch values; sd_fast.py = same decomposition without the slow
+#     post-processing of the StringDecomposer wrapper (SATCHAIN_SD_FAST=1); _ph() = wall clock per operation -> 03_profile.tsv
+import seedfix, sd_fast
+import time as _time
+
+
+def _ph(name):
+    """profile: close the running operation, open `name`; per operation [wall s, SD calls, SD wall s, dp wall s, cache hits]"""
+    p = _W.setdefault('prof', {}); now = _time.perf_counter(); cur = _W.get('phase')
+    if cur is not None: p.setdefault(cur, [0.0, 0, 0.0, 0.0, 0])[0] += now - _W.get('phase_t0', now)
+    _W['phase'] = name; _W['phase_t0'] = now
 
 
 def lag_identity(s, L):
@@ -211,6 +224,21 @@ def nearest_boundary_shift(previous, current):
 
 # COMPARISON RECOMMENDATION [DESIGN_ONLY]: Keep StringDecomposer placement as primary; compare its boundaries with independent builtin/TRASH/ArraySplitter results at the same array_id.
 def run_sd(seq_fa, mono_fa, outdir, second_best=False, batch=None):
+    # PILOT: timed; rows of an identical call reused across pilot configurations (sd_fast.CACHE); fast path = the same dp binary
+    t0 = _time.perf_counter(); tm = {}; hit = 0
+    key = (sd_fast.key_of(seq_fa, mono_fa, batch) + ('F' if sd_fast.FAST else 'W')) if sd_fast.CACHE else None
+    rows = sd_fast.cached(key) if key else None
+    if rows is not None: hit = 1
+    else:
+        if sd_fast.FAST and second_best: rows = sd_fast.run(seq_fa, mono_fa, outdir, _W.get('sd_t', 1), batch, tm)
+        else: rows = _run_sd_wrapper(seq_fa, mono_fa, outdir, second_best, batch)
+        if key: sd_fast.store(key, rows)
+    v = _W.setdefault('prof', {}).setdefault(str(_W.get('phase')) + ('|edge_windows' if batch else '|sd'), [0.0, 0, 0.0, 0.0, 0])
+    v[1] += 1; v[2] += _time.perf_counter() - t0; v[3] += tm.get('dp_s', 0.0); v[4] += hit
+    return [list(r) for r in rows]
+
+
+def _run_sd_wrapper(seq_fa, mono_fa, outdir, second_best=False, batch=None):
     os.makedirs(outdir, exist_ok=True)
     cmd = ['stringdecomposer', seq_fa, mono_fa, '-o', outdir, '-t', str(_W.get('sd_t', 1))]   # v4.8: SD_BIG_T for big arrays
     if second_best: cmd.append('--second-best')
@@ -346,6 +374,7 @@ def _decompose_at(aid, full, boot, per, fa, tmp, sub):
     # (seed alternatives: scripts/29_seed_ensemble_pilot.py)
     # ---- seed: best next-copy window; period is a PRIOR for the seed only (CB07: the library filter below then locks the
     # unit to [0.70, 1.30] x per; see period_bound_hit)
+    _ph('seed_window')
     arr = np.frombuffer(boot.encode(), dtype=np.uint8)
     # FIX v4.5.1: a seed may not contain N (assembly gaps inside the
     # scan interval produced all-N consensuses on the Gar run)
@@ -358,6 +387,7 @@ def _decompose_at(aid, full, boot, per, fa, tmp, sub):
     if bi < 0:
         res['status'] = 'SKIPPED_N_MASKED_NO_CLEAN_SEED'; return res
     library = [('C01', boot[bi:bi + per])]
+    _ph('bootstrap')
 
     prev_starts, prev_lab = None, None
     prev_libsim = float('nan')
@@ -465,12 +495,14 @@ def _decompose_at(aid, full, boot, per, fa, tmp, sub):
         prev_starts, prev_lab = starts, labs
 
     # ---- 2026-11-21: detector-seeded classes (SATCHAIN_SEED_UNITS) join the final library when no class matches them
+    _ph('final_pass')
     nd = 0
     for u, st in detector_seeds(aid):
         if any(abs(len(u) - len(sq)) <= 0.3 * len(sq) and circ_match(u, sq)[0] >= 80.0 for _, sq in library): continue
         # sub-unit of a longer class only when the longer period fits the seed's own stretch about as well as the seed period
         # (freeze 2, G2 containment audit: 859 of 2,278 suppressed seeds were legitimate nested shorter repeats)
         if any(len(sq) >= 1.7 * len(u) and circ_match(u, sq)[0] >= 90.0 and lag_identity(st, len(sq)) >= lag_identity(st, len(u)) - 0.05 for _, sq in library): continue
+        if seedfix.SEED_ADMIT == 'tested': res.setdefault('dcand', []).append(u); continue      # PILOT: judged after the k-mer rescue
         nd += 1; library = library + [(f'D{nd:02d}', u)]
     res['detector_seeded'] = nd
     # ---- final pass, library fixed
@@ -484,7 +516,8 @@ def _decompose_at(aid, full, boot, per, fa, tmp, sub):
         import v49_fixes
         dec = v49_fixes.edge_fix(sys.modules[__name__], fa, library, tmp, f'f{sub}', dec, st)
     res.update(library=library, dec=dec, it=it, rebuilt=rebuilt, conv=conv, stats=st,
-               mean_id=(float(np.mean([float(f[4]) for f in dec])) if dec else float('nan')))
+               mean_id=(float(np.mean([float(f[4]) for f in dec])) if dec else float('nan')),
+               mean_id_bp=(float(np.average([float(f[4]) for f in dec], weights=[int(f[3]) - int(f[2]) + 1 for f in dec])) if dec else float('nan')))
     return res
 
 
@@ -498,7 +531,13 @@ def decompose_array(r):
         per = int(r['period_mode_bp'])
         if per <= 0 or en <= st:
             out['status'] = 'INVALID_PERIOD_OR_INTERVAL'; return out
+        _W['prof'] = {}; _W['phase'] = None; _ph('genome_read')
         full = _chromseq(chrom)[st:en]
+        tr = None; full_raw = full; ttrim = set()
+        _ph('tract_scan')
+        if seedfix.TRACTS:                                # PILOT: tract-dominated regions masked before the seed is chosen
+            tr = seedfix.tract_regions(full, per); full = tr['masked']
+        _ph('setup')
         boot = full[:MAX_BOOT_BP]
         if len(boot) < 3 * per:
             out['status'] = 'SKIPPED_FEWER_THAN_THREE_PERIODS'; return out
@@ -509,6 +548,7 @@ def decompose_array(r):
                 seq_out.write(f'>{aid}\n{full}\n')
             _W['sd_t'] = SD_BIG_T if len(full) >= SD_BIG_BP else 1      # v4.8
             gper = per
+            _ph('lag_scan')
             lb, lbi, lu, lf = lag_scan(boot)              # v4.8: always reported; used as the seed only when SEED_MODE = lagscan
             out['extra'].update(given_period_selfid=round(lf(gper), 2), lag_best_bp=lb, lag_best_selfid=round(lbi, 2), lag_unit_bp=lu,
                                 sd_threads=_W['sd_t'])
@@ -522,8 +562,11 @@ def decompose_array(r):
             out['extra']['seed_periods_tested'] = ','.join(f"{t['per']}:{t['mean_id']:.2f}" if t['status'] is None
                                                            else f"{t['per']}:{t['status']}" for t in trials)
             if not ok:
-                out['status'] = trials[0]['status']; return out
-            best = max(ok, key=lambda t: (t['mean_id'] if t['mean_id'] == t['mean_id'] else -1.0))
+                if not (tr and tr['regions']): out['status'] = trials[0]['status']; return out
+                ok = [dict(per=per, library=[], dec=[], it=0, iters=[], rebuilt=False, conv=False, stats={}, ledger=[], pool_classes=0,
+                           mean_id=float('nan'), mean_id_bp=float('nan'))]      # PILOT: every clean seed window lies in a tract region
+            _tk = 'mean_id_bp' if seedfix.TRIAL_BPW else 'mean_id'
+            best = max(ok, key=lambda t: (t[_tk] if t[_tk] == t[_tk] else -1.0))
             per = best['per']; library = best['library']; dec = best['dec']; it = best['it']
             out['iters'] = best['iters']
             out['extra'].update(library_rebuilt='yes' if best['rebuilt'] else 'no', converged='yes' if best['conv'] else 'no',
@@ -533,7 +576,8 @@ def decompose_array(r):
             out['ledger'] = [(st + a_, st + b_, L_, i_, c_, w_) for a_, b_, L_, i_, c_, w_ in best['ledger']]
             out['extra']['pool_classes'] = best['pool_classes']
             stats_final = best['stats']
-            if KMER_RESCUE:                               # v4.8: additive k-mer unit rescue (library frozen; see kmer_rescue.py)
+            _ph('kmer_rescue')
+            if KMER_RESCUE and (dec or tr is None):       # v4.8: additive k-mer unit rescue (library frozen; see kmer_rescue.py)
                 import kmer_rescue
                 kr = kmer_rescue.rescue(sys.modules[__name__], aid, full, fa, tmp, library, dec, KMER_RESCUE)
                 library, dec, stats_final = kr['library'], kr['dec'], (kr['stats'] or best['stats'])
@@ -543,6 +587,16 @@ def decompose_array(r):
                                     explained_bp_library=kr['explained_library'], explained_bp_final=kr['explained_final'],
                                     dup_dropped=stats_final.get('dup_dropped', 0), overlap_dropped=stats_final.get('overlap_dropped', 0),
                                     overlap_trimmed=stats_final.get('overlap_trimmed', 0))
+            _ph('seed_test')
+            if seedfix.SEED_ADMIT == 'tested' and best.get('dcand') and dec:      # PILOT: propose / test / accept, as the k-mer candidates
+                sr = seedfix.test_seeds(sys.modules[__name__], aid, full, fa, tmp, library, dec, best['dcand'])
+                library, dec = sr['library'], sr['dec']; stats_final = sr['stats'] or stats_final
+                out['kcand'] += [[aid, chrom, st, en] + row for row in sr['cand_rows']]
+                out['klib'] += [[aid, chrom, st, en] + row for row in sr['lib_rows']]
+                out['extra'].update(seeds_tested=sr['n_candidates'], seeds_accepted=','.join(sr['accepted']) or 'none', explained_bp_final=sr['explained_final'],
+                                    dup_dropped=stats_final.get('dup_dropped', 0), overlap_dropped=stats_final.get('overlap_dropped', 0),
+                                    overlap_trimmed=stats_final.get('overlap_trimmed', 0))
+            _ph('status')
             trimmed = stats_final.get('trimmed', set())
             libd = dict(library)
             classcount = collections.Counter()
@@ -557,7 +611,8 @@ def decompose_array(r):
             slotinfo = {}
             if EDGE_FIX:
                 out['extra'].update({k: stats_final.get(k, 'NA') for k in ('edge_zones', 'edge_spliced', 'edge_changed', 'edge_unsynced', 'edge_error')})
-            if SPLIT_MULT:                                # v4.9: units that are n x a shorter period -> sub-unit entries, one more pass
+            _ph('hidden_multiples')
+            if SPLIT_MULT and (dec or tr is None):        # v4.9: units that are n x a shorter period -> sub-unit entries, one more pass
                 import v49_fixes
                 rd = v49_fixes.reduce_multiples(sys.modules[__name__], aid, full, fa, tmp, library, dec, SPLIT_MULT)
                 out['red'] = [[aid, chrom, st, en] + row for row in rd['rows']]
@@ -572,6 +627,14 @@ def decompose_array(r):
                     if EDGE_FIX:
                         out['extra'].update({k: stats_final.get(k, 'NA') for k in ('edge_zones', 'edge_spliced', 'edge_changed', 'edge_unsynced', 'edge_error')})
 
+            _ph('tables')
+            if tr is not None:                            # PILOT: raw sequence back; kept regions re-inserted as tract / interruption tiles
+                full = full_raw
+                if tr['regions']:
+                    sp = seedfix.splice(sys.modules[__name__], aid, full, dec, libd, tr)
+                    dec, ttrim = sp['dec'], sp['trimmed']; library = list(library) + sp['classes']; libd = dict(library)
+                    classcount = collections.Counter(f[1].rstrip("'") for f in dec); ntot = sum(classcount.values())
+                out['extra'].update(tr['status'])
             for nm, cs in library:
                 palin = 100 * (1 - edlib.align(cs, rc(cs) + rc(cs), mode='HW')['editDistance'] / len(cs))
                 out['cons'].append([aid, chrom, st, en, nm, f'{aid}_{nm}_v{it+1}',
@@ -590,6 +653,7 @@ def decompose_array(r):
                 cons = libd[cls]
                 raw = full[s0:e0 + 1]
                 oriented = rc(raw) if strand == '-' else raw
+                if tr is not None and cls[0] in 'TI': cons = seedfix.tile_cons(cls, cons, oriented)
                 df = edlib.align(raw, cons, mode='NW')['editDistance']
                 dr = edlib.align(rc(raw), cons, mode='NW')['editDistance']
                 Lm = max(len(raw), len(cons))
@@ -615,6 +679,8 @@ def decompose_array(r):
                 elif idn < 70: flags.append('WARN_low_identity')
                 if unreliable: flags.append('WARN_SD_unreliable')
                 if (s0, e0) in trimmed: flags.append('WARN_overlap_trimmed')
+                if (s0, e0) in ttrim: flags.append('WARN_tract_trimmed')
+                if tr is not None and cls[0] == 'I': flags = ['INTERRUPTION']
                 out['mono'].append([
                     tag, ('C. gariepinus' if tag.startswith('Gar') else 'C. macrocephalus'),
                     tag, aid, f'{aid}_M{mi+1:05d}', chrom,
@@ -636,6 +702,8 @@ def decompose_array(r):
             out['nlib'] = len(library)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+            _ph(None)
+            out['prof'] = [[aid, en - st, k, round(v[0], 3), v[1], round(v[2], 3), round(v[3], 3), v[4]] for k, v in _W.get('prof', {}).items()]
             gc.collect()
     except Exception as ex:                       # per-array failure, step continues
         out['status'] = 'FAILED:' + type(ex).__name__ + ':' + str(ex).replace('\t', ' ').replace('\n', ' ')[:120]
@@ -658,21 +726,21 @@ def main():
     ap.add_argument('--tag', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--threads', type=int, default=1)
-    ap.add_argument('--min-array-bp', type=int, default=5000)
+    ap.add_argument('--min-array-bp', type=int, default=step03_defaults.OPTIONS['min-array-bp'])
     ap.add_argument('--seed-multiples', action='store_true',
                     help='2026-11-01 (CB07): also seed at per/2 and 2*per, keep the seed with the best mean identity (3x the runtime)')
-    # v4.8 (2026-11-15); defaults reproduce v4.7
-    ap.add_argument('--pool-low', action='store_true', help='cluster copies failing the rebuild identity gate among themselves (classes P01..)')
+    # v5.0 (2026-12-03): defaults = configuration L (step03_defaults.py); --no-pool-low --kmer-rescue off --no-edge-fix --split-multiples off = v4.7
+    ap.add_argument('--pool-low', action=argparse.BooleanOptionalAction, default=step03_defaults.OPTIONS['pool-low'], help='cluster copies failing the rebuild identity gate among themselves (classes P01..)')
     ap.add_argument('--lib-band', type=float, default=2 * LEN_TOL, help='rebuild length window half-width, fraction of the period (0 = none)')
     ap.add_argument('--seed-mode', choices=['given', 'lagscan'], default='given')
-    ap.add_argument('--kmer-rescue', choices=['off', 'all', 'poor'], default='off', help='additive k-mer unit rescue (kmer_rescue.py)')
-    ap.add_argument('--sd-big-threads', type=int, default=1, help=f'StringDecomposer threads for arrays >= {SD_BIG_BP:,} bp')
+    ap.add_argument('--kmer-rescue', choices=['off', 'all', 'poor'], default=step03_defaults.OPTIONS['kmer-rescue'], help='additive k-mer unit rescue (kmer_rescue.py)')
+    ap.add_argument('--sd-big-threads', type=int, default=step03_defaults.OPTIONS['sd-big-threads'], help=f'StringDecomposer threads for arrays >= {SD_BIG_BP:,} bp')
     ap.add_argument('--mem-cap-mb', type=int, default=0,
                     help='admit an array only while the estimated MB of running arrays + it stays <= this (0 = no cap); estimate '
                          '= 150 + 0.6 x kb (measured 2026-11-13: 245 kb 204 MB, 510 kb 334 MB peak RSS with the rescue)')
     # v4.9 (2026-11-17); both off = v4.8 tables
-    ap.add_argument('--edge-fix', action='store_true', help='replace the tiles cut at StringDecomposer batch edges by one-batch window tiles (v49_fixes.py)')
-    ap.add_argument('--split-multiples', choices=['off', 'clear', 'all'], default='off',
+    ap.add_argument('--edge-fix', action=argparse.BooleanOptionalAction, default=step03_defaults.OPTIONS['edge-fix'], help='replace the tiles cut at StringDecomposer batch edges by one-batch window tiles (v49_fixes.py)')
+    ap.add_argument('--split-multiples', choices=['off', 'clear', 'all'], default=step03_defaults.OPTIONS['split-multiples'],
                     help='units that are n x a shorter period are decomposed with their sub-units (clear: A_n >= 0.85 only; all: A_n >= 0.80)')
     a = ap.parse_args()
     run_id = os.environ.get('RUN_ID', 'na')
@@ -682,8 +750,11 @@ def main():
         import v49_fixes
         settings.update(EDGE_FIX=a.edge_fix, SPLIT_MULT=(None if a.split_multiples == 'off' else a.split_multiples),
                         STATUS_EXTRA=STATUS_EXTRA + (v49_fixes.EDGE_COLS if a.edge_fix else []) + (v49_fixes.RED_STATUS if a.split_multiples != 'off' else []))
+    if seedfix.TRACTS or seedfix.SEED_ADMIT != 'direct':
+        settings['STATUS_EXTRA'] = settings.get('STATUS_EXTRA', STATUS_EXTRA) + seedfix.STATUS_COLS
     globals().update(settings)
     print(f'    settings: {settings}', flush=True)
+    print(f'    step-03 switches: ' + ' '.join(f'{k}={os.environ.get(k, "")}' for k in seedfix.ENV_KEYS), flush=True)
 
     with open(a.arrays) as array_handle:
         all_arrays = list(csv.DictReader(array_handle, delimiter='\t'))
@@ -719,7 +790,9 @@ def main():
         fp_h.update(f"{r['array_id']}\t{r['chrom']}\t{r['start_0based']}\t{r['end']}\t{r['period_mode_bp']}\n".encode())
     fp_h.update(f'seed_multiples={int(a.seed_multiples)}\n'.encode())
     fp_h.update(f'v48={sorted(settings.items())}\n'.encode())
-    for helper in ('kmer_rescue.py',) + (('v49_fixes.py',) if (EDGE_FIX or SPLIT_MULT) else ()):                  # v4.8: the rescue module is part of what the rows depend on
+    fp_h.update(('env=' + '|'.join(f'{k}={os.environ.get(k, "")}' for k in seedfix.ENV_KEYS) + '\n').encode())   # PILOT: switches were not covered
+    if SEED_UNITS and os.path.exists(SEED_UNITS): fp_h.update(hashlib.sha256(open(SEED_UNITS, 'rb').read()).digest())   # nor the seed table
+    for helper in ('kmer_rescue.py', 'seedfix.py', 'sd_fast.py', 'step03_defaults.py') + (('v49_fixes.py',) if (EDGE_FIX or SPLIT_MULT) else ()):                  # v4.8: the rescue module is part of what the rows depend on
         hp = os.path.join(os.path.dirname(os.path.abspath(__file__)), helper)
         if os.path.exists(hp): fp_h.update(open(hp, 'rb').read())
     fp_tag = '#fingerprint=' + fp_h.hexdigest()
@@ -799,6 +872,8 @@ def main():
                      'mean_identity','mean_boundary_shift_bp','library_similarity',
                      'unresolved_fraction','converged'])
     ck = open(ckpt, 'a')
+    pfh = open(os.path.join(a.out, '03_profile.tsv'), mode, newline=''); pw = csv.writer(pfh, delimiter='\t', lineterminator='\n')
+    if not done: pw.writerow(['array_id', 'array_bp', 'operation', 'wall_s', 'sd_calls', 'sd_wall_s', 'dp_wall_s', 'sd_cache_hits'])
     if not done: ck.write(fp_tag + '\n'); ck.flush()
     todo = [r for r in arrays if r['array_id'] not in done]
     nrows = narr = nfail = 0
@@ -835,6 +910,7 @@ def main():
             for ai, res in enumerate(run_all(), 1):
                 aid = res['aid']
                 iw.writerows(res['iters']); cw.writerows(res['cons']); mw.writerows(res['mono'])
+                pw.writerows(res.get('prof', [])); pfh.flush()
                 lw.writerows([[aid] + list(x) for x in res.get('ledger', [])]); kcw.writerows(res.get('kcand', [])); klw.writerows(res.get('klib', []))
                 lfh.flush(); kcf.flush(); klf.flush()
                 if rw: rw.writerows(res.get('red', [])); slw.writerows(res.get('slots', [])); rfh.flush(); sfh.flush()

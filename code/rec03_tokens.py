@@ -1332,9 +1332,14 @@ def resolution_table(O, by='scope', alpha=C.ALPHA):
             else:
                 ex = pd.to_numeric(d[k + '_excess'], errors='coerce') if k + '_excess' in d else pd.Series(np.nan, index=d.index)
                 m = int(P.notna().sum()); q = pd.to_numeric(d[C.qname(k + '_P')], errors='coerce') if C.qname(k + '_P') in d else pd.Series(np.nan, index=d.index)
-                nr = int(((q <= alpha) & (ex > 0)).sum()); nn = m - nr; nu = 0; cap = int(nd.max()) if nd.notna().any() else 0; floor = 1.0 / (1 + cap) if cap else np.nan
+                nr = int(((q <= alpha) & (ex > 0)).sum()); nu = int((cz & P.notna() & ~((q <= alpha) & (ex > 0))).sum()); nn = m - nr - nu;      # 2026-12-02: a censored pair of a fixed schedule is not 'not rejected'
+                cap = int(nd.max()) if nd.notna().any() else 0; floor = 1.0 / (1 + cap) if cap else np.nan
                 sched = str(d.mc_schedule.dropna().iloc[0]) if 'mc_schedule' in d and d.mc_schedule.notna().any() else 'fixed rounds'
-            if not m: continue
+            if not m:      # 2026-12-02 (lane L23): a family of which the budget stopped every statistic had NO row (it vanished from the report); it is NOT_TESTED
+                if int(cz.sum()):
+                    rows.append(dict(scope=sc, test=k, schedule=sched, m=0, alpha=alpha, n_rejected=0, n_not_rejected=0, n_undecided=0, n_budget_censored=int(cz.sum()), n_budget_censored_no_counts=int((cz & P.isna() & nd.isna()).sum()),
+                                     family_scope='NOT_TESTED: no statistic of this family has counts', reading=f'RESOLUTION LIMIT: NOT_TESTED: {int(cz.sum())} pairs stopped by the wall-time budget before any count; nothing was decided, no absence follows'))
+                continue
             r = dict(scope=sc, test=k, schedule=sched, m=m, m_by_construction=int(how.str.startswith('by_construction').sum()), m_exact=int(how.str.startswith('exact').sum()), alpha=alpha,
                      seq_error=C.SEQ_EPS if seq else '', looks=len(C.SEQ_LOOKS) if seq else '', last_look_or_cap=C.SEQ_LOOKS[-1] if seq else (int(nd.max()) if nd.notna().any() else 0))
             for kk in RESOLUTION_K:
@@ -1355,6 +1360,10 @@ def resolution_table(O, by='scope', alpha=C.ALPHA):
             elif nu: txt = f'{nu} undecided statistics are UNRESOLVED (not absent); {nr} rejected, {nn} not rejected'
             else: txt = f'all decided: {nr} rejected, {nn} not rejected'
             r['reading'] = txt; rows.append(r)
+    if not rows and len(O) and 'budget_censored' in O.columns:      # 2026-12-02 (lane L23): the budget ended before the first count of the whole step (no P column exists): every family NOT_TESTED, not absent from the report
+        for sc, d in O.groupby(by):
+            n = int(d.budget_censored.map(C._truthy).sum())
+            if n: rows += [dict(scope=sc, test=k, schedule='', m=0, alpha=alpha, n_rejected=0, n_not_rejected=0, n_undecided=0, n_budget_censored=n, n_budget_censored_no_counts=n, family_scope='NOT_TESTED: no statistic of this family has counts', reading=f'RESOLUTION LIMIT: NOT_TESTED: {n} pairs stopped by the wall-time budget before any count; nothing was decided, no absence follows') for k in sorted(set(CTRL_TEST.values()))]
     return pd.DataFrame(rows)
 
 
@@ -1385,7 +1394,7 @@ def coverage(O, M, census=None, cross_state='', phase='A'):
         rows.append(dict(phase=PHASE_LABEL['A'], scope='all', state='NOT_IN_THIS_CALL', note='this call is phase B (its own locus table and folder): the phase-A pairs are in the phase-A folder of the run, not in this table'))
     for sp, n in M.groupby('species').size().items():
         d = O[O.scope == sp] if len(O) else O
-        rows.append(dict(phase=PHASE_LABEL[phase], scope=sp, state='RUN', loci_eligible=int(n), loci_with_tokens=int((M[M.species == sp].n_components > 0).sum()), pairs_eligible=int(n * (n - 1) // 2),
+        rows.append(dict(phase=PHASE_LABEL[phase], scope=sp, state='PARTIAL_BUDGET' if len(d) and d.budget_censored.fillna(False).astype(bool).any() else 'RUN', loci_eligible=int(n), loci_with_tokens=int((M[M.species == sp].n_components > 0).sum()), pairs_eligible=int(n * (n - 1) // 2),
                          pairs_observed=int(len(d) - d.budget_censored.fillna(False).astype(bool).sum()) if len(d) else 0, pairs_order_tested=int(d.order_indices_tested.fillna(False).astype(bool).sum()) if len(d) else 0,
                          pairs_composition_tested=int(d.composition_index_tested.fillna(False).astype(bool).sum()) if len(d) else 0,
                          pairs_not_tested='; '.join(f'{k}: {v}' for k, v in d.not_tested_reason.fillna('').replace('', np.nan).dropna().value_counts().items()) if len(d) else '',
@@ -1404,7 +1413,7 @@ def coverage(O, M, census=None, cross_state='', phase='A'):
     if cs:
         for sc in cs:
             d = O[O.scope == sc]
-            rows.append(dict(phase='C (cross-genome pairs through the crosswalk)', scope=sc, state='RUN', pairs_eligible=len(d), pairs_observed=len(d), pairs_order_tested=int(d.order_indices_tested.fillna(False).astype(bool).sum()),
+            rows.append(dict(phase='C (cross-genome pairs through the crosswalk)', scope=sc, state='PARTIAL_BUDGET' if d.budget_censored.fillna(False).astype(bool).any() else 'RUN', pairs_eligible=len(d), pairs_observed=int(len(d) - d.budget_censored.fillna(False).astype(bool).sum()), pairs_budget_censored=int(d.budget_censored.fillna(False).astype(bool).sum()), pairs_order_tested=int(d.order_indices_tested.fillna(False).astype(bool).sum()),
                              pairs_composition_tested=int(d.composition_index_tested.fillna(False).astype(bool).sum()), note='own BH families; method validation of this scope is PROVISIONAL until cross-genome controls exist'))
     else:
         rows.append(dict(phase='C (cross-genome pairs through the crosswalk)', scope='all', state='PENDING',
@@ -1517,7 +1526,7 @@ def main():
         label_map = None; cross = []; cross_state = ''
         if a.cross:
             if a.crosswalk and os.path.exists(a.crosswalk):
-                cw = pd.read_csv(a.crosswalk, sep='\t'); label_map = dict(zip(cw.local_id.astype(str), cw.global_id.astype(str))); cross = [tuple(a.cross.split(','))]
+                cw = pd.read_csv(a.crosswalk, sep='\t'); cw = cw[cw.global_id.notna() & cw.global_id.astype(str).str.strip().ne('')]; label_map = dict(zip(cw.local_id.astype(str), cw.global_id.astype(str))); cross = [tuple(a.cross.split(','))]
             else: cross_state = f'BLOCKED: --cross {a.cross} asked but the crosswalk table is absent ({a.crosswalk or "no --crosswalk"})'; print(cross_state, flush=True)
         # progressive saving: unit = work group of a round of null draws; BH and the table after loading. The token table is rebuilt
         # every time (never reused); its md5 is in the fingerprint, so a changed token table never resumes from old draws

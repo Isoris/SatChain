@@ -54,6 +54,7 @@ import argparse, collections, csv, datetime, hashlib, json, math, os, random, sh
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import edlib
 import sizerule
+import xsp_classify as XC      # decision 13 as a named, provisional reading (update --id-reading); without it nothing below changes
 
 csv.field_size_limit(1 << 30); TAB = '\t'
 _RC = str.maketrans('ACGTNacgtn', 'TGCANtgcan')
@@ -616,7 +617,9 @@ def cmd_validate(a):
 
 
 def cmd_update(a):
-    S = settings(); lib = a.lib; os.makedirs(lib, exist_ok=True)
+    S = settings()
+    if getattr(a, 'id_reading', ''): S = dict(S, id_reading=a.id_reading)      # 2026-12-02 (lane L23): opt-in (update --id-reading, settings [switches] xsp_id_reading); absent = as before
+    D13 = XC.check_reading(S); lib = a.lib; os.makedirs(lib, exist_ok=True)
     sp = os.path.join(lib, 'state.json'); state = json.load(open(sp)) if os.path.exists(sp) else dict(genomes={}, release=0, next_family=1, settings=None)
     if a.rebuild_if_changed and os.path.exists(sp):      # a library that belongs to ONE run: definitions rerun -> start again, keep the old one
         st0 = json.load(open(sp)); ch = [G for G, v in st0['genomes'].items() if os.path.exists(os.path.join(a.genomes_dir, G, 'units.tsv'))
@@ -629,6 +632,7 @@ def cmd_update(a):
     want = a.add or avail
     units = rd(os.path.join(lib, 'units.tsv')); gids = rd(os.path.join(lib, 'global_ids.tsv'))     # edges.tsv is streamed (2026-11-27: memory)
     bridges = rd(os.path.join(lib, 'bridges.tsv'))
+    XC.undo(gids)      # rows of a library written under decision 13: back to the reading of the founder rule below (no effect on any other library)
     for G in want:
         up = os.path.join(a.genomes_dir, G, 'units.tsv')
         if not os.path.exists(up): sys.exit(f'!! {up} missing: run "export" for {G} first')
@@ -792,8 +796,11 @@ def cmd_update(a):
         if S.get('subfamily_global_ids'): subfamily_ids(gids, new, sub_e, S, state, G, EK)
         review_rows = family_review(gids, low, S)
         units += new
+        if D13:      # 2026-12-02: one state per family; provisional ids only; both older groupings stay beside it
+            fs_, fr_ = XC.classify([u for u in units if u['level'] == 'family'], fam_fe, list(state['genomes']) + [G], S, RANK, edge_identity, XC.noseq_families(a.genomes_dir, list(state['genomes']) + [G]))
+            XC.apply(gids, fs_); wr(os.path.join(lib, 'family_states.tsv'), XC.SCOLS, fs_); wr(os.path.join(lib, 'family_relations.tsv'), XC.RCOLS, fr_)
         state['genomes'][G] = dict(units_md5=md5, release=rel, added=f'{datetime.datetime.now():%F %T}', units=len(new)); state['settings'] = {k: v for k, v in S.items()}
-        wr(os.path.join(lib, 'units.tsv'), UCOLS, units); os.replace(ep + '.tmp', ep); wr(os.path.join(lib, 'global_ids.tsv'), GCOLS, gids)
+        wr(os.path.join(lib, 'units.tsv'), UCOLS, units); os.replace(ep + '.tmp', ep); wr(os.path.join(lib, 'global_ids.tsv'), GCOLS + (XC.XCOLS + ['id_reading'] if D13 else []), gids)
         wr(os.path.join(lib, 'bridges.tsv'), ['release', 'genome', 'local_id', 'links', 'note'], bridges)
         if not os.path.exists(os.path.join(lib, 'successors.tsv')): wr(os.path.join(lib, 'successors.tsv'), SCOLS, [])
         wr(os.path.join(lib, 'family_review.tsv'), RCOLS, review_rows)
@@ -804,12 +811,14 @@ def cmd_update(a):
         rd_ = os.path.join(lib, 'releases', f'r{rel:03d}_{G}'); os.makedirs(rd_, exist_ok=True)
         man = []
         for f in ('units.tsv', 'edges.tsv', 'global_ids.tsv', 'bridges.tsv', 'successors.tsv', 'family_x_species.tsv', 'sweep.tsv', 'state.json', 'xsp_method_validation.tsv',
-                  'family_review.tsv', 'family_x_species_by_species.tsv', 'xsp_metric_definitions.tsv'):
+                  'family_review.tsv', 'family_x_species_by_species.tsv', 'xsp_metric_definitions.tsv') + (('family_states.tsv', 'family_relations.tsv') if D13 else ()):
             shutil.copy2(os.path.join(lib, f), os.path.join(rd_, f)); man.append((f, hashlib.md5(open(os.path.join(lib, f), 'rb').read()).hexdigest()))
         wr(os.path.join(rd_, 'MANIFEST.tsv'), ['file', 'md5'], man)
+        XC.undo(gids)      # the tables are written: the next genome of this call starts from the founder-rule rows
         nf = collections.Counter(g_['status'] for g_ in gids if g_['genome'] == G and g_['level'] == 'family')
         print(f'{G}: release r{rel:03d}; {len(new)} units; edges {dict(nedge)}; families: {nf["assigned"]} joined a global family, {nf["ambiguous"]} ambiguous, {nf["new"]} new; '
-              f'{len(members)} global families in {len(state["genomes"])} genomes')
+              f'{len(members)} global families in {len(state["genomes"])} genomes' + (' [grouping of the founder rule, kept beside decision 13]' if D13 else ''))
+        if D13: print(f'{G}: decision 13 (provisional): ' + ', '.join(f'{k} {v}' for k, v in sorted(collections.Counter(r["family_state"] for r in fs_ if r["genome"] == G).items())))
     prev = getattr(a, 'previous', '') or state.get('replaced_library', '')
     if prev and os.path.exists(os.path.join(prev, 'global_ids.tsv')) and os.path.exists(os.path.join(lib, 'global_ids.tsv')):
         n_ = successor_map(prev, lib, S); print(f'successor map (old global id -> new global id, members matched by sequence): {n_} rows -> {lib}/successors_from_previous_library.tsv')
@@ -821,15 +830,19 @@ def matrices(lib, units, gids, edges, state):
     info = {(u['genome'], u['local_id']): u for u in units if u['level'] == 'family'}
     fam = collections.defaultdict(lambda: collections.defaultdict(list))
     for g_ in gids:
-        if g_['level'] == 'family' and not g_['successor']: fam[g_['global_id']][g_['genome']].append(g_['local_id'])
+        if g_['level'] == 'family' and not g_['successor'] and (g_['global_id'] or not g_.get('id_reading')): fam[g_['global_id']][g_['genome']].append(g_['local_id'])
+    prov = any(g_.get('id_reading') for g_ in gids)      # decision 13: no family counts as shared; the provisional grouping has its own columns (O3-01)
+    def provisional(r, n):
+        if prov: r.update({'distribution_provisional': r['distribution'], n + '_provisional': r[n], 'distribution': 'NOT_STATED: the id is PROVISIONAL (decision 13)', n: ''})
+        return r
     rows = []
     for gid_, d in sorted(fam.items()):
         r = dict(global_id=gid_, n_genomes=len(d), distribution=('restricted to ' + next(iter(d))) if len(d) == 1 else 'shared by all' if len(d) == len(genomes) else 'shared by ' + '+'.join(sorted(d)))
         st = {info[(g, x)]['sequence_type'] for g, v in d.items() for x in v if (g, x) in info}; r['sequence_type'] = ';'.join(sorted(st))
         for g in genomes:
             v = d.get(g, []); r[g + '_families'] = ';'.join(v); r[g + '_confident_bp'] = sum(int(float(info[(g, x)]['confident_bp'] or 0)) for x in v if (g, x) in info)
-        rows.append(r)
-    cols = ['global_id', 'n_genomes', 'distribution', 'sequence_type'] + [g + s for g in genomes for s in ('_families', '_confident_bp')]
+        rows.append(provisional(r, 'n_genomes'))
+    cols = ['global_id', 'n_genomes', 'distribution', 'sequence_type'] + [g + s for g in genomes for s in ('_families', '_confident_bp')] + (['n_genomes_provisional', 'distribution_provisional'] if prov else [])
     wr(os.path.join(lib, 'family_x_species.tsv'), cols, rows)
     # ADDED 2026-11-29 (RUN1): the same matrix per SPECIES (several assemblies of one species are one column: conspecific genomes are
     # never counted as species); family_x_species.tsv above stays per genome key, unchanged
@@ -842,8 +855,8 @@ def matrices(lib, units, gids, edges, state):
         for g, v in d.items(): bs[spg.get(g, g)] += [f'{g}:{x}' for x in v]
         r = dict(global_id=gid_, n_species=len(bs), n_genomes=len(d), distribution=('restricted to ' + next(iter(bs))) if len(bs) == 1 else 'shared by all species' if len(bs) == len(spl) else 'shared by ' + ' + '.join(sorted(bs)))
         for sp_ in spl: r[sp_ + '|families'] = ';'.join(bs.get(sp_, [])); r[sp_ + '|genomes_with_family'] = len({x.split(':')[0] for x in bs.get(sp_, [])})
-        rows2.append(r)
-    wr(os.path.join(lib, 'family_x_species_by_species.tsv'), ['global_id', 'n_species', 'n_genomes', 'distribution'] + [sp_ + s_ for sp_ in spl for s_ in ('|families', '|genomes_with_family')], rows2)
+        rows2.append(provisional(r, 'n_species'))
+    wr(os.path.join(lib, 'family_x_species_by_species.tsv'), ['global_id', 'n_species', 'n_genomes', 'distribution'] + [sp_ + s_ for sp_ in spl for s_ in ('|families', '|genomes_with_family')] + (['n_species_provisional', 'distribution_provisional'] if prov else []), rows2)
     # sweep: family-level pairs kept at each identity cut (reciprocal coverage of the family rule), and how many families of each genome have a partner
     S = settings(); fe = [e for e in edges if e['level_a'] == 'family' and e['level_b'] == 'family' and e['edge_type'] != 'same_motif']
     sw = []
@@ -869,7 +882,9 @@ def matrices(lib, units, gids, edges, state):
 
 
 def cmd_reconcile(a):
-    lib = a.lib; gids = rd(os.path.join(lib, 'global_ids.tsv')); suc = rd(os.path.join(lib, 'successors.tsv')); state = json.load(open(os.path.join(lib, 'state.json')))
+    lib = a.lib; gids = rd(os.path.join(lib, 'global_ids.tsv'))
+    if any(g.get('id_reading') for g in gids): sys.exit('!! this library is written under decision 13 (provisional ids recomputed from the edges): reconcile acts on ids of record and is refused here')
+    suc = rd(os.path.join(lib, 'successors.tsv')); state = json.load(open(os.path.join(lib, 'state.json')))
     if not a.by: sys.exit('!! --by <who decided> is required: reconciliation is a recorded decision')
     if a.merge:
         keep, *drop = a.merge
@@ -898,7 +913,7 @@ def cmd_status(a):
     if not os.path.exists(sp): print('empty library'); return
     st = json.load(open(sp)); gids = rd(os.path.join(a.lib, 'global_ids.tsv'))
     print(f'library {a.lib}: release r{st["release"]:03d}; genomes: ' + ', '.join(f'{g} (r{v["release"]:03d}, {v["units"]} units)' for g, v in st['genomes'].items()))
-    print(f'global families: {len({g["global_id"] for g in gids if g["level"] == "family"})}; bridges waiting: {len(rd(os.path.join(a.lib, "bridges.tsv")))}')
+    print(f'global families: {len({g["global_id"] for g in gids if g["level"] == "family"} - {""})}; bridges waiting: {len(rd(os.path.join(a.lib, "bridges.tsv")))}')
 
 
 # =========================================================================== ADDED 2026-11-29 (decisions XS1-XS7, RUN1, cross-species spec)
@@ -965,6 +980,11 @@ def subfamily_ids(gids, new, sub_e, S, state, G, EK):
             g['global_subfamily_id'] = p_.get('global_subfamily_id', '') if p_ else ''; g['global_subfamily_status'] = 'under subfamily' if p_ else ''
 
 
+def gid_key(g):
+    """the id of a family, or a key of its own for a family without one: families without an id are never one group"""
+    return g['global_id'] or f"LOCAL:{g['genome']}:{g['local_family']}"
+
+
 def successor_map(old, lib, S, out=None):
     """old library -> this library (RUN1 / author 2026-11-29: a rebuilt library numbers its global ids again, so the ids of two builds are
     linked HERE, by SEQUENCE and never by id or by name): every family unit of the old library is matched to a family unit of the same
@@ -973,8 +993,8 @@ def successor_map(old, lib, S, out=None):
     successors_from_previous_library.tsv (one row per old global id: the new ids its members went to; kind same / split / partly gone /
     gone; and one row per new global id without an old member, kind new). An optional report: skipped when the old library is absent."""
     ou = [r for r in rd(os.path.join(old, 'units.tsv')) if r['level'] == 'family']; nu = [r for r in rd(os.path.join(lib, 'units.tsv')) if r['level'] == 'family']
-    og = {(g['genome'], g['local_id']): g['global_id'] for g in rd(os.path.join(old, 'global_ids.tsv')) if g['level'] == 'family' and not g['successor']}
-    ng = {(g['genome'], g['local_id']): g['global_id'] for g in rd(os.path.join(lib, 'global_ids.tsv')) if g['level'] == 'family' and not g['successor']}
+    og = {(g['genome'], g['local_id']): gid_key(g) for g in rd(os.path.join(old, 'global_ids.tsv')) if g['level'] == 'family' and not g['successor']}
+    ng = {(g['genome'], g['local_id']): gid_key(g) for g in rd(os.path.join(lib, 'global_ids.tsv')) if g['level'] == 'family' and not g['successor']}
     bymd5 = collections.defaultdict(list); index = collections.defaultdict(lambda: collections.defaultdict(list)); ks = {}
     for i, r in enumerate(nu):
         bymd5[(r['genome'], r['sequence_md5'])].append(r)
@@ -1184,10 +1204,10 @@ def cmd_order_audit(a):
     for od in orders:
         lib = os.path.join(a.work, 'order_' + '_'.join(od)); shutil.rmtree(lib, ignore_errors=True)
         with contextlib.redirect_stdout(io.StringIO()):
-            for G in od: cmd_update(argparse.Namespace(lib=lib, genomes_dir=a.genomes_dir, add=[G], rebuild_if_changed=False, previous=''))
+            for G in od: cmd_update(argparse.Namespace(lib=lib, genomes_dir=a.genomes_dir, add=[G], rebuild_if_changed=False, previous='', id_reading=getattr(a, 'id_reading', '')))
         grp = collections.defaultdict(set)
         for r in rd(os.path.join(lib, 'global_ids.tsv')):
-            if r['level'] == 'family': grp[r['global_id']].add((r['genome'], r['local_id']))
+            if r['level'] == 'family': grp[gid_key(r)].add((r['genome'], r['local_id']))
         part[od] = {m: frozenset(v) for v in grp.values() for m in v}
         if not a.keep: shutil.rmtree(lib, ignore_errors=True)
     fams = sorted(set().union(*[set(p_) for p_ in part.values()])) if part else []; rows = []
@@ -1253,7 +1273,7 @@ def cmd_ledger(a):
                                 has no validated power: NOT_TESTED).
     Append-only: evidence_ledger.tsv gains the rows of this release; earlier rows are never rewritten."""
     lib = a.lib; U = rd(os.path.join(lib, 'units.tsv')); st = json.load(open(os.path.join(lib, 'state.json'))); rel = st['release']
-    gid = {(g['genome'], g['level'], g['local_id']): g['global_id'] for g in rd(os.path.join(lib, 'global_ids.tsv'))}; W = {}
+    gid = {(g['genome'], g['level'], g['local_id']): g['global_id'] or g.get('family_state', '') for g in rd(os.path.join(lib, 'global_ids.tsv'))}; W = {}      # no id: the state of the family, never a blank
     for G in dict.fromkeys(u['genome'] for u in U):
         p = os.path.join(a.profiles, f'sat_profiles_units_{G}.tsv') if a.profiles else ''
         for r in (rd(p) if p else []): W[(G, r['level'], r['unit_id'])] = (r['evidence_status'], r.get('status_reason', ''))
@@ -1326,6 +1346,7 @@ def cmd_joint(a):
     S = settings(); out = a.out; os.makedirs(out, exist_ok=True); rules = dict(CLASS_RULES); rules.update({k: dict(rules.get(k, {}), **v) for k, v in (S.get('class_rules') or {}).items()})
     garr = {(r['genome'], r['family']) for r in rd(a.gene_arrays)} if a.gene_arrays else set()
     U = {'SATDNA': rd(os.path.join(a.lib, 'units.tsv'))}; GID = {'SATDNA': rd(os.path.join(a.lib, 'global_ids.tsv'))}; EDG = {'SATDNA': os.path.join(a.lib, 'edges.tsv')}
+    for g_ in GID['SATDNA']: g_['global_id'] = gid_key(g_)      # decision 13: families without an id stay apart (LOCAL:<genome>:<family>), they are not one row of the matrix
     ents = read_entities(a.entities); meta = {}
     for cls in ('E_MODULE', 'TE'):
         mine = [e for e in ents if e['entity_class'] == cls]
@@ -1454,6 +1475,7 @@ def main():
     p = sub.add_parser('export'); p.add_argument('--genome', required=True); p.add_argument('--defs', required=True); p.add_argument('--dest', required=True)
     p.add_argument('--species', default='', help='species label (default: genomes config)'); p.add_argument('--consensus', default='', help='sat_profiles_consensus_<G>.fa: also writes units_consensus.tsv')
     p = sub.add_parser('update'); p.add_argument('--lib', required=True); p.add_argument('--genomes-dir', required=True); p.add_argument('--add', nargs='*'); p.add_argument('--rebuild-if-changed', action='store_true')
+    p.add_argument('--id-reading', default='', help='decision13 = provisional states and ids (xsp_classify.py); empty or none = id_edge_reading alone')
     p.add_argument('--previous', default='', help='an older library folder: writes the successor map old global id -> new global id (members matched by sequence)')
     p = sub.add_parser('reconcile'); p.add_argument('--lib', required=True); p.add_argument('--merge', nargs='+'); p.add_argument('--split'); p.add_argument('--members')
     p.add_argument('--by'); p.add_argument('--note')
@@ -1465,6 +1487,7 @@ def main():
     p.add_argument('--fasta', nargs='*', help='G=<sat_profiles_consensus_G.fa> per genome: writes <genomes-dir>/G/units_consensus.tsv first (else the tables written by export --consensus are read)')
     p = sub.add_parser('retrieval-benchmark'); p.add_argument('--out', required=True); p.add_argument('--reps', type=int, default=20)
     p = sub.add_parser('order-audit'); p.add_argument('--genomes-dir', required=True); p.add_argument('--work', required=True); p.add_argument('--out', required=True)
+    p.add_argument('--id-reading', default='', help='the reading whose ids are audited (as in update)')
     p.add_argument('--genomes', nargs='*'); p.add_argument('--max-orders', type=int, default=24); p.add_argument('--keep', action='store_true')
     p = sub.add_parser('copy-links'); p.add_argument('--lib', required=True); p.add_argument('--profiles', required=True); p.add_argument('--per-unit', type=int, default=5); p.add_argument('--between-only', action='store_true')
     p = sub.add_parser('ledger'); p.add_argument('--lib', required=True); p.add_argument('--profiles', default='')

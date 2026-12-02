@@ -342,6 +342,16 @@ def grec(out, tree, tag='', phase='A', name=None):
         mm = int(tt.fast_vs_mp02_mismatch.iloc[0])
         if mm < 0: g.say('INFO', 'grec_agreement_tokens', 'the mp02 recomputation of the observed pairs was off in this run (RC9: it is a regression test, tests/test_rec_v50.py T09 / T17; --check-fast turns it on)')
         else: g.check(mm == 0, 'grec_agreement_tokens', f'{int(tt.pairs.iloc[0])} pairs: numpy alignment differs from mp02 on {mm}')
+        # 2026-12-02 (lane L23, author: the four-hour limit must not convert unfinished comparisons into negative results): checked on the outputs
+        TKc, EPc, GSc = T['TK'], T['EP'], rd(out, f'GRAPH_summary_v2{tag}_*.tsv')
+        if TKc is not None and EPc is not None and 'budget_censored' in TKc.columns and 'decision_state' in EPc.columns:
+            TKc = TKc[TKc.scope.isin(set(EPc.scope))]; cz = set(zip(TKc.A[TKc.budget_censored.map(C._truthy)], TKc.B[TKc.budget_censored.map(C._truthy)])); tk = EPc[EPc.method.astype(str).str.startswith('rec03.')]; inc = pd.Series([(a_, b_) in cz for a_, b_ in zip(tk.A, tk.B)], index=tk.index)
+            neg = int((inc & tk.evidence_status.eq('NOT_DETECTED_WITH_VALIDATED_POWER')).sum()); cov = set(zip(tk.A, tk.B)); lost = len(cz - cov)
+            sc_ = {(s_, 'rec03.' + c_[:-2]) for c_ in TKc.columns if c_.endswith('_P') and ('rec03.' + c_[:-2]) in set(tk.method) for s_, d_ in TKc.groupby('scope') if (d_.budget_censored.map(C._truthy) & pd.to_numeric(d_[c_], errors='coerce').isna() & ~(d_[c_[:-2] + '_null_degenerate'].map(C._truthy) if c_[:-2] + '_null_degenerate' in d_.columns else False)).any()}
+            fam = int(((tk.evidence_status == 'NOT_DETECTED_WITH_VALIDATED_POWER') & pd.Series([(s_, m_) in sc_ for s_, m_ in zip(tk.scope, tk.method)], index=tk.index)).sum())
+            part = True
+            if GSc is not None and 'pairs_unresolved_untested_index' in GSc.columns: part = bool((GSc.edges + GSc.pairs_undecided_not_absent + GSc.pairs_unresolved_untested_index + GSc.pairs_decided_without_edge == GSc.pairs).all())
+            g.check(neg == 0 and lost == 0 and fam == 0 and part, 'grec_budget_never_negative', f'{len(cz)} pairs stopped by the wall-time budget: rows that state an absence {neg}, pairs without a row {lost}; absences stated in a BH family from which pairs are missing by budget {fam} ({len(sc_)} such families); graph summary adds up (edges + undecided + unresolved + decided without edge = pairs): {part}')
         if 'pairs_budget_censored' in tt.columns and int(tt.pairs_budget_censored.iloc[0]): g.say('INFO', 'grec_budget_censored', f'{int(tt.pairs_budget_censored.iloc[0])} pairs stopped by the wall-time budget: UNRESOLVED / NOT_TESTED rows, token evidence of their edges partial')
     # order-group layer (rec07): validated SEPARATELY from the pair tests (author decision 2.2 / 2.3): its own planted groups, its own
     # NEG- control types each on its own, its own method id; a group row never is, changes or supports a pair row

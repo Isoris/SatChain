@@ -172,6 +172,8 @@ def g03(a):
     sws = [f for f in os.listdir(D) if f.startswith('SWITCHES_')]; swp = os.path.join(D, sws[0]) if sws else os.path.join(D, 'SWITCHES_v50.txt')
     sw = open(swp).read() if os.path.exists(swp) else ''
     need = ['SATCHAIN_SPLIT_EVIDENCE=1', 'SATCHAIN_SPLIT_MINSUB=0', 'SATCHAIN_F1=0', 'SATCHAIN_F3=0', 'SATCHAIN_SEED_UNITS=', '--pool-low --kmer-rescue all', '--edge-fix --split-multiples clear']
+    import step03_config as SCF; rec_ = SCF.load_toml(SCF.record_path()) if os.path.isfile(SCF.record_path()) else {}
+    need += ['CONFIG=' + rec_.get('name', 'NO_RECORD') + chr(10), 'CONFIG_FINGERPRINT=' + rec_.get('fingerprint', 'NO_RECORD')]      # 2026-12-03: step 03 ran with the selected configuration
     g.check(all(x in sw for x in need), 'g03_switches', f'switches recorded in {swp}')
     seedp0 = sc5.g(G, 'seeds', None)                         # v5.0 fix: the seed table of the config must be the one step 03 ran with (md5 recorded by the launcher)
     if seedp0:
@@ -386,6 +388,13 @@ def gprod(a):
 def gfinal(a):
     g = Gate(a.tree, 'gfinal'); T = a.tree; num = [f for f in os.listdir(os.path.join(T, 'run')) if f.startswith('NUMBERS_')] if os.path.isdir(os.path.join(T, 'run')) else []
     g.check(bool(num), 'gfinal_numbers', f'run/NUMBERS_*.tsv written ({num})')
+    # 2026-12-02 (lane L23): the core depends on the ANNOTATION completeness (gate gannot), never on the cross-species layer. Recurrence phase A is
+    # named as what it is; a phase that was not run, or whose controls failed, is never read as 'no recurrence'.
+    import layer_states as LS
+    ga, gf = LS.gate_result(T, 'gannot'); g.check(ga is not None and ga != 'FAIL', 'gfinal_annotation_completeness', f'gate gannot: {ga or "NOT_RUN"} {" ".join(gf)}')
+    rs = LS.recurrence_state(T); g.data['recurrence_phase_A'] = rs
+    if rs['state'] == 'FAILED': g.check(False, 'gfinal_recurrence_phase_A', rs['text'])
+    else: g.say('PASS' if rs['state'] == 'RUN' else rs['state'], 'gfinal_recurrence_phase_A', rs['text'])
     for ph, gn in (('A', 'grec'), ('B', 'grec_B'), ('C', 'grec_C')):      # an absent layer is NOT ASSESSED, never "none found"
         p = os.path.join(T, 'logs', f'gate_{gn}.json'); r_ = json.load(open(p)).get('result') if os.path.exists(p) else None
         g.say('INFO', f'gfinal_recurrence_{ph}', f'recurrence phase {ph}: ' + (f'gate {gn} {r_}' if r_ else 'ABSENT from this release: NOT ASSESSED (no statement about presence or absence of recurrence follows from it)')); g.data.setdefault('recurrence_layers', {})[ph] = r_ or 'NOT_ASSESSED'
@@ -469,26 +478,9 @@ def gsplit(a):
 
 
 def gxsp(a):
-    """NEW in v5.0, after the cross-species update: every family of every genome in the library has exactly one live global id; local
-    names in the library = local names of the definitions (nothing renamed); bridges are listed for the author."""
-    g = Gate(a.tree, 'gxsp'); T = a.tree; lib = os.path.join(T, 'xsp', 'library'); DF = layout(T, 'defs_final', 'denovo_final_v50')
-    if not os.path.exists(os.path.join(lib, 'global_ids.tsv')): g.check(False, 'gxsp_library', f'{lib}/global_ids.tsv missing'); g.done()
-    gids = [r for r in rd(os.path.join(lib, 'global_ids.tsv')) if r['level'] == 'family' and not r['successor']]
-    for G in a.genomes:
-        loc = [r['family'] for r in rd(os.path.join(DF, G, 'families.tsv'))]; c = collections.Counter(r['local_id'] for r in gids if r['genome'] == G)
-        g.check(set(loc) == set(c) and all(v == 1 for v in c.values()), f'gxsp_ids_{G}', f'{len(loc)} local families, {len(c)} with a global id, {sum(1 for v in c.values() if v > 1)} with more than one')
-    # 2026-11-29 (lane F2+F9, decision XS1): both groupings are written side by side; the reading in use never hides the other
-    allf = [r for r in rd(os.path.join(lib, 'global_ids.tsv')) if r['level'] == 'family' and not r['successor']]
-    if allf and ('global_id_if_standard' in allf[0] or 'global_id_if_collinear' in allf[0]):
-        empty = {c: sum(1 for r in allf if not (r.get(c) or '').strip()) for c in ('global_id_if_standard', 'global_id_if_collinear')}
-        g.check(all('global_id_if_' + x in allf[0] for x in ('standard', 'collinear')) and not any(empty.values()), 'gxsp_both_readings', f'{len(allf)} live family rows; without a global id under the standard reading {empty["global_id_if_standard"]}, under the collinear reading {empty["global_id_if_collinear"]}')
-    else: g.say('INFO', 'gxsp_both_readings', 'global_ids.tsv has no side-by-side reading columns (library built before 2026-11-29)')
-    g.say('INFO', 'gxsp_family_review', f"{nrows(os.path.join(lib, 'family_review.tsv')) or 0} rows in family_review.tsv (families whose grouping differs between the readings or needs a decision)")
-    nb = nrows(os.path.join(lib, 'bridges.tsv')) or 0
-    g.say('INFO', 'gxsp_bridges', f'{nb} families link several global families closely (bridges.tsv): not merged; reconcile by decision')
-    st = collections.Counter((r['genome'], r['status']) for r in gids)
-    g.say('INFO', 'gxsp_status', ' | '.join(f'{k[0]} {k[1]} {v}' for k, v in sorted(st.items())))
-    g.done()
+    """cross-species completeness: code/gates_core_xsp.py (2026-12-02, lane L23: one STATE per family, an id is not required; the annotation
+    completeness is gate gannot of the same file)"""
+    import gates_core_xsp as GX; GX.gxsp(a)
 
 
 if __name__ == '__main__':
