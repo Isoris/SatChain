@@ -6,7 +6,9 @@ tier; after 59f: seq_cluster) write the runs-of-record tables the downstream scr
                                   source, array_id, name_v46, seq_cluster, element_class, gene_flag, centromeric_L1, cen_candidate_ror, carried_from)
   <dest>/<G>/runs_of_record.bed, family_totals.tsv, chrom_totals.tsv, centromere_check.tsv; <dest>/satellite_family_nomenclature.tsv
 unit_class = catalogue unit_class (100-bp rule) with gene arrays as 'gene_array' (element_class); the optional array-levels table of
-benchmarks/array_definition_2026-10-27 (rlvl1/rlvl2) is joined when given (--levels DIR) and kept as columns only.
+benchmarks/array_definition_2026-10-27 (v4.6 rlvl1 / rlvl2: HISTORY) is joined BY COORDINATES when given (--levels DIR) and kept as the
+columns hist_v46_array_id, hist_v46_crosswalk (exact / partial / split / merged / ambiguous / unmatched; code/coord_crosswalk.py),
+hist_v46_rlvl1, hist_v46_rlvl2 only (2026-12-04, WL45.PENDING.COORD_JOIN; until then joined by array id into rlvl1 / rlvl2).
 Satellite bp of record = sum of satellite-class runs (overlaps were resolved in 59, so sum = union).
 CANDIDATE CENTROMERE ARRAY, gene-array rule (2026-11-17, switch SATCHAIN_GENEARRAY_ELIGIBLE; author rule: tandem arrays of RNA genes, 5S rRNA /
 tRNA / snRNA, are not eligible as the candidate centromere array of a chromosome). centromere_check.tsv is where the chain names the
@@ -90,7 +92,20 @@ for h in a.tags.split(','):
                           centromeric_L1=C.putative_centromeric_array_L1, cen_candidate_ror=C.get('cen_candidate_ror', 'na'), family_tier=C.tier, gates_passed=C.gates_passed,
                           carried_from=C.get('carried_from', 'none')))
     if a.levels and os.path.exists(f'{a.levels}/array_levels_{h}.tsv'):
-        L = pd.read_csv(f'{a.levels}/array_levels_{h}.tsv', sep='\t').set_index('array_id'); R['rlvl1'] = C.array_id.map(L.rlvl1); R['rlvl2'] = C.array_id.map(L.rlvl2)
+        # 2026-12-04 (lane WL45 L13; author decision WL45.PENDING.COORD_JOIN). The v4.6 level table is HISTORY, keyed by v4.6 array ids. Before, its
+        # rlvl1 / rlvl2 were attached by array id (columns rlvl1, rlvl2): ids are numbered again in every run, so 101 of 448 Gar and 286 of 543 Mac
+        # ids named an array elsewhere (lane WL45 L11, F05). Now: joined by COORDINATES (an array = chrom, first start, last end of its runs, as in
+        # the v4.6 table), with the crosswalk status, in columns named hist_v46_*. Purpose: reading the run beside the v4.6 levels. Effect on the
+        # run: none (no result column is filled from it, nothing is classified with it).
+        import coord_crosswalk as XW
+        L = pd.read_csv(f'{a.levels}/array_levels_{h}.tsv', sep='\t', dtype=str).fillna('')
+        base = C.array_id.astype(str).str.split('~g').str[0]
+        sp = pd.DataFrame(dict(a=base, c=C.chrom, s=C.start0, e=C.end)).groupby('a').agg(c=('c', 'first'), s=('s', 'min'), e=('e', 'max'))
+        xw = XW.crosswalk([(k, r.c, int(r.s), int(r.e)) for k, r in sp.iterrows()], [(r.array_id, r.chrom, int(float(r.lo)), int(float(r.hi))) for r in L.itertuples()])
+        lv = {r.array_id: r for r in L.itertuples()}; one = {k: XW.single(v) for k, v in xw.items()}
+        R['hist_v46_array_id'] = base.map(lambda k: ';'.join(xw[k]['old_ids'])); R['hist_v46_crosswalk'] = base.map(lambda k: xw[k]['status'])
+        R['hist_v46_rlvl1'] = base.map(lambda k: lv[one[k]].rlvl1 if one[k] else ''); R['hist_v46_rlvl2'] = base.map(lambda k: lv[one[k]].rlvl2 if one[k] else '')
+        print(h, f'v4.6 array levels joined by coordinates (history columns hist_v46_*): {len(xw)} arrays of the run: {XW.counts(xw)}; the value is given for exact / partial / split only')
     R.to_csv(os.path.join(D, 'runs_of_record.tsv'), sep='\t', index=False)
     R[['chrom', 'start0', 'end', 'family', 'run_bp']].to_csv(os.path.join(D, 'runs_of_record.bed'), sep='\t', index=False, header=False)
     ft = R.groupby(['family', 'unit_class']).agg(S1_bp=('run_bp', 'sum'), n_S1=('run_bp', 'size')).reset_index(); ft['S2_bp'] = 0; ft['excluded_bp'] = 0; ft['n_S2'] = 0; ft['n_excluded'] = 0

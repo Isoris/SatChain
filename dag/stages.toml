@@ -14,6 +14,7 @@
 # =====================================================================================================================  0 genome
 [[stage]]
 id = "prep_genome"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "0 genome inputs"
 title = "A genome enters: FASTA with safe sequence names, index, assembly gaps from the FASTA"
 scope = "genome"
@@ -26,6 +27,7 @@ source = "NEW: genomes that are not yet in the standard annotation layout (confi
 
 [[stage]]
 id = "genome"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "0 genome inputs"
 title = "Genome inputs present; chromosome sizes"
 scope = "genome"
@@ -38,6 +40,7 @@ source = "new in v5.0 (the old drivers assumed the files)"
 
 [[stage]]
 id = "genome_denominators"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "0 genome inputs"
 title = "Assembly denominators of the genome: assembly bp, non-N bp (masked intervals are N), non-N bp outside the excluded intervals; per chromosome and genome (counts; decision PR5 item 3)"
 scope = "genome"
@@ -51,6 +54,7 @@ source = "NEW 2026-11-30 (lane WIRING; recheck S7: the genome-context denominato
 
 [[stage]]
 id = "annotation"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "0 genome inputs"
 title = "Annotation layers the catalogue reads are present (TE, TRF, genes, ncRNA overlays); never used to mask"
 scope = "genome"
@@ -74,11 +78,12 @@ inputs = ["{g.fasta}"]
 outputs = ["{run}/epath/detector/detector_scan_{g}.tsv.gz"]
 cmds = [["{py}", "{code}/underdetected_detector.py", "{g}", "{run}/epath/detector/detector_scan_{g}.tsv.gz"]]
 memcap = 3000
-source = "extras/underdetected_2026-11-20 (hand-run); producer of the detector scan read by the E module stage; the step-03 seed tables were derived from it by hand (decision D6)"
+source = "extras/underdetected_2026-11-20 (hand-run); producer of the detector scan read by the E module stage; the step-03 seed tables were derived from it by hand (decision D6); since 2026-12-04 stage seeds_build does that for a genome that sets seeds_detector"
 
 # =====================================================================================================================  1 candidate arrays
 [[stage]]
 id = "up01_trf"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "1 candidate arrays"
 title = "01 TRF, all fields (genomes without a pinned 02 table)"
 scope = "genome"
@@ -107,6 +112,7 @@ source = "driver 1 step 2"
 
 [[stage]]
 id = "pin_arrays_sat"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "1 candidate arrays"
 title = "02 main array set: input of record (pinned, md5)"
 scope = "genome"
@@ -134,6 +140,7 @@ source = "driver 2 (run_fresh_v48.sh U)"
 
 [[stage]]
 id = "pin_scan57"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "1 candidate arrays"
 title = "57 scan: input of record (pinned)"
 scope = "genome"
@@ -147,6 +154,7 @@ source = "v4.8 fresh tree scan57/ (145 MB per genome)"
 
 [[stage]]
 id = "pin_inputs"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "1 candidate arrays"
 title = "36 intervals and the earlier family library: inputs of record (empty when a genome has none)"
 scope = "genome"
@@ -160,6 +168,7 @@ source = "v4.5 step 36 (from the OLD step-03 output) and v4.5 step 04. 36 is rea
 
 [[stage]]
 id = "cal58"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "1 candidate arrays"
 title = "58 null tiers of the scan (p95 / p99 / p99.9)"
 scope = "genome"
@@ -173,6 +182,7 @@ source = "driver 2. Its recall column reads step-56 runs, which do not exist yet
 
 [[stage]]
 id = "new58b"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "1 candidate arrays"
 title = "58b new candidates outside the main arrays (3-copy test)"
 scope = "genome"
@@ -186,6 +196,7 @@ source = "driver 2 (imports val58_new.py)"
 
 [[stage]]
 id = "new58c"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "1 candidate arrays"
 title = "58c new candidates as a 02-format table: new array set"
 scope = "genome"
@@ -199,6 +210,7 @@ source = "driver 2"
 
 [[stage]]
 id = "pin_arrays_new"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "1 candidate arrays"
 title = "02 new array set: input of record (pinned, md5)"
 scope = "genome"
@@ -213,6 +225,7 @@ source = "v4.8 fresh run (57 > 58 > 58b > 58c), kept as input of record"
 # =====================================================================================================================  2 step 03 (FROZEN)
 [[stage]]
 id = "seeds_rekey"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "1 candidate arrays"
 title = "Step-03 seed units of an earlier run, attached to the arrays of THIS run by coordinate (de novo runs)"
 scope = "genome"
@@ -222,10 +235,31 @@ after = ["up02_arrays", "pin_arrays_sat", "new58c", "pin_arrays_new"]
 inputs = ["{g.seeds_source}", "{out}/02_satellite_arrays.tsv", "{new}/02_satellite_arrays.tsv"]
 outputs = ["{run}/seeds/{g}/seeds_rekeyed.tsv"]
 cmds = [["{py}", "{code}/stage_tools.py", "rekeyseeds", "--seeds", "{g.seeds_source}", "--arrays", "{out}/02_satellite_arrays.tsv", "{new}/02_satellite_arrays.tsv", "--out", "{run}/seeds/{g}/seeds_rekeyed.tsv"]]
-source = "NEW 2026-11-29: the seed table is keyed by array_id, and a de novo run numbers its arrays again; without this stage a seed would be given to whichever array now carries its old id. A genome that sets seeds_source (and seeds = the output of this stage) gets its seeds by the stretch coordinates; a seed outside every array of the run is dropped and listed."
+source = "NEW 2026-11-29: the seed table is keyed by array_id, and a de novo run numbers its arrays again; without this stage a seed would be given to whichever array now carries its old id. A genome that sets seeds_source (and seeds = the output of this stage) gets its seeds by the stretch coordinates; a seed outside every array of the run is dropped and listed. NOTE 2026-12-04 (lane WL45 L08 / L09): rekeyseeds gives each row to the SMALLEST array that contains the stretch, while the builder gave a stretch to EVERY containing array {execution version}; in the cfg L run of 3 Dec 2026 this left 69 Gar and 53 Mac arrays with another seed list than a fresh build. The command is kept unchanged (code/stage_tools.py is read by done stages of that run; behaviour recorded in tests/test_seed_build.py). SUPERSEDED for new runs by stage seeds_build."
+
+[[stage]]
+id = "seeds_build"
+group = "1 candidate arrays"
+title = "Step-03 seed units built from the detector scan of THIS run: every detector stretch inside an array of the run (new runs)"
+scope = "genome"
+state = "wired"
+genomes = "with:seeds_detector"
+after = ["detector", "up02_arrays", "pin_arrays_sat", "new58c", "pin_arrays_new"]
+inputs = ["{g.seeds_detector}", "{out}/02_satellite_arrays.tsv", "{new}/02_satellite_arrays.tsv", "{g.fasta}", "{g.fasta}.fai"]
+outputs = ["{run}/seeds/{g}/seeds_built.tsv"]
+cmds = [["{py}", "{code}/seed_build.py", "--genome", "{g}", "--detector", "{g.seeds_detector}", "--arrays", "{out}/02_satellite_arrays.tsv", "{new}/02_satellite_arrays.tsv", "--fasta", "{g.fasta}", "--out", "{run}/seeds/{g}/seeds_built.tsv"]]
+memcap = 2000
+steps = [
+  "stretch filter | seed_build.py | detector stretch kept: primitive period >= 10 bp, >= 5 copies, >= 300 bp, adjacent-copy identity >= 80 %, no N in the unit, best 1-6 bp motif share of the unit < 0.85 (settings.toml [seed_build])",
+  "containment | seed_build.py | a seed row for EVERY array of the main or the new 02 table that contains the whole stretch (not only the smallest one)",
+  "one unit once | seed_build.py | per array, longest stretch first: a unit within 5 % length and >= 85 % circular identity (edlib) of a kept unit is dropped",
+  "size bounds and sequence | seed_build.py | rows with a unit of 10-99 bp; stretch_seq = the first 3,000 bp of the stretch from the FASTA",
+]
+source = "NEW 2026-12-04 (lane WL45 L09; author decision WL45.SEEDS.TARGETED_S03). The builder was two inline commands of 21 Nov 2026 that were never saved (decision D6 'derived by hand'); reconstructed rule for rule by lane WL45 L08 and brought into the tree. A genome gets it by setting seeds_detector = the detector scan of the run and seeds = the output of this stage; a genome that sets seeds_source keeps stage seeds_rekey (config/genomes_v102.toml: this stage has no unit there). tests/test_seed_build.py: the v4.9 tables byte for byte from the v4.9 inputs; the fresh tables of lane L08 from the cfg L run inputs; synthetic cases. Measured 2026-12-04 on the real inputs (Windows, one process): about 5 s and 55 MB peak per genome"
 
 [[stage]]
 id = "s03_sat"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 steps = [
   "1 seed | 03_monomer_copies.py | approximate period of the 02 table as a prior; detector seed units (seeds_v2, SATCHAIN_SEED_UNITS) are tested candidates after the k-mer rescue: classes D01.. (seedfix.py, configuration L); 1-6 bp tracts are masked before the decomposition when they make >= 5 % of the array: classes T01.. (tract) and I00 (interruption)",
   "2 library loop | 03_monomer_copies.py + StringDecomposer | tile the array, extract copies, fix strand and phase, cluster copies into classes (identity 90 %, coverage 0.85, length), consensus per class = a library; repeat until boundaries stop moving",
@@ -241,7 +275,7 @@ title = "03 monomer copies + 03c, main set (WSL; frozen code, md5-checked)"
 scope = "genome"
 state = "wired"
 runner = "wsl"
-after = ["up02_arrays", "pin_arrays_sat", "seeds_rekey"]
+after = ["up02_arrays", "pin_arrays_sat", "seeds_rekey", "seeds_build"]
 selected_configuration = true      # 2026-12-03: refused when the code or a switch differs from the approved record
 inputs = ["{g.fasta}", "{out}/02_satellite_arrays.tsv", "?{g.seeds|}", "{code}/step03_freeze/FROZEN_MD5_v50.txt", "{root}/config/selected_configuration.toml"]
 outputs = ["{run}/s03_pristine/{g}/existing/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/existing/03_array_consensus.tsv", "{run}/s03_pristine/{g}/existing/03_array_status.tsv",
@@ -251,6 +285,7 @@ source = "driver 3 (wsl_03_v49b.sh). Output goes to s03_pristine/: step-03 table
 
 [[stage]]
 id = "s03_new"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 steps = [
   "1 seed | 03_monomer_copies.py | approximate period of the 02 table as a prior; detector seed units (seeds_v2, SATCHAIN_SEED_UNITS) are tested candidates after the k-mer rescue: classes D01.. (seedfix.py, configuration L); 1-6 bp tracts are masked before the decomposition when they make >= 5 % of the array: classes T01.. (tract) and I00 (interruption)",
   "2 library loop | 03_monomer_copies.py + StringDecomposer | tile the array, extract copies, fix strand and phase, cluster copies into classes (identity 90 %, coverage 0.85, length), consensus per class = a library; repeat until boundaries stop moving",
@@ -266,7 +301,7 @@ title = "03 monomer copies + 03c, new set (WSL)"
 scope = "genome"
 state = "wired"
 runner = "wsl"
-after = ["new58c", "pin_arrays_new", "s03_sat", "seeds_rekey"]
+after = ["new58c", "pin_arrays_new", "s03_sat", "seeds_rekey", "seeds_build"]
 selected_configuration = true      # 2026-12-03: refused when the code or a switch differs from the approved record
 inputs = ["{g.fasta}", "{new}/02_satellite_arrays.tsv", "?{g.seeds|}", "{code}/step03_freeze/FROZEN_MD5_v50.txt", "{root}/config/selected_configuration.toml"]
 outputs = ["{run}/s03_pristine/{g}/new/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/new/03_array_consensus.tsv", "{run}/s03_pristine/{g}/new/03_array_status.tsv",
@@ -288,6 +323,103 @@ cmds = [["{py}", "{code}/g03_counterfactual.py", "{g}", "--run-root", "{run}"]]
 memcap = 3000
 source = "NEW 2026-12-02 (gate g03 v3): what the rule 'counterfactual' of g03_classes.py reads; changes no table of another stage. memguard caps the tree of processes"
 
+# ---- 2026-12-04 (lane WL45 L13; author decision WL45.RESTART.SCOPE): the STEP-03 PATCH. Four stages that have a unit ONLY for a run root listed in
+# config/settings.toml [s03_patch] run_roots (stage key `when`); for every other run they are skipped and {s03dir} = {run}/s03_pristine.
+# For a patched run {s03dir} = {run}/s03_patched: every stage after step 03 reads the step-03 tables through {s03dir}, never through a fixed folder name.
+[[stage]]
+id = "s03_patch_plan"
+group = "2 step 03: monomer copies (frozen)"
+title = "STEP-03 PATCH, plan: fresh seed table of the run; arrays whose seed list differs from the table step 03 read; control sample of unaffected arrays"
+scope = "genome"
+state = "wired"
+when = "s03_patch"
+after = ["s03_sat", "s03_new", "detector", "seeds_rekey", "seeds_build"]
+inputs = ["{g.seeds}", "{run}/epath/detector/detector_scan_{g}.tsv.gz", "{out}/02_satellite_arrays.tsv", "{new}/02_satellite_arrays.tsv", "{g.fasta}", "{g.fasta}.fai",
+          "{run}/s03_pristine/{g}/existing/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/existing/03_array_status.tsv", "{run}/s03_pristine/{g}/existing/03_profile.tsv", "{run}/s03_pristine/{g}/existing/SWITCHES_v50.txt",
+          "{run}/s03_pristine/{g}/new/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/new/03_array_status.tsv", "{run}/s03_pristine/{g}/new/03_profile.tsv", "{run}/s03_pristine/{g}/new/SWITCHES_v50.txt"]
+outputs = ["{run}/s03_patch/{g}/seeds_fresh.tsv", "{run}/s03_patch/{g}/affected_arrays.tsv", "{run}/s03_patch/{g}/control_arrays.tsv", "{run}/s03_patch/{g}/PLAN.json",
+           "{run}/s03_patch/{g}/subset/affected_existing_02.tsv", "{run}/s03_patch/{g}/subset/affected_new_02.tsv", "{run}/s03_patch/{g}/subset/control_existing_02.tsv", "{run}/s03_patch/{g}/subset/control_new_02.tsv",
+           "{run}/s03_patch/{g}/subset/repeat_existing_02.tsv", "{run}/s03_patch/{g}/subset/repeat_new_02.tsv"]
+cmds = [["{py}", "{code}/s03_patch.py", "plan", "--genome", "{g}", "--pristine", "{run}/s03_pristine/{g}", "--seeds-used", "{g.seeds}", "--detector", "{run}/epath/detector/detector_scan_{g}.tsv.gz",
+         "--arrays", "{out}/02_satellite_arrays.tsv", "{new}/02_satellite_arrays.tsv", "--fasta", "{g.fasta}", "--dest", "{run}/s03_patch/{g}"]]
+memcap = 2000
+steps = [
+  "fresh seed table | s03_patch.py plan + seed_build.py | the rules of stage seeds_build on the detector scan and both 02 tables of the run -> s03_patch/<G>/seeds_fresh.tsv (the table step 03 read is not touched)",
+  "affected arrays | s03_patch.py plan | arrays whose seed list, as step 03 reads it (unit 10-99 bp, file order), differs between the used and the fresh table; joined through the 02 coordinates; every seed stretch must lie inside its array",
+  "control sample | s03_patch.py plan | 20-30 unaffected arrays per genome: the slowest array under a cap, then evenly spaced ranks by wall time within the strata seed accepted / seed tested / tract regions / reduction applied / pool classes / k-mer accepted / plain (no random draw)",
+  "repeat | s03_patch.py plan | two or three affected arrays that are computed twice",
+]
+source = "NEW 2026-12-04 (lane WL45 L13). Cause {execution version}: stage seeds_rekey gave each seed stretch to the smallest containing array, the builder gives it to every containing array (lanes WL45 L08 / L09). On the cfg L run of 3 Dec 2026: Gar 69 arrays (13 existing, 56 new), Mac 53 (16, 37); fresh tables md5 4c8e31b6 / abc9dbd2 = lane L08. About 6 s per genome. tests/test_s03_patch.py"
+
+[[stage]]
+id = "s03_patch_run"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
+group = "2 step 03: monomer copies (frozen)"
+title = "STEP-03 PATCH, recomputation (WSL; frozen code, md5-checked): 03 + 03c on the affected arrays with the fresh seed table; control sample with the used table; repeat"
+scope = "genome"
+state = "wired"
+when = "s03_patch"
+runner = "wsl"
+after = ["s03_patch_plan"]
+selected_configuration = true      # refused when the code or a switch differs from the approved record, as s03_sat / s03_new
+inputs = ["{g.fasta}", "{g.seeds}", "{run}/s03_patch/{g}/seeds_fresh.tsv", "{run}/s03_patch/{g}/PLAN.json", "{code}/step03_freeze/FROZEN_MD5_v50.txt", "{root}/config/selected_configuration.toml",
+          "{run}/s03_patch/{g}/subset/affected_existing_02.tsv", "{run}/s03_patch/{g}/subset/affected_new_02.tsv", "{run}/s03_patch/{g}/subset/control_existing_02.tsv", "{run}/s03_patch/{g}/subset/control_new_02.tsv",
+          "{run}/s03_patch/{g}/subset/repeat_existing_02.tsv", "{run}/s03_patch/{g}/subset/repeat_new_02.tsv"]
+outputs = ["{run}/s03_patch/{g}/recomputed/affected/existing/PATCH_RUN_DONE.txt", "{run}/s03_patch/{g}/recomputed/affected/new/PATCH_RUN_DONE.txt", "{run}/s03_patch/{g}/recomputed/control/existing/PATCH_RUN_DONE.txt",
+           "{run}/s03_patch/{g}/recomputed/control/new/PATCH_RUN_DONE.txt", "{run}/s03_patch/{g}/recomputed/repeat/existing/PATCH_RUN_DONE.txt", "{run}/s03_patch/{g}/recomputed/repeat/new/PATCH_RUN_DONE.txt"]
+cmds = [["bash", "{code}/wsl_03_patch_v50.sh", "affected", "sat", "{g}", "{g.fasta}", "{run}/s03_patch/{g}/subset/affected_existing_02.tsv", "{run}/s03_patch/{g}/recomputed/affected/existing", "{run}/s03_patch/{g}/seeds_fresh.tsv", "{code}", "{s.release}", "{run}"],
+        ["bash", "{code}/wsl_03_patch_v50.sh", "affected", "new", "{g}", "{g.fasta}", "{run}/s03_patch/{g}/subset/affected_new_02.tsv", "{run}/s03_patch/{g}/recomputed/affected/new", "{run}/s03_patch/{g}/seeds_fresh.tsv", "{code}", "{s.release}", "{run}"],
+        ["bash", "{code}/wsl_03_patch_v50.sh", "control", "sat", "{g}", "{g.fasta}", "{run}/s03_patch/{g}/subset/control_existing_02.tsv", "{run}/s03_patch/{g}/recomputed/control/existing", "{g.seeds}", "{code}", "{s.release}", "{run}"],
+        ["bash", "{code}/wsl_03_patch_v50.sh", "control", "new", "{g}", "{g.fasta}", "{run}/s03_patch/{g}/subset/control_new_02.tsv", "{run}/s03_patch/{g}/recomputed/control/new", "{g.seeds}", "{code}", "{s.release}", "{run}"],
+        ["bash", "{code}/wsl_03_patch_v50.sh", "repeat", "sat", "{g}", "{g.fasta}", "{run}/s03_patch/{g}/subset/repeat_existing_02.tsv", "{run}/s03_patch/{g}/recomputed/repeat/existing", "{run}/s03_patch/{g}/seeds_fresh.tsv", "{code}", "{s.release}", "{run}"],
+        ["bash", "{code}/wsl_03_patch_v50.sh", "repeat", "new", "{g}", "{g.fasta}", "{run}/s03_patch/{g}/subset/repeat_new_02.tsv", "{run}/s03_patch/{g}/recomputed/repeat/new", "{run}/s03_patch/{g}/seeds_fresh.tsv", "{code}", "{s.release}", "{run}"]]
+source = "NEW 2026-12-04 (lane WL45 L13). wsl_03_patch_v50.sh = wsl_03_v50.sh on a subset 02 table (wsl_03_v50.sh is not changed: it is in the fingerprint of the finished step-03 units): same frozen md5 list, switches and OPTIONS from config/selected_configuration.toml, RUN_ID <release>_<set>_<G>, genome copy compared by md5, THREADS / CAP from the environment. Step 03 keeps no state across arrays (lane WL45 L10: 22 arrays x 11 tables = the rows of the full run). One command after the other, never two step-03 processes. ESTIMATED from the pristine 03_profile.tsv (sum of the per-array wall times; the largest affected array alone 793 s Gar, 2,134 s Mac): about 31 min Gar and 64 min Mac when nothing runs side by side; not measured"
+
+[[stage]]
+id = "s03_patch"
+group = "2 step 03: monomer copies (frozen)"
+title = "STEP-03 PATCH, splice: s03_patched = pristine rows of the unaffected arrays + recomputed rows of the affected arrays, every table; provenance; hard checks"
+scope = "genome"
+state = "wired"
+when = "s03_patch"
+after = ["s03_patch_run"]
+inputs = ["{g.seeds}", "{run}/s03_patch/{g}/seeds_fresh.tsv", "{run}/s03_patch/{g}/affected_arrays.tsv", "{run}/s03_patch/{g}/PLAN.json", "{root}/config/selected_configuration.toml", "{code}/step03_freeze/FROZEN_MD5_v50.txt",
+          "{run}/s03_patch/{g}/recomputed/affected/existing/PATCH_RUN_DONE.txt", "{run}/s03_patch/{g}/recomputed/affected/new/PATCH_RUN_DONE.txt",
+          "{run}/s03_pristine/{g}/existing/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/existing/03_array_consensus.tsv", "{run}/s03_pristine/{g}/existing/03_array_status.tsv", "{run}/s03_pristine/{g}/existing/02_satellite_arrays.tsv",
+          "{run}/s03_pristine/{g}/existing/SWITCHES_v50.txt", "{run}/s03_pristine/{g}/new/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/new/03_array_consensus.tsv", "{run}/s03_pristine/{g}/new/03_array_status.tsv",
+          "{run}/s03_pristine/{g}/new/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/new/SWITCHES_v50.txt"]
+outputs = ["{run}/s03_patched/{g}/PATCH_PROVENANCE.tsv", "{run}/s03_patched/{g}/PATCH_CHECKS.json", "{run}/s03_patched/{g}/MANIFEST_patch.md5",
+           "{run}/s03_patched/{g}/existing/03_monomer_copies.tsv", "{run}/s03_patched/{g}/existing/03_array_consensus.tsv", "{run}/s03_patched/{g}/existing/03_array_status.tsv", "{run}/s03_patched/{g}/existing/03_architecture.tsv",
+           "{run}/s03_patched/{g}/existing/03_unit_reduction.tsv", "{run}/s03_patched/{g}/existing/02_satellite_arrays.tsv", "{run}/s03_patched/{g}/existing/SWITCHES_v50.txt",
+           "{run}/s03_patched/{g}/new/03_monomer_copies.tsv", "{run}/s03_patched/{g}/new/03_array_consensus.tsv", "{run}/s03_patched/{g}/new/03_array_status.tsv", "{run}/s03_patched/{g}/new/03_architecture.tsv",
+           "{run}/s03_patched/{g}/new/02_satellite_arrays.tsv", "{run}/s03_patched/{g}/new/SWITCHES_v50.txt"]
+cmds = [["{py}", "{code}/s03_patch.py", "splice", "--genome", "{g}", "--pristine", "{run}/s03_pristine/{g}", "--seeds-used", "{g.seeds}", "--work", "{run}/s03_patch/{g}", "--dest", "{run}/s03_patched/{g}",
+         "--release", "{s.release}", "--logs", "{run}/logs"]]
+memcap = 2000
+steps = [
+  "splice | s03_patch.py splice | per table: pristine rows of every unaffected array in pristine order; the rows of an affected array replaced by its recomputed rows; pristine header bytes; 03_array_status.tsv keeps the full 02 universe; SWITCHES_v50.txt with the fresh seed table and its md5; md5 manifest made again",
+  "hard checks | s03_patch.py splice | 14 checks, each stops the stage and leaves the destination unwritten: used seed md5 = pristine SWITCHES; frozen code md5; SWITCHES of the recomputation = pristine except the seed table; seed list of every non-recomputed array equal in both tables; recomputation complete; headers; every row id in the 02 table; one status row per 02 array; unique monomer_id and (array, class); unaffected arrays byte-identical per array after sorting; affected arrays = the recomputation; row accounting; one RUN_ID; 02 table = pristine",
+  "provenance | s03_patch.py splice | PATCH_PROVENANCE.tsv: arrays and reason, md5 of every source and output table, used and fresh seed md5, code md5, configuration fingerprint, RUN_ID, SWITCHES; MANIFEST_patch.md5",
+]
+source = "NEW 2026-12-04 (lane WL45 L13). <run>/s03_pristine is opened for reading only; a destination inside it is refused. The step-03 tables hold no row that summarises across arrays (every row carries one array id), so nothing but the md5 manifest is regenerated. The gate files of the pristine tables (logs/gate_g03*, gate_gfork*, gate_gsplit*) are copied once to s03_patch/<G>/pristine_gate_logs, because the gates after the patch write the same file names. tests/test_s03_patch.py"
+
+[[stage]]
+id = "g03patch"
+group = "2 step 03: monomer copies (frozen)"
+title = "GATE g03patch: splice checks; control sample of unaffected arrays recomputed = pristine rows; affected arrays computed twice = same rows; pristine folder unchanged"
+scope = "genome"
+state = "wired"
+when = "s03_patch"
+gate = true
+after = ["s03_patch"]
+inputs = ["{run}/s03_patched/{g}/PATCH_CHECKS.json", "{run}/s03_patched/{g}/MANIFEST_patch.md5", "{run}/s03_patch/{g}/PLAN.json", "{run}/s03_patch/{g}/control_arrays.tsv", "{run}/s03_patch/{g}/affected_arrays.tsv",
+          "{run}/s03_patch/{g}/recomputed/control/existing/PATCH_RUN_DONE.txt", "{run}/s03_patch/{g}/recomputed/control/new/PATCH_RUN_DONE.txt", "{run}/s03_patch/{g}/recomputed/repeat/existing/PATCH_RUN_DONE.txt",
+          "{run}/s03_patch/{g}/recomputed/repeat/new/PATCH_RUN_DONE.txt", "{run}/s03_pristine/{g}/existing/MANIFEST_step03.md5", "{run}/s03_pristine/{g}/new/MANIFEST_step03.md5"]
+outputs = ["{run}/logs/gate_g03patch_{g}.json"]
+cmds = [["{py}", "{code}/g03patch.py", "--tree", "{run}", "--genome", "{g}", "--work", "{run}/s03_patch/{g}", "--patched", "{run}/s03_patched/{g}", "--pristine", "{run}/s03_pristine/{g}"]]
+memcap = 2000
+source = "NEW 2026-12-04 (lane WL45 L13). Every item is a check of this run against itself (no older run is read). A FAIL stops the run before gate g03 and before any stage reads s03_patched"
+
 [[stage]]
 id = "g03"
 group = "2 step 03: monomer copies (frozen)"
@@ -295,23 +427,25 @@ title = "GATE g03: step 03 complete, switches, confinement against the baseline"
 scope = "genome"
 state = "wired"
 gate = true
-after = ["s03_sat", "s03_new", "g03cf"]
-inputs = ["?{run}/g03cf/{g}/MANIFEST.json", "{run}/s03_pristine/{g}/existing/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/new/03_monomer_copies.tsv"]
-outputs = ["{run}/logs/gate_g03_sat_{g}.json", "{run}/logs/gate_g03_new_{g}.json"]
-cmds = [["{py}", "{code}/gates_v50.py", "g03", "--tree", "{run}", "--set", "sat", "--genome", "{g}", "--dir", "{run}/s03_pristine/{g}/existing"],
-        ["{py}", "{code}/gates_v50.py", "g03", "--tree", "{run}", "--set", "new", "--genome", "{g}", "--dir", "{run}/s03_pristine/{g}/new"]]
+after = ["s03_sat", "s03_new", "g03cf", "g03patch"]
+inputs = ["?{run}/g03cf/{g}/MANIFEST.json", "{s03dir}/{g}/existing/03_monomer_copies.tsv", "{s03dir}/{g}/new/03_monomer_copies.tsv",
+          "{root}/config/gate_review_accept.toml", "{root}/config/selected_configuration.toml"]      # 2026-12-04 (WL45 L13, WL45.PENDING.DECLARE_INPUTS): the two config files the gate reads are declared, so an edit makes the unit stale
+outputs = ["{run}/logs/gate_g03_sat_{g}.json", "{run}/logs/gate_g03_new_{g}.json", "{run}/logs/gate_g03_sat_{g}_tract_tests.tsv", "{run}/logs/gate_g03_new_{g}_tract_tests.tsv"]      # tract_tests: ADDED 2026-12-04 (lane WL45 L01, author decision "option 1"); always written by the gate
+cmds = [["{py}", "{code}/gates_v50.py", "g03", "--tree", "{run}", "--set", "sat", "--genome", "{g}", "--dir", "{s03dir}/{g}/existing", "--seeds={s03seeds|}"],
+        ["{py}", "{code}/gates_v50.py", "g03", "--tree", "{run}", "--set", "new", "--genome", "{g}", "--dir", "{s03dir}/{g}/new", "--seeds={s03seeds|}"]]
 memcap = 3000
-source = "gates_v49b.py g03 (same checks); it now reads the untouched step-03 tables"
+source = "gates_v49b.py g03 (same checks); it reads the step-03 tables of {s03dir}: s03_pristine, or s03_patched for a run with the step-03 patch (2026-12-04, lane WL45 L13: then --seeds names the fresh seed table those tables stand for; without the patch the argument is absent and the command is the one of 3 Dec 2026)"
 
 [[stage]]
 id = "g03all"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "2 step 03: monomer copies (frozen)"
 title = "GATE g03all: copies and confident bp against the older and previous run"
 scope = "joint"
 state = "wired"
 gate = true
 after = ["g03"]
-inputs = ["@each:{run}/logs/gate_g03_sat_{g}.json", "@each:{run}/logs/gate_g03_new_{g}.json"]
+inputs = ["@each:{run}/logs/gate_g03_sat_{g}.json", "@each:{run}/logs/gate_g03_new_{g}.json", "{root}/config/gate_review_accept.toml"]
 outputs = ["{run}/logs/gate_g03all.json"]
 cmds = [["{py}", "{code}/gates_v50.py", "g03all", "--tree", "{run}"]]
 source = "gates_v49b.py g03all. The author accepted item g03all_copies_Gar on 2026-11-22 (SATCHAIN_GATE_ACCEPT=g03all_copies_Gar reproduces that decision; it is not built in)"
@@ -329,10 +463,10 @@ title = "FORK, size bins: unit size of every stretch of copies under both rule s
 scope = "genome"
 state = "wired"
 after = ["g03all"]
-inputs = ["{run}/s03_pristine/{g}/existing/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/existing/03_array_consensus.tsv", "{run}/s03_pristine/{g}/existing/03_architecture.tsv",
-          "{run}/s03_pristine/{g}/new/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/new/03_array_consensus.tsv"]
+inputs = ["{s03dir}/{g}/existing/03_monomer_copies.tsv", "{s03dir}/{g}/existing/03_array_consensus.tsv", "{s03dir}/{g}/existing/03_architecture.tsv",
+          "{s03dir}/{g}/new/03_monomer_copies.tsv", "{s03dir}/{g}/new/03_array_consensus.tsv"]
 outputs = ["{run}/fork/{g}/route_segments.tsv", "{run}/fork/{g}/route_classes.tsv", "{run}/fork/{g}/small_repeat_seeds.tsv", "{run}/fork/{g}/satdna_segments.bed", "{run}/fork/{g}/route_arrays.tsv", "{run}/fork/{g}/route_summary.tsv"]
-cmds = [["{py}", "{code}/fork_route.py", "--genome", "{g}", "--set", "existing={run}/s03_pristine/{g}/existing", "--set", "new={run}/s03_pristine/{g}/new", "--dest", "{run}/fork/{g}"]]
+cmds = [["{py}", "{code}/fork_route.py", "--genome", "{g}", "--set", "existing={s03dir}/{g}/existing", "--set", "new={s03dir}/{g}/new", "--dest", "{run}/fork/{g}"]]
 env = { SATCHAIN_SIZE_RULE = "{s.size_rule}" }
 memcap = 3000
 source = "NEW (03_FORK_SPEC.md). One size rule: code/sizerule.py. Both rule sets are computed; disagreements are in route_summary.tsv (decision D1)"
@@ -344,9 +478,9 @@ title = "FORK, evidence labels: motif_tract / compound_module / monomer_satellit
 scope = "genome"
 state = "wired"
 after = ["fork"]
-inputs = ["{code}/checkpoint.py", "{run}/s03_pristine/{g}/existing/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/existing/03_array_consensus.tsv", "{run}/s03_pristine/{g}/existing/02_satellite_arrays.tsv",
-          "?{run}/s03_pristine/{g}/existing/03_unit_reduction.tsv", "{run}/s03_pristine/{g}/new/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/new/03_array_consensus.tsv",
-          "{run}/s03_pristine/{g}/new/02_satellite_arrays.tsv", "{g.fasta}"]
+inputs = ["{code}/checkpoint.py", "{s03dir}/{g}/existing/03_monomer_copies.tsv", "{s03dir}/{g}/existing/03_array_consensus.tsv", "{s03dir}/{g}/existing/02_satellite_arrays.tsv",
+          "?{s03dir}/{g}/existing/03_unit_reduction.tsv", "{s03dir}/{g}/new/03_monomer_copies.tsv", "{s03dir}/{g}/new/03_array_consensus.tsv",
+          "{s03dir}/{g}/new/02_satellite_arrays.tsv", "{g.fasta}"]
 outputs = ["{run}/fork/{g}/evidence_classes.tsv", "{run}/fork/{g}/evidence_segments.tsv", "{run}/fork/{g}/evidence_controls.tsv", "{run}/fork/{g}/evidence_summary.tsv",
            "{run}/fork/{g}/evidence_validation.tsv", "{run}/fork/{g}/evidence_disagreement.tsv", "{run}/fork/{g}/evidence_validation_cells.tsv", "{run}/fork/{g}/evidence_strand_controls.tsv"]
 # 2026-11-29 (decision FE3): --baseline-classes / --pos-families are an OPTIONAL regression report against an older table (skipped when the genome config names none, as config/genomes_v101.toml);
@@ -354,7 +488,7 @@ outputs = ["{run}/fork/{g}/evidence_classes.tsv", "{run}/fork/{g}/evidence_segme
 # Genome key evidence_neg_classes (optional, in config/genomes*.toml under [genome.<G>]): path of a TSV with a header; columns chrom, start0, end (0-based half-open; a class is matched when >= 90 % of its span
 # lies in the interval) and / or array_id, monomer_class (ids of THIS run only); optional set, note. Rows = classes expected motif_tract or compound_module (validation_set NEG-curated-motif of evidence_validation.tsv).
 # Absent key = that set is skipped and said in evidence_summary.tsv. evidence_validation_cells.tsv: rule and columns in fork_evidence.check_validation_cells (fixtures: tests/fixtures/evidence_validation_cells_*.tsv).
-cmds = [["{py}", "{code}/fork_evidence.py", "--genome", "{g}", "--set", "existing={run}/s03_pristine/{g}/existing", "--set", "new={run}/s03_pristine/{g}/new",
+cmds = [["{py}", "{code}/fork_evidence.py", "--genome", "{g}", "--set", "existing={s03dir}/{g}/existing", "--set", "new={s03dir}/{g}/new",
          "--fasta", "{g.fasta}", "--dest", "{run}/fork/{g}", "--workers", "2", "--controls-cache", "{run}/fork/evidence_controls_cache.pkl", "--baseline-classes={g.evidence_baseline_classes|}", "--pos-families={g.evidence_pos_families|}",
          "--neg-classes={g.evidence_neg_classes|}"]]
 env = { SATCHAIN_SIZE_RULE = "{s.size_rule}" }
@@ -370,6 +504,7 @@ source = "NEW (docs/SPEC_fork_evidence_layers_v5.0.md sections 2-4). Tests of la
 
 [[stage]]
 id = "gfork"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "3 THE FORK (after step 03, before any family)"
 title = "GATE gfork: no copy and no array lost in the size-bin table; every segment below the floor has a reason"
 scope = "joint"
@@ -378,7 +513,7 @@ gate = true
 after = ["fork"]
 inputs = ["@each:{run}/fork/{g}/route_segments.tsv"]
 outputs = ["{run}/logs/gate_gfork.json"]
-cmds = [["{py}", "{code}/gates_v50.py", "gfork", "--tree", "{run}"]]
+cmds = [["{py}", "{code}/gates_v50.py", "gfork", "--tree", "{run}", "--s03-root", "{s03dir}"]]
 source = "NEW"
 
 [[stage]]
@@ -388,11 +523,11 @@ title = "PATH TABLES: every copy stays on the satDNA path (out/, new03_<G>/); si
 scope = "genome"
 state = "wired"
 after = ["gfork"]
-inputs = ["{run}/fork/{g}/route_segments.tsv", "{run}/fork/{g}/route_classes.tsv", "{run}/s03_pristine/{g}/existing/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/existing/03_array_consensus.tsv",
-          "{run}/s03_pristine/{g}/new/03_monomer_copies.tsv", "{run}/s03_pristine/{g}/new/03_array_consensus.tsv"]
+inputs = ["{run}/fork/{g}/route_segments.tsv", "{run}/fork/{g}/route_classes.tsv", "{s03dir}/{g}/existing/03_monomer_copies.tsv", "{s03dir}/{g}/existing/03_array_consensus.tsv",
+          "{s03dir}/{g}/new/03_monomer_copies.tsv", "{s03dir}/{g}/new/03_array_consensus.tsv"]
 outputs = ["{out}/03_monomer_copies.tsv", "{out}/03_array_consensus.tsv", "{out}/03_array_status.tsv", "{out}/03_unit_reduction.tsv", "{new}/03_monomer_copies.tsv", "{new}/03_array_consensus.tsv", "{new}/03_array_status.tsv",
            "{run}/fork/{g}/unrouted_segments.tsv", "{run}/fork/{g}/lane_summary.tsv"]
-cmds = [["{py}", "{code}/fork_split.py", "--genome", "{g}", "--pristine", "{run}/s03_pristine/{g}", "--route", "{run}/fork/{g}/route_segments.tsv",
+cmds = [["{py}", "{code}/fork_split.py", "--genome", "{g}", "--pristine", "{s03dir}/{g}", "--route", "{run}/fork/{g}/route_segments.tsv",
          "--sat", "existing={out}", "--sat", "new={new}", "--sink", "{run}/fork/{g}"]]
 env = { SATCHAIN_SIZE_RULE = "{s.size_rule}" }
 memcap = 3000
@@ -413,12 +548,14 @@ gate = true
 after = ["fork_split", "fork_evidence"]
 inputs = ["@each:{run}/fork/{g}/lane_summary.tsv", "@each:{run}/fork/{g}/route_segments.tsv", "@each:{run}/fork/{g}/evidence_classes.tsv", "@each:{run}/fork/{g}/evidence_summary.tsv", "@each:{run}/fork/{g}/evidence_validation_cells.tsv"]
 outputs = ["{run}/logs/gate_gsplit.json"]
-cmds = [["{py}", "{code}/gates_v50.py", "gsplit", "--tree", "{run}"]]
-source = "NEW (2026-11-26): the checks of gfork again, plus the lane sums written by fork_split"
+cmds = [["{py}", "{code}/gates_v50.py", "gsplit", "--tree", "{run}", "--s03-root", "{s03dir}"]]
+memcap = 2000
+source = "NEW (2026-11-26): the checks of gfork again, plus the lane sums written by fork_split. 2026-12-04: memcap 2000 (cfg L run: the default 1000 MB guard killed the gate at 1005 MB with 324 MB available {runtime environment}; memcap is not in the fingerprint)"
 
 # =====================================================================================================================  4 satDNA path: definitions
 [[stage]]
 id = "fam_export"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "4 definitions (per genome: family > subfamily > letter)"
 title = "Class consensus FASTA of each set"
 scope = "genome"
@@ -431,6 +568,7 @@ source = "run_all_v49.sh famnew, variant SATCHAIN_FAMNEW=export (Windows, no BLA
 
 [[stage]]
 id = "satlib"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "4 definitions (per genome: family > subfamily > letter)"
 title = "Library of the names of record (earlier family consensuses of every genome that has one)"
 scope = "joint"
@@ -443,6 +581,7 @@ source = "FIXED 2026-11-29 (F0 inventory item 7): the command read 04_satellite_
 
 [[stage]]
 id = "famcirc"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "4 definitions (per genome: family > subfamily > letter)"
 title = "Circular identity of every class consensus to the library of record (names only)"
 scope = "genome"
@@ -521,7 +660,8 @@ scope = "joint"
 state = "wired"
 genomes = "with:names_prev"
 after = ["defs3_final"]
-inputs = ["@each:{s.defs_final}/{g}/families.tsv", "?{s.names_prev}", "?{s.hand_decisions}"]
+inputs = ["@each:{s.defs_final}/{g}/families.tsv", "?{s.names_prev}", "?{s.hand_decisions}",
+          "@each:{s.defs_v3}/{g}/classes_families.tsv", "@each:{s.gapcut}/{g}/family_gap_cut.tsv"]      # 2026-12-04 (lane WL45 L13, coordinator decision): the two inputs of defs3_final. Every table of {s.defs_final} that this stage reads it also rewrites (declared updates; prerename/ is its own copy), so none of them is in its fingerprint and a rerun of defs3_final left this unit 'done'. With the inputs of defs3_final it is stale whenever defs3_final is stale through its inputs. LIMIT: a rerun of defs3_final forced for another reason (--force, an edit of denovo_final.py) is not seen here
 outputs = ["{s.hand_decisions_mapped}", "@each:{s.defs_final}/{g}/name_crosswalk.tsv", "@each:{s.defs_final}/{g}/name_crosswalk_v48.tsv"]
 updates = ["@each:{s.defs_final}/{g}/families.tsv", "@each:{s.defs_final}/{g}/subfamilies.tsv", "@each:{s.defs_final}/{g}/letters.tsv", "@each:{s.defs_final}/{g}/classes_families.tsv",
            "@each:{s.defs_final}/{g}/family_representatives.fa", "@each:{s.defs_final}/{g}/letters_book.fa", "@each:{s.defs_final}/{g}/sampled_copies.tsv", "@each:{s.defs_final}/{g}/support.tsv"]
@@ -531,6 +671,7 @@ source = "run_definitions.sh step 3b. Renames the definition tables in place (or
 
 [[stage]]
 id = "hand_decisions"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "4 definitions (per genome: family > subfamily > letter)"
 title = "Hand decisions for the catalogue (mapped names; the author's file as it is when no genome has earlier names)"
 scope = "global"
@@ -584,6 +725,7 @@ source = "gates_v49b.py gdefs, same thresholds. LAST RESULT (v4.9b, 2026-11-22):
 
 [[stage]]
 id = "defs_variants"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "4 definitions (per genome: family > subfamily > letter)"
 title = "Copy-level variants per family (copy_variants.py)"
 scope = "genome"
@@ -609,6 +751,7 @@ source = "run_architecture.sh (last step of stage arch). ORDER RESOLVED: it read
 # =====================================================================================================================  5 cross-species
 [[stage]]
 id = "xsp_export"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "5 CROSS-SPECIES: joint library and crosswalks (after the per-genome definitions)"
 title = "Comparable units of one genome (families, subfamilies, letters; canonical strand and rotation)"
 scope = "genome"
@@ -621,6 +764,7 @@ source = "NEW (04_STEP2_CROSS_SPECIES_LIBRARIES_SPEC.md)"
 
 [[stage]]
 id = "combined_library"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "5 CROSS-SPECIES: joint library and crosswalks (after the per-genome definitions)"
 title = "COMBINED LIBRARY: every unit of every genome under its local name, with provenance; nothing merged, no shared id (annotation core)"
 scope = "joint"
@@ -640,13 +784,13 @@ title = "E seeds and tracts: every exact (motif)n tract of every array (e_tracts
 scope = "genome"
 state = "wired"
 after = ["gfork", "fork_evidence"]
-inputs = ["{run}/s03_pristine/{g}/existing/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/existing/03_array_consensus.tsv", "{run}/s03_pristine/{g}/existing/03_architecture.tsv",
-          "{run}/s03_pristine/{g}/new/02_satellite_arrays.tsv", "{run}/s03_pristine/{g}/new/03_array_consensus.tsv", "{run}/fork/{g}/route_segments.tsv", "{run}/fork/{g}/route_classes.tsv",
+inputs = ["{s03dir}/{g}/existing/02_satellite_arrays.tsv", "{s03dir}/{g}/existing/03_array_consensus.tsv", "{s03dir}/{g}/existing/03_architecture.tsv",
+          "{s03dir}/{g}/new/02_satellite_arrays.tsv", "{s03dir}/{g}/new/03_array_consensus.tsv", "{run}/fork/{g}/route_segments.tsv", "{run}/fork/{g}/route_classes.tsv",
           "{run}/fork/{g}/evidence_segments.tsv", "{run}/fork/{g}/evidence_classes.tsv", "{g.fasta}"]
 outputs = ["{run}/fork/{g}/e_seeds.tsv", "{run}/fork/{g}/e_tracts.tsv", "{run}/fork/{g}/e_seed_classes.tsv", "{run}/fork/{g}/e_seed_inputs.tsv", "{run}/fork/{g}/e_seeds_summary.tsv", "{run}/fork/{g}/e_seeds_sources.tsv",
            "{run}/fork/{g}/e_tracts_not_validated.tsv", "{run}/fork/{g}/e_tracts_imperfect.tsv", "{run}/fork/{g}/e_tracts_imperfect_controls.tsv",
            "{run}/fork/{g}/e_tract_parent_copies.tsv"]      # 2026-11-29 (lane F5, CR5): tract x step-03 monomer copy links (monomer_id), read from <set>/03_monomer_copies.tsv of both sets when present
-cmds = [["{py}", "{code}/e_seed_tracts.py", "--genome", "{g}", "--set", "existing={run}/s03_pristine/{g}/existing", "--set", "new={run}/s03_pristine/{g}/new", "--fork", "{run}/fork/{g}", "--dest", "{run}/fork/{g}"]]
+cmds = [["{py}", "{code}/e_seed_tracts.py", "--genome", "{g}", "--set", "existing={s03dir}/{g}/existing", "--set", "new={s03dir}/{g}/new", "--fork", "{run}/fork/{g}", "--dest", "{run}/fork/{g}"]]
 # 2026-11-29 (EW1): the motif limit of the E way is ONE knob (sizerule.e_motif_max = settings e_motif_max_bp) for this stage, e_scan and gate gseeds; 7-9 bp tracts -> e_tracts_not_validated.tsv.
 # (EW2): e_tracts_imperfect.tsv = period-aware candidates with their planted controls; they are seeds only when settings e_imperfect_seeds = 1.
 env = { SATCHAIN_SIZE_RULE = "{s.size_rule}", SATCHAIN_E_MOTIF_MAX_BP = "{s.e_motif_max_bp}", SATCHAIN_E_IMPERFECT_SEEDS = "{s.e_imperfect_seeds}" }
@@ -689,6 +833,7 @@ source = "compound_scan_v4.py (hand-run lane), seeded from e_seeds.tsv (every tr
 
 [[stage]]
 id = "cmc_run"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
 title = "Compound-module conservation: composition, order, adjacency, spacing, sequence and multiplicity between homologous modules (spec v1.0)"
 scope = "joint"
@@ -701,6 +846,7 @@ source = "NEW STAGE 2026-11-29 (compound-module conservation spec v1.0; cmc_run.
 
 [[stage]]
 id = "cmc_validate"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
 title = "Compound-module conservation: POS- / NEG- controls, sensitivity sweep, order against distance"
 scope = "joint"
@@ -713,6 +859,7 @@ source = "NEW STAGE 2026-11-29: controls POS-exact / loss20 / div5 / swap, NEG-s
 
 [[stage]]
 id = "cmc_terminal"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
 title = "Compound modules: terminal enrichment against the callable genome and against matched arrays"
 scope = "joint"
@@ -732,9 +879,9 @@ state = "wired"
 gate = true
 after = ["e_scan"]
 inputs = ["@each:{run}/fork/{g}/e_seeds.tsv", "@each:{run}/fork/{g}/e_tracts.tsv", "@each:{run}/fork/{g}/e_seed_classes.tsv", "@each:{run}/fork/{g}/e_seed_inputs.tsv", "@each:{run}/epath/compounds/{g}_regions.tsv", "@each:{run}/epath/compounds/{g}_seeds_not_scanned.tsv",
-          "@each:{run}/s03_pristine/{g}/existing/02_satellite_arrays.tsv", "@each:{g.fasta}"]
+          "@each:{s03dir}/{g}/existing/02_satellite_arrays.tsv", "@each:{g.fasta}"]
 outputs = ["{run}/logs/gate_gseeds.json"]
-cmds = [["{py}", "{code}/gates_layers.py", "gseeds", "--tree", "{run}"]]
+cmds = [["{py}", "{code}/gates_layers.py", "gseeds", "--tree", "{run}", "--sets-root", "{s03dir}"]]
 memcap = 3000
 source = "NEW (spec section 7). Re-scan with an independent implementation (regex) on a stratified sample of arrays over the whole size range; a missing 02 table or FASTA is a FAIL. Limit: a tract removed from BOTH tables outside the sample is seen only by a full re-scan (--sample larger than the number of arrays)"
 
@@ -758,7 +905,7 @@ title = "Setting sweep and block stability"
 scope = "joint"
 state = "wired"
 after = ["e_scan"]
-inputs = ["@each:{run}/epath/compounds/{g}_regions.tsv"]
+inputs = ["@each:{run}/epath/compounds/{g}_regions.tsv", "{root}/config/e_priority_loci.tsv"]
 outputs = ["{run}/epath/compounds/sweep/block_stability.tsv"]
 cmds = [["{py}", "{code}/c4_sweep.py"]]
 memcap = 4000
@@ -771,7 +918,7 @@ title = "Calibration: NEG- full pipeline on base-shuffled interruptions; POS- pl
 scope = "genome"
 state = "wired"
 after = ["e_scan"]
-inputs = ["{run}/epath/compounds/{g}_tests.tsv", "{run}/epath/compounds/{g}_cluster_members.tsv"]
+inputs = ["{run}/epath/compounds/{g}_tests.tsv", "{run}/epath/compounds/{g}_cluster_members.tsv", "{root}/config/e_priority_loci.tsv"]
 outputs = ["{run}/epath/compounds/calibration/neg_tests_{g}.tsv", "{run}/epath/compounds/calibration/neg_tests_{g}.tsv.provenance.json"]      # 2026-11-29 (EW6): seeds, generator, schedule, code and inputs of the table
 cmds = [["{py}", "{code}/c4_calibrate.py", "{g}"]]
 env = { C4_WORKERS = "{s.e_calib_workers}" }
@@ -799,7 +946,7 @@ title = "Calibrated compound catalogue: CONFIRMED / CANDIDATE / UNRESOLVED"
 scope = "joint"
 state = "wired"
 after = ["e_calibrate", "e_calibrate_pos", "e_sweep", "e_guided"]
-inputs = ["@each:{run}/epath/compounds/calibration/neg_tests_{g}.tsv", "{run}/epath/compounds/sweep/block_stability.tsv", "{run}/epath/compounds/guided/summary.tsv"]
+inputs = ["@each:{run}/epath/compounds/calibration/neg_tests_{g}.tsv", "{run}/epath/compounds/sweep/block_stability.tsv", "{run}/epath/compounds/guided/summary.tsv", "{root}/config/e_priority_loci.tsv"]
 outputs = ["{run}/epath/compounds/calibration/real_calibrated.tsv", "{run}/epath/compounds/catalogue/catalogue_all.tsv",
            "{run}/epath/compounds/calibration/neg_files_used.tsv", "{run}/epath/compounds/calibration/axis_validation.tsv", "{run}/epath/compounds/calibration/rule_comparison.tsv", "{run}/epath/compounds/catalogue/axis_counts.tsv"]
 # 2026-11-29 (EW6): only NEG- tables whose provenance matches the current inputs are pooled (neg_files_used.tsv). (EW7): order and variant position are separate axes, each validated alone per cell
@@ -820,7 +967,7 @@ inputs = ["@each:{run}/epath/compounds/{g}_elements.tsv", "@each:{run}/epath/com
 outputs = ["{run}/epath/library/E_library.tsv", "{run}/epath/library/E_library.fa", "{run}/epath/library/E_modules_tested.tsv", "{run}/epath/library/MANIFEST.tsv",
            "{run}/epath/library/E_units.tsv", "{run}/epath/library/E_copy_parent_copies.tsv",      # 2026-11-29: typed E units for the joint repeat crosswalk (lanes F2 + F9); E copy x step-03 monomer copy links (lane F5; reads {run}/s03_pristine/<G>/<set>/03_monomer_copies.tsv when present)
            "{run}/epath/library/E_junction_candidates.tsv", "{run}/epath/library/E_junction_groups.tsv"]      # 2026-11-29 (EW5): recurring junctions kept, identified and grouped as candidates BESIDE the library (read from <G>_module_boundaries.tsv and <G>_long_breaks_rejected.tsv of stage e_scan); never library entries
-cmds = [["{py}", "{code}/e_library.py", "--genomes", "@each:{g}"]]
+cmds = [["{py}", "{code}/e_library.py", "--genomes", "@each:{g}", "--sets-root", "{s03dir}"]]
 memcap = 3000
 source = "NEW (spec section 5). Needs no definitions and no catalogue of runs. Module test per block x element (module_test of epm_modules), BH per genome Checkpointed per unit (code/checkpoint.py, 2026-11-27): a stopped run resumes; --fresh / SATCHAIN_FRESH=1 restarts."
 
@@ -850,6 +997,7 @@ source = "NEW 2026-11-27 (author: E-element recurrence, module recurrence and pe
 
 [[stage]]
 id = "gmeasures"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
 title = "GATE gmeasures: three statuses per unit; no module or periodicity status removes an E element or a copy; controls inside limits"
 scope = "joint"
@@ -863,6 +1011,7 @@ source = "NEW 2026-11-27"
 
 [[stage]]
 id = "e_ext79_controls"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
 title = "OPTIONAL: planted control cells of the separately controlled 7-9 bp extension of the compound scan (per motif length 7 / 8 / 9), through the real scan on a synthetic genome"
 scope = "joint"
@@ -885,6 +1034,7 @@ inputs = ["{run}/epath/library/E_promoted.tsv", "{run}/epath/library/E_library.t
           "@each:{run}/fork/{g}/evidence_validation_cells.tsv", "@each:{run}/epath/compounds/{g}_controls.tsv", "@each:{run}/satlib_labels/{g}/class_labels.tsv"]
 outputs = ["{run}/logs/gate_gpromote.json"]
 cmds = [["{py}", "{code}/gates_layers.py", "gpromote", "--tree", "{run}"]]
+memcap = 2000      # 2026-12-05: the default 1000 MB guard killed the gate at 1002 MB with 638 MB available {runtime environment}; memcap is not in the fingerprint
 source = "NEW 2026-11-29 (author follow-up F1: do not promote failed or unvalidated evidence into the authoritative catalogue). The gate recomputes every method validation from the control cells of the run (fork checks, motif controls of the scan, module-recurrence controls, periodicity grid, 7-9 bp extension cells, axis cells) and compares stored flags with it. E_promoted.tsv may be empty: nothing promoted is a valid result. Rows of the FE1 module test and of the FE2 rescue lane cannot pass while their cells fail. Test: tests/test_e_promotion.py (12 checks, damaged copies)"
 
 [[stage]]
@@ -902,6 +1052,7 @@ source = "E_genome_map_graph lane (eg_build.py). The only part of the E path tha
 
 [[stage]]
 id = "e_step03_both"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
 title = "Step-03 consensus and copy tables of both array sets in one folder (for the module tests)"
 scope = "genome"
@@ -928,6 +1079,7 @@ source = "E_period_modules lane. FIXED in v5.0: the step-03 tables of both array
 
 [[stage]]
 id = "e_periodic"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
 title = "Periodic / minisatellite-like unit layer (eh_periodic_units.py)"
 scope = "joint"
@@ -937,6 +1089,7 @@ reason = "exploratory layer (E_hierarchy_E71 lane); paths of eh_common.py still 
 
 [[stage]]
 id = "e_hmm"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"
 title = "Profile HMM per E family (ehmm_*.py)"
 scope = "joint"
@@ -968,10 +1121,11 @@ cmds = [["{py}", "{code}/56_path_hmm.py", "--out", "{out}", "{new}", "--dest", "
         ["{py}", "{code}/59_final_catalogue.py", "{g}", "{run}/out", "{run}/run/hmm56_{g}", "{new}", "-", "{new}/famnew.tsv", "-", "{g.func_dir}", "{g.fasta}", "{run}/run/cat59_pass1", "--overlays", "{g.overlays}"],
         ["{py}", "{code}/59d_family_names.py", "{g}", "{run}/run/cat59_pass1", "{new}"]]
 memcap = 3000
-source = "run_chain_fresh.sh A. GAP FILE from config (the drivers named the deleted Gar gaps.detgaps.bed). Fixed HMM parameters when the genome names them (Gar, Mac: the v4.9 parameters, trained with the wrong Gar gap file: decision D4), else trained on this run"
+source = "run_chain_fresh.sh A. GAP FILE from config (the drivers named the deleted Gar gaps.detgaps.bed). Fixed HMM parameters when the genome names them (Gar, Mac: the v4.9 parameters, trained with the wrong Gar gap file: decision D4), else trained on this run. 2026-12-04 (lane WL45 L13, WL45.PENDING.DROP_STEP36): val56_runfilter.py no longer takes the v4.5 step-36 intervals out of the background (only the 02 intervals, the scored runs and --exclude of THIS run); --bed36 feeds the comparison columns shared36_bp / frac_36_bp_kept only. Effect on the cfg L run of 3 Dec 2026: none (0 scan windows were excluded by 36 alone, lane WL45 L11 F04)"
 
 [[stage]]
 id = "gA"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "7 catalogue (runs, catalogue of record, products)"
 title = "GATE gA: step-56 parameters, continuity evidence, runs and satellite Mb against the baseline"
 scope = "joint"
@@ -1004,7 +1158,7 @@ scope = "genome"
 state = "wired"
 after = ["B_unit", "hand_decisions"]
 inputs = ["{run}/run/unit59g/59g_unit_content_{g}.tsv", "{run}/run/hmm56_{g}/56_runs_validated_q0.9.bed", "{s.hand_decisions_mapped}", "{run}/run/cat59_pass1/59_catalogue_{g}.tsv", "{s.step54}/54b_ins_members.tsv", "{s.step54}/54c_ins_families_classified.tsv"]
-outputs = ["{run}/run/cat59/59_catalogue_{g}.tsv", "{run}/run/cat59/59c_te_{g}.tsv"]
+outputs = ["{run}/run/cat59/59_catalogue_{g}.tsv", "{run}/run/cat59/59c_te_{g}.tsv", "{run}/run/cat59/59_hand_decision_check_{g}.tsv"]
 cmds = [["{py}", "{code}/59_final_catalogue.py", "{g}", "{run}/out", "{run}/run/hmm56_{g}", "{new}", "-", "{new}/famnew.tsv", "-", "{g.func_dir}", "{g.fasta}", "{run}/run/cat59", "--overlays", "{g.overlays}",
          "--unit-content", "{run}/run/unit59g", "--hand-decisions", "{s.hand_decisions_mapped}", "--family-v46-from", "{run}/run/cat59_pass1/59_catalogue_{g}.tsv"],
         ["{py}", "{code}/59c_te_layer.py", "{g}", "{run}/run/cat59/59_catalogue_{g}.tsv", "{run}/out", "{new}", "{g.func_dir}", "{s.step54}", "{run}/run/cat59"]]
@@ -1018,7 +1172,7 @@ title = "C: TE layer under the minimum rule (sensitivity table)"
 scope = "genome"
 state = "wired"
 after = ["C_catalogue"]
-inputs = ["{run}/run/cat59/59_catalogue_{g}.tsv"]
+inputs = ["{run}/run/cat59/59_catalogue_{g}.tsv", "{s.step54}/54b_ins_members.tsv", "{s.step54}/54c_ins_families_classified.tsv"]
 outputs = ["{run}/run/cat59_minrule/59c_te_{g}.tsv"]
 cmds = [["{py}", "{code}/59c_te_layer.py", "{g}", "{run}/run/cat59/59_catalogue_{g}.tsv", "{run}/out", "{new}", "{g.func_dir}", "{s.step54}", "{run}/run/cat59_minrule"]]
 env = { SATCHAIN_59C_CARRY = "min" }
@@ -1032,7 +1186,7 @@ title = "C: display names > interruptions between runs (sweep)"
 scope = "genome"
 state = "wired"
 after = ["C_te_min"]
-inputs = ["{run}/run/cat59/59_catalogue_{g}.tsv", "{g.gaps}"]
+inputs = ["{run}/run/cat59/59_catalogue_{g}.tsv", "{g.gaps}", "{s.step54}/54b_ins_members.tsv", "{s.step54}/54c_ins_families_classified.tsv"]
 outputs = ["{run}/run/cat59/59e_interruptions_{g}.tsv"]
 updates = ["{run}/run/cat59/59_catalogue_{g}.tsv"]
 cmds = [["{py}", "{code}/59d_family_names.py", "{g}", "{run}/run/cat59", "{new}"],
@@ -1057,6 +1211,7 @@ source = "run_chain_fresh.sh D. Pooled by design: a cluster of a genome depends 
 
 [[stage]]
 id = "D_apply"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "7 catalogue (runs, catalogue of record, products)"
 title = "D: sequence cluster written into the catalogue (column seq_cluster)"
 scope = "genome"
@@ -1098,13 +1253,14 @@ source = "run_chain_fresh.sh T. KNOWN: it uses families for main-set copies and 
 
 [[stage]]
 id = "gcat"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "7 catalogue (runs, catalogue of record, products)"
 title = "GATE gcat: runs, satellite Mb, gene-array Mb, families in the definitions"
 scope = "joint"
 state = "wired"
 gate = true
 after = ["E_runs", "T_tiled"]
-inputs = ["@each:{run}/run/cat59/59_catalogue_{g}.tsv"]
+inputs = ["@each:{run}/run/cat59/59_catalogue_{g}.tsv", "@each:{run}/run/cat59/59_hand_decision_check_{g}.tsv", "{s.hand_decisions_mapped}"]
 outputs = ["{run}/logs/gate_gcat.json"]
 cmds = [["{py}", "{code}/gates_v50.py", "gcat", "--tree", "{run}"]]
 source = "gates_v49b.py gcat"
@@ -1127,6 +1283,7 @@ source = "run_chain_fresh.sh F. ORDER RESOLVED: it reads only the catalogue and 
 
 [[stage]]
 id = "F_o2"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "7 catalogue (runs, catalogue of record, products)"
 title = "F: second-order summary of the topologies"
 scope = "joint"
@@ -1215,6 +1372,7 @@ source = "run_chain_fresh.sh P. A two-genome tool: one call per pair of config [
 
 [[stage]]
 id = "gprod"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "7 catalogue (runs, catalogue of record, products)"
 title = "GATE gprod: products present; topologies; no run with 0 copies in step 53"
 scope = "joint"
@@ -1287,6 +1445,7 @@ reason = "visual products (about 1 h). Enable when the architecture tables are a
 # =====================================================================================================================  9 merge, matrices, comparison
 [[stage]]
 id = "abh_controls"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "8 architecture layer"
 title = "Adjacent block homology: planted control grid of the composite-unit claim (decisions AR1-AR3)"
 scope = "global"
@@ -1299,6 +1458,7 @@ source = "NEW STAGE 2026-11-29: the control grid the C / P class reads; per-cell
 
 [[stage]]
 id = "arch_cp_class"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "8 architecture layer"
 title = "Manuscript class of an array locus: gene array / P (composite-periodic) / mixed / C (continuous) / uncertain, from the composite-unit claim and its evidence status"
 scope = "joint"
@@ -1346,6 +1506,7 @@ source = "NEW (author decision 2026-11-26). Test on the v4.9b architecture table
 
 [[stage]]
 id = "garch"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "8 architecture layer"
 title = "GATE garch: controls inside limits or the method is FAILED_VALIDATION; one status per locus and structure; no absence without power; only SUPPORTED promoted"
 scope = "joint"
@@ -1438,6 +1599,7 @@ source = "NEW 2026-11-27. Per aligned column: conserved in both / variable in on
 
 [[stage]]
 id = "gprof"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "4 definitions (per genome: family > subfamily > letter)"
 title = "GATE gprof: controls pass; every unit profiled or NOT_TESTED with its count; ranges present; pairs complete"
 scope = "joint"
@@ -1507,6 +1669,7 @@ source = "NEW (spec section 5). Joined by coordinate only; an absent optional so
 
 [[stage]]
 id = "grejoin"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "GATE grejoin: feature rows = rows of their sources; source md5 unchanged since the rejoin; fields spot-checked; both library md5 match"
 scope = "joint"
@@ -1584,6 +1747,7 @@ source = "NEW 2026-11-27 (author: processed together, separated only in the fina
 
 [[stage]]
 id = "greport"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "GATE greport: exclusive lines = union of all features; no base twice; every catalogue run reported or listed with a reason; percentages from bp and .fai; counts (raw >= union, non-N numerator, registers, category_cr4) and the primary annotation recomputed; DONE.json complete"
 scope = "joint"
@@ -1614,6 +1778,7 @@ source = "NEW 2026-11-29 (decisions CR2, CR5, CR6, CR7; addendum bidirectional r
 
 [[stage]]
 id = "grunfam"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "GATE grunfam: links recomputed from the class segments; family rows = their links; runs once; each E copy once; every tested module span kept with its class"
 scope = "joint"
@@ -1645,6 +1810,7 @@ source = "NEW 2026-11-30 (lane WIRING; recheck S2: no locus ids in the run x fam
 
 [[stage]]
 id = "figure_library"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Figure library (decisions DG2, DG3): exploratory real-data figures from the run tables, manifest, stable figure ids; nothing is selected for the manuscript"
 scope = "joint"
@@ -1656,6 +1822,7 @@ reason = "NEW 2026-11-29; tested on synthetic tables only (tests/test_figure_lib
 
 [[stage]]
 id = "export_package"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Export package of the report lane: every result table whole with checksums, data dictionary, figure source data linked to their result tables, numbers of the text; no deposit"
 scope = "joint"
@@ -1667,6 +1834,7 @@ reason = "NEW 2026-11-29 (author addendum on packaging); tested on synthetic tab
 
 [[stage]]
 id = "numbers"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "Numbers file of the run"
 scope = "joint"
@@ -1697,6 +1865,7 @@ source = "run_after_chain.sh + run_all_v49.sh compare / compare9. KNOWN: compare
 
 [[stage]]
 id = "gannot"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "GATE gannot: ANNOTATION COMPLETENESS: every local family, subfamily and letter of every genome in the per-genome outputs and in the combined library; nothing lost, added or renamed; no file of the cross-species layer is read"
 scope = "joint"
@@ -1704,13 +1873,14 @@ state = "wired"
 gate = true
 after = ["combined_library", "satlib_labels", "merge"]
 inputs = ["{run}/combined_library/COMBINED_LIBRARY.tsv", "{run}/combined_library/COMBINED_LIBRARY.fa", "{run}/combined_library/COMBINED_MANIFEST.tsv", "{run}/satlib_labels/satDNA_library.tsv", "@each:{run}/xsp/genomes/{g}/units.tsv", "@each:{s.defs_final}/{g}/families.tsv",
-          "{run}/merge/locus_table_params.tsv"]
+          "{run}/merge/locus_table_params.tsv", "{root}/config/selected_configuration.toml"]
 outputs = ["{run}/logs/gate_gannot.json"]
 cmds = [["{py}", "{code}/gates_core_xsp.py", "gannot", "--tree", "{run}"]]
 source = "NEW 2026-12-02 (lane L23; author: separate annotation completeness from cross-species classification completeness in the gates and release manifest)"
 
 [[stage]]
 id = "gfinal"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "GATE gfinal: numbers written; candidate-region verdicts and known pairs against the previous run"
 scope = "joint"
@@ -1726,6 +1896,7 @@ source = "gates_v49b.py gfinal"
 # =====================================================================================================================  10 optional, decisions, external
 [[stage]]
 id = "satout"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "satchain.out export (libraries, gff3 / bed, summary, tree sets)"
 scope = "joint"
@@ -1813,6 +1984,7 @@ source = "NEW 2026-11-27. Test on the v4.9 catalogue: periodic orientation 0 run
 
 [[stage]]
 id = "ghor"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "7 catalogue (runs, catalogue of record, products)"
 title = "GATE ghor: controls stored and recomputed; one row and one status per run; no absence without power; only SUPPORTED rows promoted"
 scope = "joint"
@@ -1873,6 +2045,7 @@ source = "NEW 2026-11-29 (decision HOR5). A view: neither the HOR tables nor the
 
 [[stage]]
 id = "chains"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "STEP_METHOD steps 7-8: chains, junctions, composite units (61, 61b, chains.py), expansion tracks (63), object profiles (64)"
 scope = "genome"
@@ -1882,6 +2055,7 @@ reason = "marked exploratory on 2026-11-09 and run by no driver; no stored genom
 
 [[stage]]
 id = "rearrangement"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Final chromosome test: satellite sequence and architecture in conserved vs rearranged homologous blocks"
 scope = "pair"
@@ -1893,6 +2067,7 @@ reason = "DECLARED, NOT WIRED: it needs the table of homologous blocks and rearr
 
 [[stage]]
 id = "supermatrix"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Locus x feature supermatrix with validation states (sm01-sm04, sv01-sv05)"
 scope = "joint"
@@ -1980,6 +2155,7 @@ source = "NEW 2026-11-29 rec06_long_global.py (decision RC2). A measure of its o
 
 [[stage]]
 id = "rec_units"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "RECURRENCE 7, units of the within-locus stratum (RC5): the composite units of the architecture layer as locus_id, unit_id, start0, end (every unit row; none selected on a class or a status)"
 scope = "joint"
@@ -2006,6 +2182,7 @@ source = "NEW 2026-11-29 rec07_order_groups.py (decision RC5, author revision: p
 
 [[stage]]
 id = "rec_assemble"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "RECURRENCE 5: evidence status of every locus x level and pair x index, graph of supported relations, promoted table"
 scope = "joint"
@@ -2022,6 +2199,7 @@ source = "rec05_assemble.py; levels per locus: local, global, dispersed, local_i
 
 [[stage]]
 id = "grec"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "GATE grec: controls inside the limits per measure (5 profile levels); one status per locus x level and pair x index; no absence without power; only SUPPORTED rows promoted; token md5; orientation label; every checkpoint closed"
 scope = "joint"
@@ -2103,6 +2281,7 @@ source = "NEW 2026-11-30 (lane F6; spec 5). Unit = locus x E family (copies are 
 
 [[stage]]
 id = "gnonb"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"
 title = "Check gnonb of the non-B lane: schema, coverage rows, no base twice, one parameter set, validation recomputed, nothing above SUPPORTED_PROVISIONAL"
 scope = "joint"
@@ -2117,6 +2296,7 @@ source = "NEW 2026-11-30 nonb_gates.py (Gate class imported from gates_v50.py; t
 
 [[stage]]
 id = "nonb_deep"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"
 title = "OPTIONAL NON-B DEEP tier: ViennaRNA MFE with DNA parameters for SELECTED candidates (model, temperature and sodium on every row)"
 scope = "joint"
@@ -2129,6 +2309,7 @@ source = "NEW 2026-11-30 (lane F6; spec 2.6). Opt-in: the candidates are named o
 
 [[stage]]
 id = "nonb_examples"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"
 title = "OPTIONAL NON-B example figures for selected junction windows (PNG + SVG; descriptive, caption `predicted, not confirmed`)"
 scope = "joint"
@@ -2186,6 +2367,7 @@ source = "NEW 2026-11-30 (lane WIRING; RC4 items B2, B3; RC9 item 9). rec03_toke
 
 [[stage]]
 id = "rec_crosswalk_C"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "9 REJOIN of the two ways, matrices, numbers"
 title = "RECURRENCE phase C, crosswalk: local family -> global family of the cross-species library for the two genomes of the pair (family level, status assigned or new; everything left out is listed)"
 scope = "pair"
@@ -2287,6 +2469,7 @@ source = "NEW 2026-12-01 (lane DRIVERREQ). gates_rec.py grec --phase C on the fo
 
 [[stage]]
 id = "v48_layers"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Hand-run v4.8 layers: patterns P1 P3 P4 P5 P8 P9, versions, letter trees, loss audit, levels figures"
 scope = "joint"
@@ -2296,6 +2479,7 @@ reason = "no v4.9 / v4.9b output exists; dated folder names are constants in the
 
 [[stage]]
 id = "rdna5s_classify"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "5S: class of every 5S-bearing family, array and 5S segment (5S rDNA array with canonical / divergent gene, satellite with a 5S fragment, 5S gene in part of the copies, counted only); a label layer, no copy or family changed"
 scope = "joint"
@@ -2309,6 +2493,7 @@ reason = "NEW STAGE BLOCK 2026-11-30 (lane WIRING; recheck A1: 'no stage for rdn
 
 [[stage]]
 id = "step54"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Step 54: insertion discovery and family classification (tables read by 59c and 59e)"
 scope = "joint"
@@ -2317,6 +2502,7 @@ reason = "input of record at settings [paths] step54. It cannot run as shipped: 
 
 [[stage]]
 id = "manuscript_reports"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Manuscript tables and figures (200 statements)"
 scope = "joint"
@@ -2328,6 +2514,7 @@ reason = "docs/MANUSCRIPT_COVERAGE.tsv: 33 statements are produced by a chain st
 # docs/SPEC_ambiguity_ablation_v5.0.md). Report-only, off by default: every threshold is a proposal for the author.
 [[stage]]
 id = "amb_selftest"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Ambiguity rule: self-test with NEG- (shuffled / random labels) and POS- (synthetic known-answer) controls"
 scope = "global"
@@ -2356,6 +2543,7 @@ reason = "report-only; thresholds are proposals for the author (TOL_EQ, SEP_MIN,
 
 [[stage]]
 id = "amb_levels"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Ambiguity report: letter cut (90 %), family gap cut, 75 % family cut (flag)"
 scope = "genome"
@@ -2369,6 +2557,7 @@ reason = "report-only; thresholds are proposals (LET_BAND, LET_WIN, LET_GAP_MIN,
 
 [[stage]]
 id = "amb_clusters"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Ambiguity report: number of sequence clusters K (step 55)"
 scope = "joint"
@@ -2382,6 +2571,7 @@ reason = "report-only; reads the K table that 55c already writes. Only the resam
 
 [[stage]]
 id = "abl_evidence_state"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "10 optional stages, decisions, layers outside the chain"
 title = "Architecture classes: evidence state per locus (supported / descriptive_pending / unresolved), class margin, boundary stability"
 scope = "joint"
@@ -2409,6 +2599,7 @@ reason = "report-only; no class is reassigned and no simulated junction is count
 
 [[stage]]
 id = "retired_famnew_blast"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "11 retired (kept in the tree or the retired zip, never run)"
 title = "famnew BLAST families (wsl_famnew.sh, famnew.py assign / apply, double_fa.py)"
 scope = "joint"
@@ -2417,6 +2608,7 @@ reason = "its families were replaced at defs5 and read by nothing afterwards; on
 
 [[stage]]
 id = "retired_drivers"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "11 retired (kept in the tree or the retired zip, never run)"
 title = "Shell drivers: run_all.sh (v4.5), run_fresh_v48.sh, wsl_03*.sh, run_all_v49.sh, run_definitions.sh, run_chain_fresh.sh, run_after_chain.sh, run_architecture.sh, preflight_v49b.sh, gates_v49b.py"
 scope = "global"
@@ -2425,6 +2617,7 @@ reason = "replaced by this file + code/satchain_v5.py (their commands are the cm
 
 [[stage]]
 id = "retired_v45_steps"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "11 retired (kept in the tree or the retired zip, never run)"
 title = "v4.5 steps: 03 (old), 04-07, 09, 11-13, 15-19, 21, 23, 25, 27-34, 37-39, 41, 44, 45, 47, 48, label HOR screens 05 / 06 / 30 / 47"
 scope = "global"
@@ -2476,6 +2669,7 @@ source = "NEW STAGE 2026-11-29 (F-C01 lane F9; decisions PR1 / XS2 both represen
 
 [[stage]]
 id = "gxsp"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
 title = "GATE gxsp: CROSS-SPECIES COMPLETENESS: every local family has exactly one state; ids only where the state carries one, all PROVISIONAL; no id is required"
 scope = "joint"
@@ -2490,6 +2684,7 @@ source = "NEW; 2026-12-02 (lane L23): code/gates_core_xsp.py"
 
 [[stage]]
 id = "xsp_te_link"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
 title = "TE library link: satellite families against the joint TE library (mapping table only)"
 scope = "joint"
@@ -2531,6 +2726,7 @@ source = "NEW 2026-12-02 (lane L23). Streams the locus table"
 
 [[stage]]
 id = "release_manifest"
+memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
 title = "RELEASE MANIFEST: every layer RUN / NOT_RUN / FAILED / PARTIAL_BUDGET; annotation completeness and cross-species classification completeness as two separate values"
 scope = "joint"

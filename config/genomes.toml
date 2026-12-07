@@ -12,6 +12,12 @@
 #   arrays_sat_pinned, arrays_new_pinned, scan57_pinned, intervals36_pinned, library04_pinned   INPUTS OF RECORD (pinned, md5 in inputs/INPUTS_MD5.txt).
 #                                                  A genome without them gets them from the upstream stages (up01 > up02, scan57 > 58 > 58b > 58c).
 #   seeds                                          step-03 detector seed units ("" or absent = step 03 without seeds)
+#   seeds_detector                                 NEW RUNS (2026-12-04, stage seeds_build): the detector scan of the run, "{run}/epath/detector/detector_scan_<id>.tsv.gz".
+#                                                  With it, set seeds = "{run}/seeds/<id>/seeds_built.tsv": the seed table is built from the detector scan and the
+#                                                  02 array tables of THIS run (rules: settings.toml [seed_build]). Leave the key out to switch the stage off (any value switches it on).
+#   seeds_source                                   an OLDER seed table to re-key by coordinate (stage seeds_rekey, then seeds = "{run}/seeds/<id>/seeds_rekeyed.tsv").
+#                                                  Superseded by seeds_detector for new runs: rekeying gives a stretch to the smallest containing array only. Set one of the two, not both.
+#                                                  Gar and Mac below keep the pinned v4.9 table, which belongs to their pinned 02 tables (same array ids).
 #   hmm56_params                                   fixed step-56 HMM parameters (absent = trained on this run)
 #   names_prev                                     definitions of the previous release whose family names are kept where the sequence is the same
 #   v45_out, telomere_blocks, rdna45s_hits         older tables still read by the benchmark, IGV and ideogram stages
@@ -127,6 +133,8 @@ func_dir = "D:/satchain_genomes/Cfu"
 fasta = "D:/satchain_genomes/Cfu/fClaHyb_Cfu_genome/fClaHyb_Cfu_LG.fa"
 gaps = "D:/satchain_genomes/Cfu/fClaHyb_Cfu_genome/fClaHyb_Cfu_LG.gaps.fromFASTA.bed"
 overlays = "D:/satchain_genomes/Cfu/overlays"
+seeds_detector = "{run}/epath/detector/detector_scan_Cfu.tsv.gz"     # ADDED 2026-12-04 (lane WL45 L09): step-03 seeds from the detector scan of the run (stage seeds_build)
+seeds = "{run}/seeds/Cfu/seeds_built.tsv"
 te_library = "F:/data/Siluriformes_comparative_v1.0/_TE_crossspecies_EDTA/libraries/C_fuscus.TElib.fa"   # consensuses from the OLD assembly: state this wherever it is used
 
 [genome.Cap]
@@ -142,4 +150,6 @@ func_dir = "D:/satchain_genomes/Cap"
 fasta = "D:/satchain_genomes/Cap/fClaHyb_Cap_genome/fClaHyb_Cap_LG.fa"
 gaps = "D:/satchain_genomes/Cap/fClaHyb_Cap_genome/fClaHyb_Cap_LG.gaps.fromFASTA.bed"
 overlays = "D:/satchain_genomes/Cap/overlays"
+seeds_detector = "{run}/epath/detector/detector_scan_Cap.tsv.gz"     # ADDED 2026-12-04 (lane WL45 L09): step-03 seeds from the detector scan of the run (stage seeds_build)
+seeds = "{run}/seeds/Cap/seeds_built.tsv"
 te_library = "F:/data/Siluriformes_comparative_v1.0/_TE_crossspecies_EDTA/libraries/C_apus.TElib.fa"

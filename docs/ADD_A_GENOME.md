@@ -14,12 +14,13 @@ prefix of array ids (`<id>_SAT00001`) and family names (`<id>Sat01`). Set `use =
 | `fasta`, `gaps` | everything | written by `prep_genome` (gaps = runs of N in the FASTA) or given directly. There is no default gap file |
 | `func_dir`, `prefix`, `overlays` | the catalogue | annotation folder in the standard layout (below) |
 | `species`, `assembly`, `name_abbr` | labels | |
-| `seeds`, `hmm56_params` | optional | absent: step 03 runs without seeds; the step-56 HMM is trained on the run |
+| `seeds_detector`, `seeds` | step-03 seeds | `seeds_detector = "{run}/epath/detector/detector_scan_<id>.tsv.gz"` and `seeds = "{run}/seeds/<id>/seeds_built.tsv"`: stage `seeds_build` builds the seed table from the detector scan and the 02 array tables of the run (rules in `config/settings.toml` `[seed_build]`). Both absent: step 03 runs without seeds. `seeds_source` (an older table re-keyed by stage `seeds_rekey`) is superseded for new runs |
+| `hmm56_params` | optional | absent: the step-56 HMM is trained on the run |
 | `[genome.<id>.baseline]` | optional | absent: gates make the structural checks and write INFO for each regression check |
 
 ## 2. What a FASTA alone allows
 
-`prep_genome` > `genome` > `detector` > `up01_trf` > `up02_arrays` > `scan57` > `cal58` > `new58b` > `new58c` > `s03_*` > `g03` >
+`prep_genome` > `genome` > `detector` > `up01_trf` > `up02_arrays` > `scan57` > `cal58` > `new58b` > `new58c` > `seeds_build` > `s03_*` > `g03` >
 `stage03` > `fork` > the definitions > `xsp_export` > `xsp_update` (the joint library and the family x species matrix) > `e_scan`.
 `cal58` and `new58b` read the TE and TRF annotation for their null: without it, give the annotation first or leave the new set out.
 

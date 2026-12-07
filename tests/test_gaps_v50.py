@@ -86,7 +86,8 @@ def main():
 
     # ---- 4 59e: no interruption across a gap (the function text of the script; stub annotation tracks)
     ns = dict(collections=collections, bisect=bisect, GAPS=G, intr=collections.defaultdict(dict), te={}, kte={}, other={k: {} for k in ('exon_CDS', 'gene', 'ncRNA', 'SSR')}, TEML={}, KML={},
-              OML={k: {} for k in ('exon_CDS', 'gene', 'ncRNA', 'SSR')}, G='T', MINLEN=500, OWN=0.8, FAM=lambda r: r['family'], AID=lambda r: r['array_id'])
+              OML={k: {} for k in ('exon_CDS', 'gene', 'ncRNA', 'SSR')}, G='T', MINLEN=500, OWN=0.8, FAM=lambda r: r['family'], AID=lambda r: r['array_id'],
+              H54=__import__('step54_hist'), S54=dict(known={}, spans={}, searched=None))      # 2026-12-04 (lane WL45 L13): classify() also writes the two report-only columns of the v4.5 insertion set (empty set here)
     functions_of('59e_interruptions.py', ('own', 'maxlen', 'cover', 'classify'), ns); cl = ns['classify']
     R = lambda rid, s, e, c='c': dict(run_id=rid, chrom=c, start0=str(s), end=str(e), family='F', array_id='A')
     assert cl(R('a', 500, 900), R('b', 1300, 1700), 0.5, '0.3', 50000) == 'refused'                      # (a) N interval between two runs

@@ -298,6 +298,10 @@ def interruption(c, a, b, left_strand, T, I59):
     else: cls = 'unannotated'
     d['class'] = cls; d['class_source'] = 'gap bed' if gaps else ('59e' if k59 else 'this script (EDTA cover)'); d['has_gap'] = int(bool(gaps))
     d['class_59e'] = k59['class'] if k59 else ''; d['top_TE_label_59e'] = k59['top_TE_label'] if k59 else ''
+    # 2026-12-04 (lane WL45 L13; WL45.PENDING.STEP54_REPORT_ONLY): the class of an interruption above comes from the 59e column `class`, which since
+    # this date is computed without the step-54 tables (the v4.5 insertion set). What those tables said is carried as HISTORY only: it is in the
+    # detail text of the interruption feature and never in class, label or the feature strings.
+    d['hist_v45_step54_class'] = (k59.get('hist_v45_step54_class') or '') if k59 else ''; d['hist_v45_step54_coverage'] = (k59.get('hist_v45_step54_coverage') or '') if k59 else ''
     sub = []                                                            # fine level
     for x, y in gaps: sub.append([x, y, 'GAP', 'assembly_gap', '', '.'])
     special = merge_feats([(x, y, 'RTE_LINE', s) for x, y, s in d['_rte']], TH['MERGE_SUB_BP']) + merge_feats([(x, y, 'insert_6kb', s) for x, y, s in d['_ins']], TH['MERGE_SUB_BP'])
@@ -404,6 +408,20 @@ def process(G, a):
     p = a.v46_types.replace('{G}', G)
     if p and not os.path.exists(p): sys.exit(f'--v46-types {p} does not exist: before 2026-11-29 a missing file was read as an empty table without a word. Give the right path, or --v46-types "" to run without the v4.6 array types (the columns then stay empty, on purpose)')
     old_typ = {r['array_id']: r for r in rd(p)} if p else {}
+    # 2026-12-04 (lane WL45 L13; author decision WL45.PENDING.COORD_JOIN). The two v4.6 tables are HISTORY, keyed by v4.6 array ids. Before, a
+    # locus of the run was joined to them by its id (old_typ.get(k), old_idx.get(k)); ids are numbered again in every run, so an id could name
+    # another place (lane WL45 L11, F06). Now a locus is joined to the v4.6 type table by COORDINATES (coord_crosswalk: exact / partial / split /
+    # merged / ambiguous / unmatched) and reaches the Fig 1D index through the v4.6 id found that way (the index has no coordinates; both v4.6
+    # tables share the v4.6 ids). Purpose: the v4.6 call beside the class of the run, in the columns v46_* / hist_v46_*. Effect on the run:
+    # none: classify() has run before these columns are filled and reads none of them.
+    import coord_crosswalk as XW
+    XWL = XW.crosswalk([(k, loci[k][0]['chrom'], loci[k][0]['start0'], loci[k][-1]['end']) for k in sel],
+                       [(r['array_id'], r['chrom'], int(float(r['lo'])), int(float(r['hi']))) for r in old_typ.values() if r.get('lo') not in (None, '') and r.get('hi') not in (None, '')])
+    if old_typ: log(G, f'v4.6 array types joined by coordinates (history): {len(XWL)} loci: {XW.counts(XWL)}')
+    old_of = {k: XW.single(v) for k, v in XWL.items()}                 # locus of the run -> the ONE v4.6 array id a value may be read from
+    now_of = collections.defaultdict(list)                             # v4.6 array id -> loci of the run that overlap it
+    for k, v in XWL.items():
+        for oid in v['old_ids']: now_of[oid].append(k)
     fa = None if a.no_kmer else Fasta(satpaths.genome_fasta(a.func, G))
 
     def run_info(r):
@@ -455,7 +473,7 @@ def process(G, a):
                         xi = run_info(x); d['_sub'].append([x['start0'], x['end'], 'SATN', xi['sub'] or x['family'], x['family'], xi['strand'], f"tandem_share={xi['tandem']};n_classes={xi['n_cls']};copies={xi['n_copies']};minority={xi['minor']}"])
                 d['_sub'].sort(key=lambda z: (z[0], z[1])); ints.append(d)
                 coarse.append(dict(kind='INT', start0=d['start0'], end=d['end'], label=d['class'], sublabel=d['top_TE_class'] + '|' + d['top_TE_name'], strand=d['top_TE_strand'], rel_strand=d['top_TE_rel'],
-                                   minor='', detail=f"TE_frac={d['TE_frac']};RTE_bp={d['rte_bp']};RTE_strand={d['rte_strand']};insert_bp={d['ins_bp']};class_source={d['class_source']};top_TE_label_59e={d['top_TE_label_59e']}", _int=d))
+                                   minor='', detail=f"TE_frac={d['TE_frac']};RTE_bp={d['rte_bp']};RTE_strand={d['rte_strand']};insert_bp={d['ins_bp']};class_source={d['class_source']};top_TE_label_59e={d['top_TE_label_59e']};hist_v45_step54_class={d['hist_v45_step54_class'] or 'none'};hist_v45_step54_coverage={d['hist_v45_step54_coverage'] or 'NA'}", _int=d))
         # interruptions between runs of the dominant family = composite units
         dr = [r for r in runs if r['family'] == dom]; units = []
         for i in range(len(dr) - 1):
@@ -528,10 +546,11 @@ def process(G, a):
                  ror_flag=';'.join(sorted(set(r['cen_candidate_ror'] for r in runs))), _int_bp=int_bp, _unit_bp=ulen, _sim=sim)
         cl, path, mg, nb = classify(m, TH); m.update(arch_class=cl, class_name=NAMES[cl], rule_path=path, margin=round(mg, 3), nearest_boundary=nb, borderline=int(mg < TH['BORDER']))
         m['class_v46rule'] = classify_v46rule(m)
-        o = old_typ.get(k); oi = old_idx.get(k); v46 = ''
+        ko = old_of.get(k); o = old_typ.get(ko) if ko else None; oi = old_idx.get(ko) if ko else None; v46 = ''      # 2026-12-04: by coordinates (was old_typ.get(k), old_idx.get(k): by id)
         if oi is not None:
             v46 = 'G' if oi['name'].startswith('gene_array') else ('R' if int(oi['runs']) == 1 else (V46.get(o['type_R8'], '?') if o else '?'))
         elif o: v46 = V46.get(o['type_R8'], '?')
+        m.update(hist_v46_array_id=';'.join(XWL[k]['old_ids']) if k in XWL else '', hist_v46_crosswalk=(XWL[k]['status'] if k in XWL else '') if old_typ else '')
         m.update(v46_call=v46, v46_source='Fig 1D index + array_types_rlvl2' if oi is not None else ('array_types_rlvl2' if o else ''), v46_runs=(oi or o or {}).get('runs', ''),
                  v46_rel_span=(o or {}).get('rel_span', ''), v46_int_per_100kb=(o or {}).get('int_per_100kb', ''), v46_top_unit_cov=(o or {}).get('top_unit_cov', ''), v46_family=(oi or o or {}).get('family', ''))
         LOC.append(m)
@@ -562,10 +581,14 @@ def process(G, a):
         if a.only and c not in a.only: continue
         k = cenloc.get(c); m = next((x for x in LOC if x['locus_id'] == k), None); oi = next((r for r in old_idx.values() if r['chrom'] == c), None); o = old_typ.get(oi['array_id']) if oi else None
         v46 = ('G' if oi['name'].startswith('gene_array') else ('R' if int(oi['runs']) == 1 else (V46.get(o['type_R8'], '?') if o else '?'))) if oi else '-'
-        mo = next((x for x in LOC if oi and x['locus_id'] == oi['array_id']), None)
+        # 2026-12-04 (WL45.PENDING.COORD_JOIN): the v4.6 Fig 1D array of this chromosome is placed in the run by COORDINATES (through the v4.6 type table),
+        # not by its id. same_locus_as_v46 = the candidate locus of the run maps one-to-one (exact / partial) to that v4.6 array; class_of_v46_array_now =
+        # class of the run locus (loci, ';'-joined) that overlaps the v4.6 array. Before: both by id equality. History columns; nothing is classified with them.
+        now = [x for x in LOC if oi and x['locus_id'] in now_of.get(oi['array_id'], ())]; xk = XWL.get(k) if k else None
         CHR.append(dict(genome=G, chrom=c, candidate_centromere_interval=f"{cen[c]['cen_start0']}-{cen[c]['cen_end']}", locus_id=k or '', arch_class=m['arch_class'] if m else '-', class_name=NAMES[m['arch_class'] if m else '-'],
                         margin=m['margin'] if m else '', borderline=m['borderline'] if m else '', nearest_boundary=m['nearest_boundary'] if m else '', class_v46rule_on_these_runs=m['class_v46rule'] if m else '-',
-                        v46_array=oi['array_id'] if oi else '', v46_call=v46, same_locus_as_v46=int(bool(oi) and oi['array_id'] == k), class_of_v46_array_now=mo['arch_class'] if mo else '',
+                        v46_array=oi['array_id'] if oi else '', v46_call=v46, same_locus_as_v46=int(bool(oi) and bool(xk) and xk['status'] in ('exact', 'partial') and xk['old_ids'] == [oi['array_id']]),
+                        class_of_v46_array_now=';'.join(x['arch_class'] for x in now), hist_v46_crosswalk=xk['status'] if xk and old_typ else '', hist_v46_loci_now=';'.join(x['locus_id'] for x in now),
                         agrees=int((m['arch_class'] if m else '-') == v46),
                         dominant_family=m['dominant_family'] if m else '', v46_family=oi['family'] if oi else '', n_runs=m['n_runs'] if m else 0, n_runs_eff=m['n_runs_eff'] if m else 0, v46_runs=oi['runs'] if oi else '', rel_span=m['rel_span'] if m else '',
                         v46_rel_span=o['rel_span'] if o else '', int_per_100kb=m['int_per_100kb'] if m else '', v46_int_per_100kb=o['int_per_100kb'] if o else '', gene_share=m['gene_share'] if m else '',
@@ -614,8 +637,9 @@ LOC_COLS = ['genome', 'locus_id', 'chrom', 'start0', 'end', 'span_bp', 'arch_cla
             'unit_bp_mode', 'unit_scale', 'mean_identity', 'top_unit_cov', 'strand_major', 'strand_minor_run_share', 'n_strand_switches', 'n_interruptions', 'int_per_100kb', 'n_assembly_gaps', 'n_nested_runs',
             'int_classes', 'n_units', 'unit_bp_median', 'unit_regularity', 'unit_bp_cv', 'period_run_starts_median', 'interruption_bp_median', 'interruption_regularity', 'same_sequence_share', 'seq_containment_median', 'recurrent_spacer', 'top_TE', 'top_TE_rel_strand', 'same_te_share',
             'n_units_with_RTE', 'RTE_share', 'RTE_same_orientation_share', 'RTE_rel_strand', 'units_type_I', 'units_type_II', 'units_type_none',
-            'v46_runs', 'v46_rel_span', 'v46_int_per_100kb', 'v46_top_unit_cov', 'v46_family']
-FEAT_COLS = ['genome', 'locus_id', 'chrom', 'order', 'level', 'kind', 'start0', 'end', 'bp', 'label', 'sublabel', 'strand', 'rel_strand', 'minority_strand_share', 'detail']
+            'v46_runs', 'v46_rel_span', 'v46_int_per_100kb', 'v46_top_unit_cov', 'v46_family',
+            'hist_v46_array_id', 'hist_v46_crosswalk']      # ADDED at the end 2026-12-04 (WL45.PENDING.COORD_JOIN): the v4.6 array(s) at the coordinates of the locus and the crosswalk status; every v46_* column is history
+FEAT_COLS =['genome', 'locus_id', 'chrom', 'order', 'level', 'kind', 'start0', 'end', 'bp', 'label', 'sublabel', 'strand', 'rel_strand', 'minority_strand_share', 'detail']
 UNIT_COLS = ['genome', 'locus_id', 'locus_class', 'chrom', 'unit_index', 'family', 'unit_start0', 'unit_end', 'unit_bp', 'sat_bp', 'interruption_bp', 'other_run_bp', 'has_gap', 'sat_strand', 'next_sat_strand',
              'int_class', 'top_TE', 'top_TE_rel', 'TE_frac', 'RTE_bp', 'RTE_rel', 'insert_bp', 'insert_rel', 'unit_type', 'seq_containment', 'seq_rel', 'is_reference_interruption']
 

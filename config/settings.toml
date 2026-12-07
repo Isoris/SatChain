@@ -1,4 +1,7 @@
 # config/settings.toml -- SatChain v5.0 (2026-11-25): run root, shared inputs, switches. Read by code/satchain_v5.py and code/sc5.py.
+# 2026-12-04, lane WL45 L01 (author decision of 4 Dec 2026: "option 1"): section [g03_config_rules] added; no other value changed.
+# 2026-12-04, lane WL45 L09 (author decision WL45.SEEDS.TARGETED_S03): section [seed_build] added; no other value changed.
+# 2026-12-04, lane WL45 L13 (author decision WL45.RESTART.SCOPE): section [s03_patch] added; no other value changed.
 
 [python]
 cmd = "python -B -P -X utf8"        # -B: no __pycache__ (F: has 1 MB clusters); -P: script folder not forced on the path. No -E: the driver
@@ -32,7 +35,7 @@ insert_hits = "F:/data/satellite_FISH/LTR_MacSat03_2026-10-22/insert/{G}.insert_
 v46_index = "F:/data/satellite_FISH/LTR_MacSat03_2026-10-22/figure/diagnostics/centromeres/index.tsv"
 assembly_exclude_bed = "F:/data/manuscript_ready/_assembly/known_assembly_duplicates_2026-10-31.bed"     # ADDED 2026-11-29: assembly intervals the final tables exclude (Gar LG15 copy of LG03: N in v1.0.1; Mac LG15 copy of LG11: NOT masked yet, so this BED is what keeps it out)
 v46_types = "F:/data/SatChain_classify/benchmarks/array_definition_2026-10-27/array_types_rlvl2_{G}.tsv"     # FIXED 2026-11-29: the old path (F:/data/SatChain/benchmarks/...) does not exist and the table was read as empty
-rdna5s_l02 = "D:/5S_kmer_pilot_2026-11-28/L02_5S_by_satDNA_family/RESULTS"   # ADDED 2026-11-30 (lane WIRING): tables of the 5S lane (T02 / T03 / T04) that code/rdna5s_classify.py reads (stage rdna5s_classify, state decision). They were made on the families of the v4.9 run: a de novo run needs that scan again before the stage can be switched on
+rdna5s_l02 = "D:/5S_kmer_pilot_2026-11-28/L07_5S_rescan_v500_2026-12-06/RESULTS"   # 6 Dec 2026: L07 rescan on the v5.0.0 families (selftest PASS, controls as L02); was L02 (v4.9 families).   # ADDED 2026-11-30 (lane WIRING): tables of the 5S lane (T02 / T03 / T04) that code/rdna5s_classify.py reads (stage rdna5s_classify, state decision). They were made on the families of the v4.9 run: a de novo run needs that scan again before the stage can be switched on
 te_joint_library = "D:/TE_joint_library_2026-11-23"                    # existing joint TE library (four EDTA libraries); linked, never rebuilt here
 levels_table = "{root}/docs/levels/SatChain_levels.tsv"                  # the author's key table of levels (moved into the tree from the v4.8 tree)
 # previous releases, read only: version comparisons and the naming continuity
@@ -58,6 +61,56 @@ counterfactual_dir = "{run}/g03cf/{g}"
 edge_bp = 5000                      # longest unmasked piece at a mask edge that the mask accounts for (one step of the 02 grid)
 min_reciprocal_overlap = 0.5
 prev_fasta = { Gar = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Gar/fClaHyb_Gar_genome/fClaHyb_Gar_LG.fa", Mac = "F:/data/fClaHyb_func_annotation_v1.0/fClaHyb_Mac/fClaHyb_Mac_genome/fClaHyb_Mac_LG.fa" }     # FASTA of the baseline scan (config/genomes.toml fasta): the replay of the baseline scan
+
+[g03_config_rules]
+# ADDED 2026-12-04 (lane WL45 L01; author decision of 4 Dec 2026: "option 1"). Read by code/g03_config_rules.py only (gate g03 and the gates
+# after it); stage g03cf does not read this section. It takes pilot_rerun and masked_min_covered_ratio and nothing else: no rule is switched on or off here (another key raises).
+# pilot_rerun = folders of step-03 outputs made with the step-03 configuration of the run (the rerun control g03_pilot_rerun). The gate takes a
+# folder only when its CODE_MD5.txt and the 'step-03 switches:' line of its 03.log equal the SWITCHES file of the run; every array of the folder,
+# matched by coordinates, must then give the tiles and reduction rows of the run. Here: the port of configuration L by lane L25 (3 Dec 2026).
+# Round 2, 2026-12-04 (verifier conditions F1-F4): a folder must also match OPTIONS and the seed md5 (when it records one) and must not have
+# used a cache of decomposition rows. L_port/Gar_complex (Gar_SAT01022) and L_port/Mac_complex (Mac_SAT01278, Mac_SAT01420) took every
+# decomposition row from the pilot cache (03_profile.tsv: 15 of 15 and 34 of 34 calls) and are NOT listed.
+# Round 3, 2026-12-04 (author decision WL45.G03 MAC_PILOT): Mac_SAT01278 and Mac_SAT01420 (frozen pilot arrays Mac_SAT01280 and Mac_SAT01422)
+# were rerun without a cache, with the code, switches, OPTIONS, seed table and v1.0.2 FASTA of the run: L03_mac_pilot_rerun/Mac_complex_nocache.
+pilot_rerun = { Gar = ["F:/data/_WL_SatChain_v50_closure_2026-11-29/L25_adopt_config_L/RESULTS/L_port/Gar"], Mac = ["F:/data/_WL_SatChain_v50_closure_2026-11-29/L25_adopt_config_L/RESULTS/L_port/Mac", "D:/_WL_g03_configL_rules_2026-12-04/L03_mac_pilot_rerun/Mac_complex_nocache"] }
+# masked_min_covered_ratio: numeric bound of part (e) of the rule tracts_masked (bp covered by run tiles outside the tract regions >= this x the
+# baseline's). A bound, not a switch: the rule cannot be turned off here.
+masked_min_covered_ratio = 0.90
+
+[seed_build]
+# ADDED 2026-12-04 (lane WL45 L09; author decision WL45.SEEDS.TARGETED_S03 of 4 Dec 2026). Read by code/seed_build.py only (stage seeds_build:
+# the step-03 seed table of a run, built from the detector scan of that run). Every key is required and no other key is accepted.
+# The values are those of the inline builder of 21 Nov 2026 that wrote the v4.9 seed tables (reconstruction: lane WL45 L08); with them
+# the module writes those tables byte for byte (tests/test_seed_build.py). A change here changes the seed table and therefore step 03.
+min_primitive_bp = 10               # detector stretch kept when its primitive period is >= this (bp)
+min_copies = 5                      # ... and it has >= this many copies
+min_stretch_bp = 300                # ... and it is >= this long (bp)
+min_adj_copy_identity = 80          # ... and its adjacent-copy identity is >= this (%)
+motif_max_bp = 6                    # the unit is tested against motifs of 1..this bp
+max_motif_share = 0.85              # ... and dropped when the best share of positions equal to the base p positions later is >= this
+dedup_length_tolerance = 0.05       # per array: a unit is the same as a kept unit when the lengths differ by <= this fraction of the kept unit
+dedup_min_circular_identity = 85    # ... and the circular identity (edlib, unit in the doubled kept unit) is >= this (%)
+unit_bp_min = 10                    # rows written: unit length from this
+unit_bp_max = 99                    # ... to this (bp), applied after the per-array rule
+stretch_seq_max_bp = 3000           # stretch_seq = the first bp of the stretch, at most this many
+
+[s03_patch]
+# ADDED 2026-12-04 (lane WL45 L13; author decision WL45.RESTART.SCOPE of 4 Dec 2026). Read by code/satchain_v5.py (run_roots only), code/s03_patch.py
+# and code/g03patch.py; by no stage before step 03 (the section name is in no module those stages load, so their finished units stay valid).
+# Every key is required and no other key is accepted.
+# run_roots: the run roots in which step 03 is PATCHED: the arrays whose seed list in the table step 03 read differs from a fresh build
+# (code/seed_build.py on the detector scan of the run) are recomputed and spliced with the untouched rows of every other array into
+# <run>/s03_patched (stages s03_patch_plan > s03_patch_run > s03_patch, gate g03patch). For such a run the driver gives {s03dir} = <run>/s03_patched to
+# every stage after step 03; for every other run {s03dir} = <run>/s03_pristine and the four stages have no unit. [] = no run is patched.
+# The patch belongs to the RUN ROOT (the cfg L run of 3 Dec 2026 used the re-keyed v4.9 table); no [genome.<G>] table is edited for it.
+run_roots = ["D:/satchain_v5.0_run_v1.0.2_cfgL_2026-12-03"]
+control_arrays_per_genome = 24      # gate g03patch: UNAFFECTED arrays recomputed with the seed table step 03 used; every table must give the pristine rows (20-30)
+control_share_main_set = 0.667      # ... this share of them from the main set (existing), the rest from the new set
+control_wall_max_s = 30             # ... an array enters the strata when its wall time in the pristine 03_profile.tsv is <= this (s)
+control_large_wall_max_s = 150      # ... plus the one array of the main set with the largest wall time <= this (s)
+repeat_arrays_per_genome = 3        # gate g03patch: affected arrays computed twice with the fresh table; both computations must give the same rows (2-3)
+repeat_wall_max_s = 60              # ... chosen among the affected arrays with a pristine wall time <= this (s)
 
 [gates]
 # Gate items the author accepts for this run although they fail (written FAIL(ACCEPTED), with the reason, in the gate log and JSON).
@@ -131,7 +184,7 @@ min_link_share = 0.5
 ambig_margin = 2.0
 max_candidates = 40
 # ADDED 2026-11-27 (author's decision after the xsp stress test): the COLLINEAR reading, an added edge reading next to edge_type.
-# PROVISIONAL: these thresholds were chosen on the planted cases of 2026-11-27 (D:/satchain_v5.0_tests_2026-11-25/xsp_stress); the library
+# PROVISIONAL: these thresholds were chosen on the planted cases of 2026-11-27 (E:/satchain_v5.0_tests_2026-11-25/xsp_stress; moved from D: on 2026-12-05); the library
 # writes their out-of-sample check in xsp_method_validation.tsv. They do not change edge_type or the global ids of the standard reading.
 id_edge_reading = "standard"               # which reading assigns global_id: "standard" (edge_type, default) or "collinear" (edge_type_collinear)
 collinear_k = 9                            # anchor k-mer for the collinear chain and Kendall tau

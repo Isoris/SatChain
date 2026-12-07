@@ -22,7 +22,9 @@ LABEL OF RECORD (2026-11-10, author choices A-E, docs/decisions/CLASSIFICATION_C
   pass 1 (no --unit-content): element_class = the 59b label (as in v4.7); 59d then gives family_v46; 59g reads this pass-1 catalogue
           (its 59b label from element_class_59b) and writes the unit-content decision per family_v46.
   pass 2 (--unit-content <59g dir> --hand-decisions docs/decisions/hand_decisions.tsv --family-v46-from <pass-1 catalogue>):
-          same runs (checked: every run must be in the pass-1 catalogue), element_class from the hand decision, else the 59g decision,
+          same runs (checked: every run must be in the pass-1 catalogue), element_class from the hand decision WHEN THE 59g EVIDENCE OF THIS
+          RUN SUPPORTS IT (2026-12-04, WL45.MACSAT06.EVIDENCE: classify_rules.hand_check; columns hand_decision_check agree / disagree /
+          no-evidence, hand_decision_applied, hand_decision_evidence; table 59_hand_decision_check_<G>.tsv; gate gcat), else the 59g decision,
           else (family without a 59g row) the 59b label; column label_source says which. Mapping (classify_rules.label_of_record):
           gene_array -> gene_array:<class>; satellite and gene_derived_satellite -> satellite (choice B: column sequence_origin =
           5S-derived / tRNA-derived / none); unresolved -> 'unresolved' (choice C: causes A and C, column unresolved_cause; outside
@@ -57,7 +59,7 @@ for k in ('G', 'OUT', 'H', 'N03', 'HN', 'FAMNEW', 'CLUS', 'FUNC', 'FA', 'DEST'):
 ap.add_argument('--overlays', default=''); ap.add_argument('--carry-new', default=''); ap.add_argument('--validated-name', default='56_runs_validated_q0.9.bed')
 ap.add_argument('--gene-cut', type=float, default=0.7); ap.add_argument('--unit-cut', type=float, default=0.5)
 ap.add_argument('--unit-content', default='', help='59g table (file, or folder holding 59g_unit_content_<G>.tsv): pass 2, label of record = 59g decision')
-ap.add_argument('--hand-decisions', default='', help='docs/decisions/hand_decisions.tsv: author decisions, override the 59g label (pass 2)')
+ap.add_argument('--hand-decisions', default='', help='docs/decisions/hand_decisions.tsv: author decisions (pass 2). Since 2026-12-04 (WL45.MACSAT06.EVIDENCE) a decision overrides the 59g label only when the 59g evidence of THIS run supports it (classify_rules.hand_check); the result is in 59_hand_decision_check_<G>.tsv and three catalogue columns')
 ap.add_argument('--family-v46-from', default='', help='pass-1 catalogue after 59d (59_catalogue_<G>.tsv): maps each run to family_v46, the id 59g is keyed on')
 ap.add_argument('--sine-bed', default='', help='OPTIONAL (2026-11-29): BED of SINE copies (chrom, start, end; e.g. the SINE_5S annotation of the 5S lane). Without it sine_context = NOT_TESTED')
 a = ap.parse_args(); G, OUT, H, N03, HN, FAMNEW, CLUS, FUNC, FA, DEST = [getattr(a, k) for k in ('G', 'OUT', 'H', 'N03', 'HN', 'FAMNEW', 'CLUS', 'FUNC', 'FA', 'DEST')]
@@ -290,14 +292,21 @@ if FV46:
 for r in rows:
     if not FV46:
         r.update(element_class=r['element_class_59b'], label_source='59b', unit_content_rule='NA', hand_decision='none', unresolved_cause='none',
-                 sequence_origin='not_assessed', unit_subtype='not_assessed', unit_te_frac='NA')
+                 sequence_origin='not_assessed', unit_subtype='not_assessed', unit_te_frac='NA', hand_decision_check='none', hand_decision_applied='na', hand_decision_evidence='na')
         continue
     fv = r['family_v46']; g = UC.get(fv); h = HAND.get(fv); b = fam59b[fv]
-    if h: lab, src = h['hand_decision'], 'hand_decision'
+    # 2026-12-04 (lane WL45 L13; author decision WL45.MACSAT06.EVIDENCE). A hand decision reaches a family of this run through its NAME (the
+    # decision was taken on a family of an older run). Until this date it overrode the label whenever the name was carried. Now it is applied
+    # only when the 59g evidence of THIS run supports it (classify_rules.hand_check: for gene_array an intact gene in the unit consensus of this
+    # run and a gene + spacer unit). agree -> applied; disagree / no-evidence -> NOT applied, the label is the 59g (or 59b) label, and the
+    # columns hand_decision_check / hand_decision_applied / hand_decision_evidence and gate gcat carry it to the author.
+    hc, hev = CR.hand_check(h['hand_decision'], g) if h else ('none', '')
+    if h and hc == 'agree': lab, src = h['hand_decision'], 'hand_decision'
     elif g: lab, src = g['unit_content_rule'], '59g'
     else: lab, src = ('gene_array' if b.startswith('gene_array') else 'satellite'), '59b_no_unit_content'
     r['element_class'] = CR.label_of_record(lab, b, g['gene_best_class'] if g else '', g.get('top_class_59b', '') if g else '')
     r['label_source'] = src; r['unit_content_rule'] = g['unit_content_rule'] if g else 'NA'; r['hand_decision'] = h['hand_decision'] if h else 'none'
+    r['hand_decision_check'] = hc; r['hand_decision_applied'] = ('yes' if hc == 'agree' else 'no') if h else 'na'; r['hand_decision_evidence'] = hev or 'na'
     r['unresolved_cause'] = ((g['unresolved_cause'] or 'NA') if g else 'NA') if r['element_class'] == 'unresolved' else 'none'
     r['sequence_origin'] = CR.sequence_origin(g['sequence_axis'], g['gene_best_class']) if g else 'not_assessed'
     r['unit_subtype'] = CR.unit_subtype(r['element_class'], g['unit_organization'] if g else '')
@@ -346,8 +355,19 @@ for r in rows: r['tier'] = tier.get(r['family'], r['element_class'].split(':')[0
 cols = ['run_id', 'subgenome', 'chrom', 'start0', 'end', 'bp', 'source', 'array_id', 'array_id_v46', 'gap_segment', 'unit_bp', 'unit_class', 'n_conf', 'n_weak', 'n_junk',
         'mean_identity_conf', 'reverse_fraction', 'run_GC', 'consensus_GC', 'G1', 'G2', 'G3', 'gates_passed', 'dominant_class', 'family', 'element_class', 'gene_flag', 'seq_cluster',
         'EDTA_overlap_fraction', 'putative_centromeric_array_L1', 'cen_candidate_ror', 'tier', 'overlap_note', 'carried_from', 'evidence',
-        'element_class_59b', 'label_source', 'unit_content_rule', 'hand_decision', 'unresolved_cause', 'sequence_origin', 'unit_subtype', 'unit_te_frac'] + (['family_v46'] if FV46 else []) + (unit_reduction.COLS if RED else []) + GC.COLS
+        'element_class_59b', 'label_source', 'unit_content_rule', 'hand_decision', 'unresolved_cause', 'sequence_origin', 'unit_subtype', 'unit_te_frac'] + (['family_v46'] if FV46 else []) + (unit_reduction.COLS if RED else []) + GC.COLS \
+       + ['hand_decision_check', 'hand_decision_applied', 'hand_decision_evidence']      # ADDED at the end 2026-12-04 (WL45.MACSAT06.EVIDENCE): agree / disagree / no-evidence / none; yes / no / na; the 59g evidence of this run
 for r in rows: r.setdefault('carried_from', 'none')
+if a.hand_decisions:      # 2026-12-04 (WL45.MACSAT06.EVIDENCE): one row per hand decision of this genome; read by gate gcat. A decision whose family name no family of this run carries is listed too.
+    with open(os.path.join(DEST, f'59_hand_decision_check_{G}.tsv'), 'w', newline='') as fh:
+        w = csv.writer(fh, delimiter='\t', lineterminator='\n')
+        w.writerow(['haplotype', 'family', 'hand_decision', 'runs', 'bp', 'check', 'applied', 'unit_content_rule_59g', 'element_class_written', 'evidence'])
+        for f, h in sorted(HAND.items()):
+            rr = [r for r in rows if r.get('family_v46') == f]
+            if not rr: w.writerow([G, f, h['hand_decision'], 0, 0, 'family-not-in-run', 'no', 'NA', 'NA', 'no family of this run carries this name']); print(f'hand decision {f} -> {h["hand_decision"]} ({G}): no family of this run carries the name; nothing applied', flush=True); continue
+            w.writerow([G, f, h['hand_decision'], len(rr), sum(r['bp'] for r in rr), rr[0]['hand_decision_check'], rr[0]['hand_decision_applied'], rr[0]['unit_content_rule'],
+                        ';'.join(sorted({r['element_class'] for r in rr})), rr[0]['hand_decision_evidence']])
+            print(f'hand decision {f} -> {h["hand_decision"]} ({G}): {rr[0]["hand_decision_check"]}; applied {rr[0]["hand_decision_applied"]}; label written {sorted({r["element_class"] for r in rr})}; {rr[0]["hand_decision_evidence"]}', flush=True)
 with open(os.path.join(DEST, f'59_catalogue_{G}.tsv'), 'w', newline='') as fh:
     w = csv.DictWriter(fh, fieldnames=cols, delimiter='\t', lineterminator='\n', extrasaction='ignore'); w.writeheader(); w.writerows(rows)
 PAL = ['31,119,180', '214,39,40', '148,103,189', '44,160,44', '255,127,14', '140,86,75', '227,119,194', '23,190,207']

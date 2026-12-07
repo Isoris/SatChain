@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """59e: interruptions between neighbouring catalogue runs of the same family (gap <= --max-gap), classified without EDTA's satellite labels.
 For each gap: EDTA features whose label is intrinsic to the flanking runs (59c intrinsic_labels at --intrinsic-cut) are ignored; the rest give
-TE coverage. Class: TE_insertion (TE >= --class-cut of the gap), missed_TE_54 (a step-54 known-TE insertion family covers >= cut),
+TE coverage. Class: TE_insertion (TE >= --class-cut of the gap) [until 2026-12-04 also missed_TE_54 (a step-54 known-TE insertion family covers
+>= cut): since WL45.PENDING.STEP54_REPORT_ONLY the step-54 tables = the v4.5 insertion set are REPORT ONLY, columns hist_v45_step54_frac,
+hist_v45_step54_class, hist_v45_step54_coverage (code/step54_hist.py); they do not enter the column class],
 other:exon_CDS / other:intron / other:ncRNA / other:SSR (the covering annotation type; 2026-11-01, audit C16: 'other_annotation' used to
 pool whole gene spans with exons and never loaded SSR), unannotated.
 v2 (2026-10-21): the intrinsic-label filter is per feature, not per label. An EDTA feature with a label intrinsic to the flanking runs still
@@ -60,12 +62,16 @@ for p in glob.glob(os.path.join(func_dir(FUNC, G, '_TR'), 'GMATA_SSR', f'fClaHyb
         f = l.split('\t'); other['SSR'][f[0]].append((int(f[1]), int(f[2])))
 for d in other.values():
     for v in d.values(): v.sort()
-known = {r['family'] for r in csv.DictReader(open(f'{INS}/54c_ins_families_classified.tsv'), delimiter='\t') if r['class'] == 'known_TE'}
-kte = collections.defaultdict(list)
-for r in csv.DictReader(open(f'{INS}/54b_ins_members.tsv'), delimiter='\t'):
-    if r['family'] in known and r['ins_id'].startswith(G + '|'):
-        c, se = r['ins_id'].split('|')[2].split(':'); s, e = map(int, se.split('-')); kte[c].append((s, e))
-for v in kte.values(): v.sort()
+# 2026-12-04 (lane WL45 L13; author decision WL45.PENDING.STEP54_REPORT_ONLY). The step-54 tables are the v4.5 insertion set (code/step54_hist.py):
+# made on the arrays of the v4.5 runs, by no stage of v5.0. Until this date the class of an interruption came from them in one case: an
+# interruption with EDTA TE cover below the cut and step-54 known-TE cover >= the cut got the class missed_TE_54 (before other:* and unannotated).
+# Now the column class is computed WITHOUT these tables (TE_insertion, else other:<type>, else unannotated); what the former rule gave is kept in
+# the history column hist_v45_step54_class, the cover in hist_v45_step54_frac (was missed_TE54_frac), with hist_v45_step54_coverage.
+# Effect: an interruption that was missed_TE_54 is now other:<type> or unannotated (v4.9 run: 98 of 3,179 Gar and 97 of 7,033 Mac interruptions);
+# array_architecture.py takes its interruption class from the column class, so its features no longer depend on the v4.5 insertion set.
+import step54_hist as H54
+S54 = H54.load(INS, G)
+kte = {c: [(s, e) for s, e, _ in v] for c, v in S54['known'].items()}
 
 
 def own(x, s, e):                      # whole element inside the gap: counts as TE even with an intrinsic label
@@ -114,17 +120,19 @@ def classify(a_, b, cut, icut, maxgap):
     ex = cover(other['exon_CDS'], c, s, e, ml=OML['exon_CDS']); gn = cover(other['gene'], c, s, e, ml=OML['gene'])
     nc = cover(other['ncRNA'], c, s, e, ml=OML['ncRNA']); ss = cover(other['SSR'], c, s, e, ml=OML['SSR']); intron = max(0, gn - ex)
     oth = max((('exon_CDS', ex), ('intron', intron), ('ncRNA', nc), ('SSR', ss)), key=lambda kv: kv[1])
-    cls = 'TE_insertion' if t >= cut * L else 'missed_TE_54' if k >= cut * L else f'other:{oth[0]}' if oth[1] >= cut * L else 'unannotated'
+    cls = 'TE_insertion' if t >= cut * L else f'other:{oth[0]}' if oth[1] >= cut * L else 'unannotated'      # 2026-12-04: no step-54 class (report only, see above)
+    h54 = 'missed_TE_54' if t < cut * L and k >= cut * L else ''                                               # what the rule of before 2026-12-04 gave: HISTORY column
     top = collections.Counter(); v = te.get(c, [])           # 2026-11-10 (R4): bisect window instead of a scan of the whole chromosome (same result)
     for x in v[bisect.bisect_left(v, (s - TEML.get(c, 0),)):]:
         if x[0] >= e: break
         if x[1] > s and (x[2] not in skip or own(x, s, e)): top[x[2]] += min(e, x[1]) - max(s, x[0])
     return [G, FAM(a_), a_['array_id'], b['array_id'], 'same_array' if AID(a_) == AID(b) else 'across_arrays', c, s, e, L, a_['run_id'], b['run_id'],
-            round(t / L, 3), round(k / L, 3), round(ex / L, 3), round(intron / L, 3), round(nc / L, 3), round(ss / L, 3), cls, top.most_common(1)[0][0] if top else 'none']
+            round(t / L, 3), round(k / L, 3), round(ex / L, 3), round(intron / L, 3), round(nc / L, 3), round(ss / L, 3), cls, top.most_common(1)[0][0] if top else 'none',
+            h54, H54.coverage(S54, c, s, e)]
 
 
-HDR = ['subgenome', 'family', 'array_left', 'array_right', 'array_relation', 'chrom', 'start0', 'end', 'bp', 'run_left', 'run_right', 'TE_frac', 'missed_TE54_frac', 'exon_CDS_frac',
-       'intron_frac', 'ncRNA_frac', 'SSR_frac', 'class', 'top_TE_label']
+HDR = ['subgenome', 'family', 'array_left', 'array_right', 'array_relation', 'chrom', 'start0', 'end', 'bp', 'run_left', 'run_right', 'TE_frac', 'hist_v45_step54_frac', 'exon_CDS_frac',
+       'intron_frac', 'ncRNA_frac', 'SSR_frac', 'class', 'top_TE_label', 'hist_v45_step54_class', 'hist_v45_step54_coverage']      # 2026-12-04: column 13 renamed (was missed_TE54_frac); two history columns added at the end
 # 2026-11-10 (R4): the cut is matched by value ('0.30' = '0.3'); a cut absent from 59c used to fall back silently to the smallest one.
 icut0 = next((k for k in sorted(intr) if abs(float(k) - float(a.intrinsic_cut)) < 1e-9), None)
 if icut0 is None: sys.exit(f'--intrinsic-cut {a.intrinsic_cut} not in 59c_te_{G}.tsv (cuts there: {sorted(intr)})')
@@ -142,6 +150,9 @@ print(G, 'interruptions between consecutive same-family satellite runs (<= %d bp
       {k: (S[k], round(B[k] / 1e6, 3)) for k in sorted(S)}, '| refused at assembly gaps / joins:', refused if GAPS is not None else 'no gap BED given',
       '| across arrays:', sum(1 for r in out if r[4] == 'across_arrays'))
 tl = collections.Counter(x[18] for x in out if x[17] == 'TE_insertion'); print('   top TE labels:', tl.most_common(6))
+h54n = collections.Counter(x[17] for x in out if x[19] == 'missed_TE_54')
+print(f'   REPORT ONLY, {H54.LABEL}: interruptions the rule of before 2026-12-04 would have called missed_TE_54: {sum(h54n.values())} (their class now: {dict(h54n)}); column hist_v45_step54_class, the column class does not read the tables')
+print('   ' + H54.missingness([(x[20], x[8]) for x in out], 'interruptions'))
 if a.sweep:
     with open(f'{C}/59e_sweep_{G}{SUF}.tsv', 'w', newline='') as fh:
         w = csv.writer(fh, delimiter='\t', lineterminator='\n'); w.writerow(['class_cut', 'intrinsic_cut', 'max_gap', 'n', 'Mb', 'class', 'n_class', 'Mb_class'])

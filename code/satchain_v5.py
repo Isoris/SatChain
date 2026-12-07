@@ -63,7 +63,8 @@ import argparse, datetime, hashlib, json, os, re, shutil, subprocess, sys, time,
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-STATES = ('wired', 'optional', 'decision', 'retired', 'external')
+PATCH_SECTION = 's03_patch'           # settings.toml section of the step-03 patch (2026-12-04, WL45 L13)
+STATES =('wired', 'optional', 'decision', 'retired', 'external')
 SCOPES = ('genome', 'joint', 'pair', 'global')
 
 
@@ -126,6 +127,15 @@ class Ctx:
         self.genomes = {k: Genome(k, v) for k, v in cfg.get('genome', {}).items()}
         self.pairs = {k: [tuple(p) for p in v] for k, v in cfg.get('pairs', {}).items()}
         self.py = settings.get('python', {}).get('cmd', 'python -B -E -P -X utf8')
+        # [2026-12-04, lane WL45 L13; author decision WL45.RESTART.SCOPE] the step-03 patch is ON for a run root that settings.toml
+        # [s03_patch] run_roots names. It is a property of the RUN ROOT, not of a genome: no [genome.<G>] table is edited for it.
+        pr = settings.get(PATCH_SECTION, {}).get('run_roots', []) or []
+        self.patch_on = bool(self.run) and norm(self.run) in {norm(str(x).replace('\\', '/')) for x in pr}
+
+    def flag(self, name):
+        """a run-level switch a stage can wait for (stage key `when`): only the step-03 patch so far"""
+        if name == PATCH_SECTION: return self.patch_on
+        raise KeyError(f'unknown stage switch "{name}" (stage key when)')
 
     def lookup(self, key, g=None, a=None, b=None, default=None):
         if default is not None:   # {g.key|default}: the default (may be empty) when the key is not set
@@ -147,6 +157,11 @@ class Ctx:
                 v = obj.get(key[len(name) + 1:])
                 if v is None: raise KeyError(f'genome {obj.id} has no "{key[len(name) + 1:]}" in config/genomes.toml')
                 return str(v).replace('\\', '/')
+        # [2026-12-04, WL45 L13] {s03dir} = the folder of the step-03 tables every later stage reads: <run>/s03_patched when the patch is ON
+        # for this run root, else <run>/s03_pristine (written by s03_sat / s03_new and never rewritten). {s03seeds} = the seed table those
+        # tables stand for: the fresh table of the patch when it is ON, else '' (the reader then takes the genome key seeds).
+        if key == 's03dir': return f'{self.run}/{"s03_patched" if self.patch_on else "s03_pristine"}'
+        if key == 's03seeds': return f'{self.run}/s03_patch/{g.id}/seeds_fresh.tsv' if self.patch_on and g is not None else ''
         if key == 'out': return f'{self.run}/out/{g.get("prefix")}_satellites'
         if key == 'new': return f'{self.run}/new03_{g.id}'
         if key.startswith('s.'):
@@ -250,6 +265,7 @@ def pool_of(ctx, s):
 
 def units(ctx, s):
     """the instances of a stage: [(unit name, template context)]"""
+    if s.get('when') and not ctx.flag(s['when']): return []      # [2026-12-04, WL45 L13] a stage that exists only when a run-level switch is ON (the step-03 patch)
     pool = pool_of(ctx, s)
     if s['scope'] == 'genome': return [(g, dict(g=ctx.genomes[g])) for g in pool]
     if s['scope'] == 'pair':
@@ -452,6 +468,8 @@ def cmd_dry(ctx, stages, args):
             if k != 'ok' or args.verbose: print(f'   {k:<9}{p}  ({why})')
         if args.verbose and isinstance(cmds, list):
             for c in cmds: print('   $ ' + ' '.join(c))
+    ref = config_refusals(ctx, ctx.active)      # [2026-12-04, WL45 L13, condition C3] `run` would refuse this configuration
+    for t in ref: print(f'\n!! CONFIGURATION REFUSED: {t}'); problems.append(('config', 'all', 'REFUSED', t))
     print(f'\n== dry-run: {len(report)} stage instances, {len(problems)} problems')
     by = {}
     for sid, u, k, p in problems: by.setdefault((k, u), []).append((sid, p))
@@ -464,6 +482,8 @@ def cmd_dry(ctx, stages, args):
 def cmd_run(ctx, stages, args):
     if not ctx.run: die('settings.paths.run_root is empty: give --run-root')
     only = set(args.stages) or None
+    ref = config_refusals(ctx, ctx.active)      # [2026-12-04, WL45 L13, condition C3] refused before anything is created
+    if ref: die('configuration REFUSED (nothing was run):\n   ' + '\n   '.join(ref))
     report, problems = check(ctx, stages, only)
     hard = [p for p in problems if p[2] in ('CONFIG', 'NOSCRIPT', 'ORDER')]
     if hard: die(f'{len(hard)} configuration / order problems: run dry-run first')
@@ -717,10 +737,36 @@ def cmd_run_tests(ctx, stages, args):
     return 1 if bad else 0
 
 
+def config_refusals(ctx, genomes=None):
+    """[2026-12-04, lane WL45 L13; condition C3 of the verifier of stage seeds_build] configurations that are REFUSED -> [text].
+    (1) a genome that sets BOTH seeds_source and seeds_detector: seeds_rekey and seeds_build would both run and step 03 would read
+    whichever table the key seeds names; (2) a [seed_build] table that code/seed_build.py refuses (missing / unknown key, text, nan,
+    inf, value outside its range); (3) a [s03_patch] table that code/s03_patch.py refuses. genomes = ids to look at (default: all)."""
+    import importlib.util
+    out = []
+    for gid in (genomes if genomes is not None else list(ctx.genomes)):
+        g = ctx.genomes[gid]
+        if g.get('seeds_source') not in (None, '') and g.get('seeds_detector') not in (None, ''):
+            out.append(f'genome {gid}: seeds_source AND seeds_detector are both set. One seed origin per genome: seeds_source (stage seeds_rekey, an older table re-keyed) '
+                       f'or seeds_detector (stage seeds_build, built from the detector scan of the run). Remove one of them from {GENOMES_TOML}.')
+    def mod(name):
+        spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + '.py')); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    if 'seed_build' in ctx.settings or any(ctx.genomes[g].get('seeds_detector') not in (None, '') for g in ctx.genomes):
+        try: mod('seed_build').params_from(ctx.settings.get('seed_build'))
+        except (KeyError, ValueError, OverflowError) as e: out.append('config/settings.toml: ' + str(e).strip('"\''))
+    if PATCH_SECTION in ctx.settings and os.path.isfile(os.path.join(HERE, PATCH_SECTION + '.py')):
+        try: mod(PATCH_SECTION).params_from(ctx.settings.get(PATCH_SECTION))
+        except (KeyError, ValueError, OverflowError) as e: out.append('config/settings.toml: ' + str(e).strip('"\''))
+    return out
+
+
 def cmd_check_config(ctx, stages, args):
     print(f'tree {ROOT}\nrun root {ctx.run or "(not set)"}')
+    ref = config_refusals(ctx)
+    for t in ref: print(f'!! REFUSED  {t}')
+    if not ref: print(f'seed origin per genome, [seed_build] and [{PATCH_SECTION}]: no refusal' + (f'; step-03 patch ON for this run root ({{s03dir}} = {ctx.lookup("s03dir")})' if ctx.patch_on else '; step-03 patch off for this run root'))
     keys = sorted({m for s in stages for t in s['inputs'] + [x for c in s['cmds'] for x in c] for m in re.findall(r'\{g\.(\w+)(?:\|[^{}]*)?\}', t)})   # 2026-11-30: also keys used with a default ({g.key|}), e.g. intervals36_pinned, library04_pinned
-    rc = 0
+    rc = 1 if ref else 0
     for gid, g in ctx.genomes.items():
         print(f'\n[{gid}] {g.get("species", "")}  assembly {g.get("assembly", "?")}  use={g.get("use", True)}  {g.get("note", "")}')
         for k in keys:

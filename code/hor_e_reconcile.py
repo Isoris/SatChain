@@ -117,7 +117,9 @@ def read_layers(path, spans):
     if not path or not os.path.exists(path): return None
     st = {c: [x[0] for x in v] for c, v in spans.items()}; mx = {c: max(x[1] - x[0] for x in v) for c, v in spans.items()}
     with open(path, newline='', encoding='utf-8') as fh:
-        h = fh.readline().rstrip('\r\n').split('\t'); ix = {k: i for i, k in enumerate(h)}; iL, iC, iS, iE, iF, iM, iD = (ix[k] for k in ('layer', 'chrom', 'start0', 'end', 'feature_id', 'motif', 'detail'))
+        hl = fh.readline()
+        while hl.startswith('#'): hl = fh.readline()   # 6 Dec 2026: rejoin_layers.py writes '#' comment lines above the header
+        h = hl.rstrip('\r\n').split('\t'); ix = {k: i for i, k in enumerate(h)}; iL, iC, iS, iE, iF, iM, iD = (ix[k] for k in ('layer', 'chrom', 'start0', 'end', 'feature_id', 'motif', 'detail'))
         for line in fh:
             f = line.rstrip('\r\n').split('\t')
             if f[iL] not in E_LAYERS or f[iC] not in spans: continue

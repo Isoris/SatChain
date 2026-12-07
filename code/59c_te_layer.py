@@ -8,7 +8,9 @@ Per run, every EDTA feature overlapping it (repeat_region / TSD / LTR-terminal r
   intrinsic     carried share > cut (0.2 / 0.3 / 0.5, all three written) -> the label describes the satellite (EDTA calling it TE);
                 its bp are NOT TE insertions (2026-11-10, R4: the 'uniform' / 'partial' kind named here before was never computed)
   insertion     all other features of the run: TE inserted in the array (bp, n, superfamilies)
-Plus the step-54 insertions of known-TE families (EDTA missed them inside arrays): members of 54c 'known_TE' families inside the run.
+Plus, REPORT ONLY (2026-12-04, WL45.PENDING.STEP54_REPORT_ONLY): the v4.5 insertion set (step 54 of the v4.5 runs; code/step54_hist.py): members of
+54c 'known_TE' families inside the run, in the columns hist_v45_step54_insertions / hist_v45_step54_bp, with hist_v45_step54_coverage (is the run
+inside a place step 54 searched). An array the v4.5 runs did not have was never searched: an empty value there is missing information.
 2026-11-01 (audit C10, C17): copies are joined on array_id_v46 (the '~g' gap-split ids of 59 have no copies of their own); a copy 'carries' a
 feature only when the feature covers >= 50 % of the COPY (a 60-bp TE fragment inside one copy no longer counts); annotation paths through
 satpaths; output goes to <dest>; duplicate tiles dropped (CB01); runs carried from an earlier catalogue (no 03 table) are skipped and counted.
@@ -44,15 +46,11 @@ for l in gzip.open(func_path(FUNC, G, '_repeats_EDTA', f'fClaHyb_{G}.TEanno.sort
     te[f[0]].append((int(f[3]) - 1, int(f[4]), cl))
 for v in te.values(): v.sort()
 tst = {c: [x[0] for x in v] for c, v in te.items()}; tml = {c: max(x[1] - x[0] for x in v) for c, v in te.items()}
-known = set()
-cls_path = os.path.join(INS, '54c_ins_families_classified.tsv')
-for r in csv.DictReader(open(cls_path), delimiter='\t'):
-    if r['class'] == 'known_TE': known.add(r['family'])
-kte = collections.defaultdict(list)
-for r in csv.DictReader(open(os.path.join(INS, '54b_ins_members.tsv')), delimiter='\t'):
-    if r['family'] in known and r['ins_id'].startswith(G + '|'):
-        loc = r['ins_id'].split('|')[2]; c, se = loc.split(':'); s, e = map(int, se.split('-')); kte[c].append((s, e, r['family']))
-for v in kte.values(): v.sort()
+# 2026-12-04 (lane WL45 L13; author decision WL45.PENDING.STEP54_REPORT_ONLY): the step-54 tables are the v4.5 insertion set (code/step54_hist.py).
+# They are reported in the columns hist_v45_step54_* (were missed_TE_insertions_54 / missed_TE_bp_54) with a coverage column; they entered no
+# other column of this table before and enter none now.
+import step54_hist as H54
+S54 = H54.load(INS, G); kte = S54['known']
 kml = {c: max(x[1] - x[0] for x in v) for c, v in kte.items()}
 CUTS = (0.2, 0.3, 0.5)
 RULE = os.environ.get('SATCHAIN_59C_CARRY', 'copy')          # 'copy' (2026-11-01: feature covers >= 50 % of the copy) or 'min' (v4.6: >= 50 % of min(copy, feature)); run both and quote the range
@@ -92,15 +90,16 @@ for r in rows:
     # 2026-11-10 (R4): members OVERLAPPING the run, clipped at both ends (was: members starting inside, clipped at the end only; Gar v4.7:
     # one 460-bp member reaching into a run from the left was missed). Members of 54b never overlap each other (checked), so the sum is a union.
     v = kte.get(c, []); j = bisect.bisect_left(v, (s - kml.get(c, 0), 0, '')); k = [x for x in v[j:] if x[0] < e and x[1] > s]
-    rec['missed_TE_insertions_54'] = len(k); rec['missed_TE_bp_54'] = sum(min(e, x[1]) - max(s, x[0]) for x in k)
+    rec['hist_v45_step54_insertions'] = len(k); rec['hist_v45_step54_bp'] = sum(min(e, x[1]) - max(s, x[0]) for x in k); rec['hist_v45_step54_coverage'] = H54.coverage(S54, c, s, e)
     out.append(rec)
 if not out: sys.exit(f'{G}: no catalogue run to measure ({skipped} carried runs skipped)')   # 2026-11-10 (R4): was an IndexError / ZeroDivisionError
 with open(os.path.join(DEST, f'59c_te_{G}.tsv'), 'w', newline='') as fh:
     w = csv.DictWriter(fh, fieldnames=list(out[0].keys()), delimiter='\t', lineterminator='\n'); w.writeheader(); w.writerows(out)
-m54 = sum(x['missed_TE_bp_54'] for x in out); n54 = sum(x['missed_TE_insertions_54'] > 0 for x in out)
+m54 = sum(x['hist_v45_step54_bp'] for x in out); n54 = sum(x['hist_v45_step54_insertions'] > 0 for x in out)
 if skipped: print(f'{G}: {skipped} runs carried from an earlier catalogue skipped (no 03 copies)')
 for cut in CUTS:
     S = summ[cut]
     print(f"{G} intrinsic>{cut}: runs {S['runs']}, satellite {S['bp'] / 1e6:.2f} Mb, EDTA overlap {S['edta_bp'] / 1e6:.2f} Mb -> TE insertions {S['ins_bp'] / 1e6:.2f} Mb "
           f"({S['ins_bp'] / S['bp']:.3f} of run bp) in {S['runs_with_ins']} runs; runs where EDTA labels the satellite: {S['runs_intrinsic']}")
-print(f'{G}: + missed known-TE insertions (54) in {n54} runs, {m54 / 1e6:.2f} Mb')
+print(f'{G}: REPORT ONLY, {H54.LABEL}: known-TE members in {n54} runs, {m54 / 1e6:.2f} Mb (columns hist_v45_step54_*; no class and no other column reads them)')
+print(f'{G}: ' + H54.missingness([(x['hist_v45_step54_coverage'], x['bp']) for x in out], 'catalogue runs'))

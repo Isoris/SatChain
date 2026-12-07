@@ -17,6 +17,24 @@ g03 v3 (lane L21, 2026-12-02): structural validation (FAIL, exit 1) is separate 
 (REVIEW_REQUIRED, exit 12, when a difference is not explained by a tested rule; PASS_WITH_WARNINGS, exit 0, when every difference is
 explained or exactly the reviewed rows are accepted in config/gate_review_accept.toml by digest). g03all and gfinal: the comparisons
 with older runs are regression items too. Module: code/g03_classes.py.
+g03, 2026-12-04 (lane WL45 L01; author decision of 4 Dec 2026: "option 1"): g03 calls code/g03_config_rules.py, which calls g03_classes.py
+unchanged and adds what a step-03 configuration with a definition the baseline did not have needs: arrays with tract regions leave the
+strict group of g03s_reproducible when the baseline ran without the tract scan, the tested rules tracts / tracts_masked, the pilot items
+(frozen pilot arrays that are not comparable {definition}; rerun control g03_pilot_rerun from settings.toml [g03_config_rules]).
+Round 2 the same day (conditions of the independent verifier, lane WL45 L02): the masked rule also needs equal applied reductions and a
+coverage bound; a pilot array without a verdict is a FAIL; a rerun folder must match OPTIONS and the seed md5 and must not have used a
+cache of decomposition rows. logs/gate_g03_<set>_<G>_tract_tests.tsv is always written (header only when no tract rule was tested).
+Round 3 the same day (author decisions WL45.G03): g03s_reproducible_tracts = a laid-over former strict array that fails the exact splice
+test is a structural FAIL; the reduction rule also explains arrays with seed rows in which no seed was admitted {execution version}.
+Round 4 the same day (second verifier, N1-N4): every laid-over former strict array goes through the splice test; a rerun folder that records
+FASTA_MD5 is compared with the genome FASTA of the run.
+HISTORY ITEMS, 2026-12-04 (lane WL45 L13; author decision WL45.GATES.HISTORY_REPORT_ONLY): an item that compares this run with an OLDER
+run is written INFO with the word HISTORY and 'inside' / 'OUTSIDE the former bound' (Gate.history); it is never FAIL or REVIEW. Changed:
+gdefs_families / _subfamilies / _letters (INFO for every run), gdefs_names_kept (the existence of the crosswalk of THIS run is the new check
+gdefs_names_crosswalk), gA_runs, gA_sat100, gcat_runs, gcat_sat100_mb, gcat_sat_mb, gcat_gene_mb, gcat_families_in_defs, gprod_53b (the table
+of this run written = check gprod_53b; the comparison = gprod_53b_vs_prev), gfinal_compare, gfinal_verdicts, gfinal_known_pairs_read,
+gfinal_known_pairs. NOT changed: g03 and g03all (their regression items stay REVIEW_REQUIRED with digest acceptance), every structural item.
+g03 --seeds / gfork, gsplit --s03-root (same lane): the step-03 folder and seed table the driver gives for a patched run ({s03dir}).
 gates: g03 --set sat|new --genome G | g03all | gdefs | gA | gcat | gprod | gfinal | gfork | gxsp      (see each function)"""
 import sys, os, csv, json, re, argparse, hashlib, collections, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -28,7 +46,7 @@ REVIEW_EFFECT = {
     'g03_status_vs_prev': 'biological: the listed arrays have or lack a decomposition that v4.9 had. computational: arrays that are not DECOMPOSED give no copies downstream.',
     '*': 'biological and computational: the number compared with the older run leaves its bound; see the rows for the parts it is made of.'}
 REVIEW_ADVICE = {
-    'g03_confinement': 'read the rows: seeded arrays without a seed class need a step-03 run of these arrays without seeds to show the cause; accept only if a change of the copies of these arrays (counts above) is tolerable for the release, otherwise make that run first.',
+    'g03_confinement': 'read the rows: seeded arrays without a seed class need a step-03 run of these arrays without seeds to show the cause; a row of an array with tract regions says which part of the tract test did not hold (gate_<gate>_tract_tests.tsv has the numbers); accept only if a change of the copies of these arrays (counts above) is tolerable for the release, otherwise make that run first.',
     'g03_input02': 'do not accept: find why the array differs (rerun 57 / 58 / 58b / 58c at that place).', 'g03_status_vs_prev': 'do not accept: find why the status differs.',
     '*': 'compare the parts named in the row with the g03 tables; accept only when the part that moves the number is identified.'}
 REVIEW_EXIT = 12     # gate state REVIEW_REQUIRED (satchain_v5.py stops and says so; FAIL stays 1)
@@ -102,6 +120,14 @@ class Gate:
         only, so the number is another quantity: written as INFO with both values, not as PASS / FAIL. (Checks on units >= 100 bp stay checks.)"""
         if SPLIT: self.say('INFO', item, txt + ' | NOT COMPARABLE: the baseline run had no fork (it counts units < 100 bp); fork_mode = split')
         else: self.check(ok, item, txt)
+    def history(self, inside, item, txt):
+        """[2026-12-04, lane WL45 L13; author decision WL45.GATES.HISTORY_REPORT_ONLY] an item that compares THIS run with an OLDER run
+        (another assembly version, other definitions, another step-03 configuration): the numbers are REPORTED as INFO with the word
+        HISTORY and whether they are inside the bound the item used to enforce; it is never a FAIL and never a REVIEW. inside = None:
+        the comparison could not be made (the older file is absent). Kept in the gate JSON under 'history'."""
+        note = 'comparison not made' if inside is None else ('inside' if inside else 'OUTSIDE') + ' the former bound'
+        self.data.setdefault('history', {})[item] = dict(inside=inside, text=txt)
+        self.say('INFO', item, f'{txt} | HISTORY, reported only ({note}): a comparison with an older run does not stop this run')
     def warn(self, item, txt): self.warns.append(item); self.say('WARN', item, txt)
     def review(self, item, rows, txt, effect=''):
         """a regression item whose rows are not explained by a tested rule: REVIEW_REQUIRED, unless config/gate_review_accept.toml holds an
@@ -175,7 +201,9 @@ def g03(a):
     import step03_config as SCF; rec_ = SCF.load_toml(SCF.record_path()) if os.path.isfile(SCF.record_path()) else {}
     need += ['CONFIG=' + rec_.get('name', 'NO_RECORD') + chr(10), 'CONFIG_FINGERPRINT=' + rec_.get('fingerprint', 'NO_RECORD')]      # 2026-12-03: step 03 ran with the selected configuration
     g.check(all(x in sw for x in need), 'g03_switches', f'switches recorded in {swp}')
-    seedp0 = sc5.g(G, 'seeds', None)                         # v5.0 fix: the seed table of the config must be the one step 03 ran with (md5 recorded by the launcher)
+    a_seeds = getattr(a, 'seeds', None)
+    seedp0 = a_seeds or sc5.g(G, 'seeds', None)           # v5.0 fix: the seed table of the config must be the one step 03 ran with (md5 recorded by the launcher). 2026-12-04 (WL45 L13): --seeds = the seed table the tables of --dir stand for (the fresh table of a patched step-03 folder; the driver gives it only for a patched run)
+    if a_seeds: g.say('INFO', 'g03_seed_table', f'seed table given with --seeds: {a_seeds} (genome key seeds: {sc5.g(G, "seeds", None)}); folder checked: {D}')
     if seedp0:
         m5 = hashlib.md5(open(P(seedp0), 'rb').read()).hexdigest() if os.path.exists(P(seedp0)) else 'missing'
         g.check(f'SEED_MD5={m5}' in sw, 'g03_seed_md5', f'step 03 ran with the configured seed table ({os.path.basename(seedp0)}, md5 {m5[:8]})')
@@ -193,10 +221,16 @@ def g03(a):
     import g03_classes as GC
     K = GC.gate_setup(sc5, G, a.tree, P)
     g.say('INFO', 'g03_v3_setup', 'masked intervals ' + ('; '.join(f'{c}:{s}-{e}' for c, v in sorted(K['mask'].items()) for s, e, n in v) or 'none') + f' | FASTA index {K["fai"]} | counterfactual {a.cf_dir or K["cf_dir"]} | edge_bp {K["edge_bp"]}')
-    seedp = sc5.g(G, 'seeds', None); seeds = {r['array_id'] for r in rd(P(seedp))} if seedp and os.path.exists(P(seedp)) else set()
+    seedp = seedp0; seeds = {r['array_id'] for r in rd(P(seedp))} if seedp and os.path.exists(P(seedp)) else set()
+    seed_alt = P(sc5.g(G, 'seeds', None)) if a_seeds and sc5.g(G, 'seeds', None) else None     # the table the UNPATCHED rows (and the pilot rerun folders) were computed with
     pilot = os.path.join(B['pilot'], G) if D9 and st == 'sat' and B.get('pilot') else None
     if B.get('rerun_list'): g.say('INFO', 'g03_rerun_list', 'a rerun list exempts no array in v3 (its arrays are compared like every other)')
-    res = GC.compare_set(G, st, D, D9, K['mask'], seeds, pilot, a.cf_dir or K['cf_dir'], K['L'], GC.min_array_bp_of(sw), K['edge_bp'], K['min_rec'], run_root=a.tree)
+    import g03_config_rules as GR      # 2026-12-04 (WL45 L01): g03_classes.compare_set + group tracts, rules tracts / tracts_masked, pilot items
+    KR = GR.gate_setup(sc5, G, P)
+    res = GR.compare_set(G, st, D, D9, K['mask'], seeds, pilot, a.cf_dir or K['cf_dir'], K['L'], GC.min_array_bp_of(sw), K['edge_bp'], K['min_rec'], run_root=a.tree, sw=sw, pilot_rerun=KR['pilot_rerun'] if st == 'sat' else [], cov_min=KR['masked_min_covered_ratio'], genome_fasta=K['fai'][:-4] if K['fai'] else None,
+                         seed_run=P(seedp) if seed_alt else None, seed_alt=seed_alt)
+    for item, txt in res['info']: g.say('INFO', item, txt)
+    GC.write_tsv(os.path.join(g.logdir, f'gate_g03_{st}_{G}_tract_tests.tsv'), GR.TRACT_COLS, res['tract_tests'])
     tot, tot9 = res['totals'], res['totals_base']; g.data.update(set=st, genome=G, totals=dict(tot), decisions=dict(dc), copies_delta=res['copies_delta'], totals_base=dict(tot9))
     for item, (ok, txt) in res['structural'].items(): g.check(ok, item, txt)
     if pilot and not os.path.isdir(pilot): g.check(False, 'g03_pilot_frozen2', f'pilot folder {pilot} missing: the pilot check could not be made')
@@ -209,7 +243,7 @@ def g03(a):
         g.say('INFO', 'g03_classes', f'{res["n_run"]} arrays, baseline {res["n_base"]}: ' + ', '.join(f'{k} {c[k]}' for k in GC.CLASSES) + f' | unchanged with another id {res["id_changed"]} | baseline side: ' + (', '.join(f'{k} {cb[k]}' for k in GC.CLASSES if cb[k]) or 'none'))
         g.say('INFO', 'g03_counterfactual', res['cf_note'])
         g.say('INFO', 'g03_decisions', 'this run ' + ' '.join(f'{k}={v}' for k, v in sorted(dc.items())) + ' | baseline ' + ' '.join(f'{k}={v}' for k, v in sorted(dc9.items())))
-        for grp in ('strict', 'decision_changed', 'seeded'): g.say('INFO', f'g03_tiles_{grp}', f'identical {res["tiles"][(grp, True)]} | different {res["tiles"][(grp, False)]}')
+        for grp in res['groups']: g.say('INFO', f'g03_tiles_{grp}', f'identical {res["tiles"][(grp, True)]} | different {res["tiles"][(grp, False)]}')
         kinds = dict(g03_input02=('class', 'input02'), g03_status_vs_prev=('status', 'status_unmatched'), g03_confinement=('tiles',), g03_applied_le_prev=('bound',))
         for item, (ok, txt) in res['checks'].items():
             ds = [d for d in res['diffs'] if d['kind'].split(':')[0] in kinds[item]]
@@ -262,17 +296,19 @@ def gdefs(a):
         n = {k: len(rd(os.path.join(DF, G, f'{k}.tsv'))) for k in ('families', 'subfamilies', 'letters')}
         if B.get('prev_tree'):
             D9 = os.path.join(B['prev_tree'], B.get('prev_defs', 'denovo_final_v49'), G)
-            n9 = {k: len(rd(os.path.join(D9, f'{k}.tsv'))) for k in n}
-            for k, r48 in (('families', B['fam_old']), ('subfamilies', B['sub_old']), ('letters', B['let_old'])):
+            n9 = {k: len(rd(os.path.join(D9, f'{k}.tsv'))) if os.path.exists(os.path.join(D9, f'{k}.tsv')) else None for k in n}
+            for k, r48 in (('families', B.get('fam_old')), ('subfamilies', B.get('sub_old')), ('letters', B.get('let_old'))):
+                if r48 is None or n9[k] is None: g.history(None, f'gdefs_{k}_{G}', f'{k} {n[k]} (older run {r48}, previous run {n9[k]})'); continue
                 lo, hi = 0.9 * min(r48, n9[k]), 1.1 * max(r48, n9[k])
                 txt_ = f'{k} {n[k]} (older run {r48}, previous run {n9[k]}; accepted {lo:.0f}-{hi:.0f})'
-                if B.get('compare_counts') == 'info': g.say('INFO', f'gdefs_{k}_{G}', txt_ + ' | reported only: config baseline compare_counts = "info" (a de novo run or a corrected assembly is another universe; request of lane F2+F9, 2026-11-29)' + ('' if lo <= n[k] <= hi else ' | OUTSIDE the range'))
-                else: g.whole(lo <= n[k] <= hi, f'gdefs_{k}_{G}', txt_)
+                g.history(lo <= n[k] <= hi, f'gdefs_{k}_{G}', txt_)      # 2026-12-04 (WL45.GATES.HISTORY_REPORT_ONLY): INFO for every run; before, INFO only with config baseline compare_counts = "info", else FAIL
             xw = os.path.join(DF, G, 'name_crosswalk_v48.tsv'); kept = lambda p: sum(1 for r in rd(p) if r['status'] == 'kept')
-            if os.path.exists(xw):
-                k, k9 = kept(xw), kept(os.path.join(D9, 'name_crosswalk_v48.tsv'))
-                g.whole(k >= 0.95 * k9, f'gdefs_names_kept_{G}', f'names of record kept {k} (previous run {k9}; >= 95 %)')
-            else: g.check(False, f'gdefs_names_kept_{G}', f'{xw} missing (stable names step)')
+            if os.path.exists(xw):      # the crosswalk of THIS run must exist (stable names step): that stays a check; how many names it kept against the previous run is history
+                xw9 = os.path.join(D9, 'name_crosswalk_v48.tsv'); k = kept(xw)
+                g.say('PASS', f'gdefs_names_crosswalk_{G}', f'{xw} written by the stable names step ({k} names of record kept)')
+                if os.path.exists(xw9): k9 = kept(xw9); g.history(k >= 0.95 * k9, f'gdefs_names_kept_{G}', f'names of record kept {k} (previous run {k9}; former bound >= 95 %)')
+                else: g.history(None, f'gdefs_names_kept_{G}', f'names of record kept {k}; {xw9} of the previous run is absent')
+            else: g.check(False, f'gdefs_names_crosswalk_{G}', f'{xw} missing (stable names step)')
         else: g.nobase(f'gdefs_counts_{G}', G, ' '.join(f'{k} {v}' for k, v in n.items()))
         fam = {(r['array_id'], r['monomer_class']): r['family'] for r in rd(os.path.join(DF, G, 'classes_families.tsv')) if r['family']}
         empty = collections.Counter(); tot = collections.Counter()
@@ -312,7 +348,7 @@ def cat_counts(path):
     return c
 
 
-def toward(g, item, n, n48, n49): g.whole(abs(n - n48) < abs(n - n49), item, f'runs {n}: toward the older run {n48} (previous run {n49})')
+def toward(g, item, n, n48, n49): g.history(abs(n - n48) < abs(n - n49), item, f'runs {n}: toward the older run {n48} (previous run {n49})')      # 2026-12-04 (WL45.GATES.HISTORY_REPORT_ONLY): was a FAIL
 
 
 def gA(a):
@@ -333,11 +369,14 @@ def gA(a):
         if n is None: g.check(False, f'gA_cat59_pass1_{G}', 'cat59_pass1 missing'); continue
         if B.get('prev_tree'):
             n9 = cat_counts(os.path.join(B['prev_tree'], 'run', 'cat59_pass1', f'59_catalogue_{G}.tsv')); n8 = cat_counts(os.path.join(B['old_tree'], 'run', 'cat59_pass1', f'59_catalogue_{G}.tsv')) if B.get('old_tree') else None
-            toward(g, f'gA_runs_{G}', n['runs'], n8['runs'] if n8 else B['runs_old'], n9['runs'])
-            if n['sat100_mb'] is not None and n9['sat100_mb']:
-                d = n['sat100_mb'] / n9['sat100_mb'] - 1
-                g.check(abs(d) <= 0.01, f'gA_sat100_{G}', f'pass-1 satellite Mb (unit >= 100 bp) {n["sat100_mb"]:.3f} vs previous run {n9["sat100_mb"]:.3f} ({d:+.2%}; limit 1 %)')
-            else: g.say('INFO', f'gA_sat100_{G}', 'unit_class not in cat59_pass1: checked at gcat')
+            # 2026-12-04 (WL45.GATES.HISTORY_REPORT_ONLY): gA_runs (toward the older run) and gA_sat100 (within 1 % of the previous run) were FAIL items; now INFO
+            if n9 is None: g.history(None, f'gA_runs_{G}', f'pass-1 runs {n["runs"]}; the pass-1 catalogue of the previous run is absent')
+            else:
+                toward(g, f'gA_runs_{G}', n['runs'], n8['runs'] if n8 else B.get('runs_old', 0), n9['runs'])
+                if n['sat100_mb'] is not None and n9['sat100_mb']:
+                    d = n['sat100_mb'] / n9['sat100_mb'] - 1
+                    g.history(abs(d) <= 0.01, f'gA_sat100_{G}', f'pass-1 satellite Mb (unit >= 100 bp) {n["sat100_mb"]:.3f} vs previous run {n9["sat100_mb"]:.3f} ({d:+.2%}; former limit 1 %)')
+                else: g.say('INFO', f'gA_sat100_{G}', 'unit_class not in cat59_pass1: reported at gcat')
         else: g.nobase(f'gA_runs_{G}', G, f'pass-1 runs {n["runs"]}')
     g.done()
 
@@ -350,15 +389,43 @@ def gcat(a):
         df = {r['family'] for r in rd(os.path.join(DF, G, 'families.tsv'))}; miss = sorted(f for f in n['fams'] if f and f not in df)
         if B.get('prev_tree'):
             n9 = cat_counts(os.path.join(B['prev_tree'], 'run', 'cat59', f'59_catalogue_{G}.tsv')); n8 = cat_counts(os.path.join(B['old_tree'], 'run', 'cat59', f'59_catalogue_{G}.tsv')) if B.get('old_tree') else None
-            toward(g, f'gcat_runs_{G}', n['runs'], n8['runs'] if n8 else B['runs_old'], n9['runs'])
-            for k, lim, lab in (('sat100_mb', 0.01, 'satellite Mb, unit >= 100 bp'), ('sat_mb', 0.02, 'satellite Mb'), ('gene_mb', 0.01, 'gene-array Mb')):
-                d = n[k] / n9[k] - 1
-                (g.check if k == 'sat100_mb' else g.whole)(abs(d) <= lim, f'gcat_{k}_{G}', f'{lab} {n[k]:.3f} vs previous run {n9[k]:.3f} ({d:+.2%}; limit {lim:.0%})')
-            df9 = {r['family'] for r in rd(os.path.join(B['prev_tree'], B.get('prev_defs', 'denovo_final_v49'), G, 'families.tsv'))}; miss9 = [f for f in n9['fams'] if f and f not in df9]
-            g.check(len(miss) <= 1.1 * len(miss9) + 5, f'gcat_families_in_defs_{G}', f'catalogue satellite families not in the definitions: {len(miss)} (previous run {len(miss9)}) {miss[:6]}')
+            # 2026-12-04 (WL45.GATES.HISTORY_REPORT_ONLY): gcat_runs, gcat_sat100_mb (1 %), gcat_sat_mb (2 %), gcat_gene_mb (1 %) and gcat_families_in_defs
+            # (bound relative to the previous run) were FAIL items; now INFO. The catalogue of this run (gcat_cat59) and gcat_tiled_flag stay checks.
+            if n9 is None:
+                g.history(None, f'gcat_runs_{G}', f'runs {n["runs"]}, satellite Mb {n["sat_mb"]:.3f}, gene-array Mb {n["gene_mb"]:.3f}; the catalogue of the previous run is absent')
+                g.say('INFO', f'gcat_families_in_defs_{G}', f'catalogue satellite families not in the definitions: {len(miss)} {miss[:6]}')
+            else:
+                toward(g, f'gcat_runs_{G}', n['runs'], n8['runs'] if n8 else B.get('runs_old', 0), n9['runs'])
+                for k, lim, lab in (('sat100_mb', 0.01, 'satellite Mb, unit >= 100 bp'), ('sat_mb', 0.02, 'satellite Mb'), ('gene_mb', 0.01, 'gene-array Mb')):
+                    if n[k] is None or not n9[k]: g.history(None, f'gcat_{k}_{G}', f'{lab} {n[k]} vs previous run {n9[k]}: no ratio'); continue
+                    d = n[k] / n9[k] - 1
+                    g.history(abs(d) <= lim, f'gcat_{k}_{G}', f'{lab} {n[k]:.3f} vs previous run {n9[k]:.3f} ({d:+.2%}; former limit {lim:.0%})')
+                p9 = os.path.join(B['prev_tree'], B.get('prev_defs', 'denovo_final_v49'), G, 'families.tsv')
+                df9 = {r['family'] for r in rd(p9)} if os.path.exists(p9) else None; miss9 = [f for f in n9['fams'] if f and f not in df9] if df9 is not None else None
+                g.history(None if miss9 is None else len(miss) <= 1.1 * len(miss9) + 5, f'gcat_families_in_defs_{G}', f'catalogue satellite families not in the definitions: {len(miss)} (previous run {len(miss9) if miss9 is not None else "absent"}) {miss[:6]}')
         else:
             g.nobase(f'gcat_runs_{G}', G, f'runs {n["runs"]}, satellite Mb {n["sat_mb"]:.3f}, gene-array Mb {n["gene_mb"]:.3f}')
             g.say('INFO', f'gcat_families_in_defs_{G}', f'catalogue satellite families not in the definitions: {len(miss)} {miss[:6]}')
+    # 2026-12-04 (lane WL45 L13; author decision WL45.MACSAT06.EVIDENCE): the hand decisions against the evidence of THIS run (59_final_catalogue.py
+    # writes run/cat59/59_hand_decision_check_<G>.tsv). agree = applied (PASS). disagree and no-evidence = NOT applied and a FAIL: the author
+    # decides, neither the old decision nor the 59g rule wins silently. A decision whose family name no family of this run carries: INFO.
+    hdm = sc5.path('hand_decisions_mapped', os.path.join(T, 'run_inputs', 'hand_decisions_mapped.tsv')); hdm = P(hdm)
+    for G in a.genomes:
+        want = [r for r in rd(hdm) if r.get('haplotype') == G] if os.path.exists(hdm) else []
+        p = os.path.join(T, 'run', 'cat59', f'59_hand_decision_check_{G}.tsv')
+        if not os.path.exists(p):
+            if want: g.check(False, f'gcat_hand_decision_{G}', f'{p} missing although {len(want)} hand decision(s) name this genome: the check of the decisions against this run was not made')
+            else: g.say('INFO', f'gcat_hand_decision_{G}', 'no hand decision for this genome')
+            continue
+        hr = rd(p); seen = {r['family'] for r in hr}; lost = [r['family'] for r in want if r['family'] not in seen]
+        if lost: g.check(False, f'gcat_hand_decision_{G}', f'hand decisions without a row in {p}: {lost}')
+        if not hr and not lost: g.say('INFO', f'gcat_hand_decision_{G}', 'no hand decision for this genome')
+        for r in hr:
+            txt = f"hand decision {r['family']} -> {r['hand_decision']}: {r['check']}; applied {r['applied']}; 59g rule of this run {r['unit_content_rule_59g']}; label written {r['element_class_written']}; {r['runs']} runs, {int(r['bp']) / 1e6:.3f} Mb | {r['evidence']}"
+            item = f"gcat_hand_decision_{r['family']}_{G}"
+            if r['check'] == 'agree': g.say('PASS', item, txt)
+            elif r['check'] == 'family-not-in-run': g.say('INFO', item, txt)
+            else: g.check(False, item, txt + ' | the decision was NOT applied: the evidence of this run ' + ('contradicts it' if r['check'] == 'disagree' else 'is absent') + '; for the author')
     tf = os.path.join(T, 'run', 'tiled_flag'); g.check(os.path.isdir(tf) and len(os.listdir(tf)) > 0, 'gcat_tiled_flag', f'{tf} written')
     g.done()
 
@@ -374,11 +441,13 @@ def gprod(a):
         B = base(G); n = nrows(os.path.join(R, 'cat53', f'{G}_existing', '53b', '53b_topologies.tsv'))
         if B.get('prev_tree'):
             n9 = nrows(os.path.join(B['prev_tree'], 'run', 'cat53', f'{G}_existing', '53b', '53b_topologies.tsv'))
-            g.whole(n is not None and (n9 is None or n <= n9), f'gprod_53b_{G}', f'53b topologies {n} <= previous run {n9}')
+            # 2026-12-04 (WL45.GATES.HISTORY_REPORT_ONLY): 'topologies <= previous run' was a FAIL; now INFO. That the table of THIS run is written stays a check.
+            g.check(n is not None, f'gprod_53b_{G}', f'53b topologies written ({n})')
+            g.history(None if n is None or n9 is None else n <= n9, f'gprod_53b_vs_prev_{G}', f'53b topologies {n} (previous run {n9}; former bound: not more than the previous run)')
         else: g.check(n is not None, f'gprod_53b_{G}', f'53b topologies written ({n}); no baseline')
         # v5.0 (review G3 no. 2): every satellite run given to step 53 must have copies; gap-split runs had 0 before the parent-array fix
         s53 = os.path.join(R, 'cat53', f'{G}_existing', '53_array_summary.tsv')     # one row per run, with n_copies (53_summary.tsv has no such column)
-        if os.path.exists(s53) and 'n_copies' in open(s53, encoding='utf-8').readline().split('\t'):
+        if os.path.exists(s53) and 'n_copies' in open(s53, encoding='utf-8').readline().rstrip('\r\n').split('\t'):      # 2026-12-04 (WL45 L13): line end stripped; before, n_copies as the LAST column kept its newline and the check 'could not be made' (FAIL)
             rr = rd(s53); z = [r['array_id'] for r in rr if r.get('n_copies') in ('0', '')]
             g.check(not z, f'gprod_53_copies_{G}', f'runs with 0 copies in step 53: {len(z)} of {len(rr)} {z[:5]}')
         else: g.check(False, f'gprod_53_copies_{G}', f'{s53} missing or without the column n_copies: the 0-copy check could not be made')
@@ -401,24 +470,34 @@ def gfinal(a):
     s = os.path.join(T, 'run', 'compare', 'vs_old', 'summary.txt')
     Bs = {G: base(G) for G in a.genomes}; have = [G for G in a.genomes if Bs[G].get('prev_tree')]
     if not have: g.say('INFO', 'gfinal_compare', 'no genome has a baseline: version comparison not made'); g.done()
-    if not os.path.exists(s): g.check(False, 'gfinal_compare', f'{s} missing'); g.done()
+    # 2026-12-04 (lane WL45 L13; author decision WL45.GATES.HISTORY_REPORT_ONLY): everything below compares with an older run (the summary of
+    # stage compare, the verdict count of the previous run, the known pairs of the v4.9 summary). Before: gfinal_compare, gfinal_verdicts
+    # (line missing), gfinal_known_pairs_read and gfinal_known_pairs (v4.9 summary missing) were FAIL, gfinal_verdicts (above the previous
+    # count) and gfinal_known_pairs (lines differ) were REVIEW_REQUIRED. Now each is INFO with the numbers; the differing lines are still
+    # written to logs/gate_gfinal_history_known_pairs.tsv. The checks above (numbers table, annotation completeness, recurrence) are unchanged.
+    if not os.path.exists(s): g.history(None, 'gfinal_compare', f'{s} missing (stage compare): the version comparison is not reported'); g.done()
     txt = open(s, encoding='utf-8').read()
     for G in have:
-        m = re.search(rf'^{G}: synteny-inferred.*verdict changed (\d+)', txt, re.M); v = int(m.group(1)) if m else None
-        txt_ = f'candidate-region verdict changed {v} (previous run {Bs[G]["verdict_changed_prev"]})'
-        if v is None: g.check(False, f'gfinal_verdicts_{G}', txt_ + ': line missing in the summary')
-        elif v <= Bs[G]['verdict_changed_prev']: g.say('PASS', f'gfinal_verdicts_{G}', txt_)
-        else: g.review(f'gfinal_verdicts_{G}', [dict(genome=G, kind='bound:gfinal_verdicts', detail=txt_)], txt_)
+        m = re.search(rf'^{G}: synteny-inferred.*verdict changed (\d+)', txt, re.M); v = int(m.group(1)) if m else None; vp = Bs[G].get('verdict_changed_prev')
+        txt_ = f'candidate-region verdict changed {v} (previous run {vp})'
+        g.history(None if v is None or vp is None else v <= vp, f'gfinal_verdicts_{G}', txt_ + (': line missing in the summary' if v is None else ''))
     s9 = os.path.join(Bs[have[0]]['prev_tree'], 'run', 'compare', 'v49_vs_v48', 'summary.txt')
     kp = lambda t: re.findall(r'^  \S+ \(.*?\): v4\.8 .*$', t.split('--- known pairs')[-1].split('--- pilot')[0], re.M)
     if os.path.exists(s9):
         a1, a9 = kp(txt), kp(open(s9, encoding='utf-8').read())
-        g.check(bool(a1) and bool(a9), 'gfinal_known_pairs_read', f'known-pairs lines read: this run {len(a1)}, previous run {len(a9)}')
-        if a1 == a9: g.say('PASS', 'gfinal_known_pairs', f'known pairs identical to the previous run ({len(a1)} lines)')
-        else: g.review('gfinal_known_pairs', [dict(kind='known_pair:' + w, detail=l) for w, p, q in (('only this run', a1, a9), ('only previous run', a9, a1)) for l in p if l not in q] or [dict(kind='known_pair:order', detail=repr(a1))],
-                       'known pairs against the previous run; compare_v49_v48.py joins classes by array id, and ids are renumbered after a masked interval {definition}')
-    else: g.check(False, 'gfinal_known_pairs', f'{s9} missing')
+        g.history(bool(a1) and bool(a9), 'gfinal_known_pairs_read', f'known-pairs lines read: this run {len(a1)}, previous run {len(a9)}')
+        rows = [dict(kind='known_pair:' + w, detail=l) for w, p, q in (('only this run', a1, a9), ('only previous run', a9, a1)) for l in p if l not in q]
+        with open(os.path.join(g.logdir, 'gate_gfinal_history_known_pairs.tsv'), 'w', newline='\n', encoding='utf-8') as fh:
+            fh.write('kind\tdetail\n'); fh.writelines(f'{r["kind"]}\t{r["detail"]}\n' for r in rows)
+        g.history(a1 == a9, 'gfinal_known_pairs', f'known pairs against the previous run: {len(a1)} lines, {len(rows)} lines in one run only (gate_gfinal_history_known_pairs.tsv); '
+                  'compare_v49_v48.py joins classes by array id, and ids are renumbered after a masked interval {definition}')
+    else: g.history(None, 'gfinal_known_pairs', f'{s9} missing: known pairs not compared')
     g.done()
+
+
+def s03_root(a):
+    """the folder that holds <G>/existing and <G>/new step-03 tables: --s03-root (the driver gives {s03dir}), else <tree>/s03_pristine"""
+    return getattr(a, 's03_root', None) or os.path.join(a.tree, 's03_pristine')
 
 
 def gfork(a, name='gfork', g=None):
@@ -430,7 +509,7 @@ def gfork(a, name='gfork', g=None):
         if not os.path.exists(p): g.check(False, f'gfork_table_{G}', f'{p} missing'); continue
         rows = rd(p); n = sum(int(r['n_copies']) for r in rows); want = 0; arrs = set()
         for st in ('sat', 'new'):
-            d = os.path.join(T, 's03_pristine', G, SETNAME[st]) if os.path.isdir(os.path.join(T, 's03_pristine', G, SETNAME[st])) else setdir(T, st, G)
+            d = os.path.join(s03_root(a), G, SETNAME[st]) if os.path.isdir(os.path.join(s03_root(a), G, SETNAME[st])) else setdir(T, st, G)
             if os.path.exists(os.path.join(d, '03_monomer_copies.tsv')): want += nrows(os.path.join(d, '03_monomer_copies.tsv')); arrs |= {r['array_id'] for r in rd(os.path.join(d, '02_satellite_arrays.tsv'))}
         g.check(n == want, f'gfork_copies_{G}', f'copies in the route table {n} = copies of step 03 {want}')
         got = {r['array_id'] for r in rows}; g.check(arrs <= got, f'gfork_arrays_{G}', f'arrays without a row: {len(arrs - got)} of {len(arrs)}')
@@ -462,7 +541,7 @@ def gsplit(a):
     # v5.0 (2026-11-26, non-exclusive fork): with fork_mode = layers NO copy leaves the satDNA path: the path tables hold every step-03 copy
     for G in a.genomes:
         for st in ('sat', 'new'):
-            pr = os.path.join(a.tree, 's03_pristine', G, SETNAME[st], '03_monomer_copies.tsv'); pt = os.path.join(setdir(a.tree, st, G), '03_monomer_copies.tsv')
+            pr = os.path.join(s03_root(a), G, SETNAME[st], '03_monomer_copies.tsv'); pt = os.path.join(setdir(a.tree, st, G), '03_monomer_copies.tsv')      # 2026-12-04 (WL45 L13): the step-03 folder the fork read (--s03-root; default <tree>/s03_pristine)
             if not os.path.exists(pr): g.check(False, f'gsplit_pristine_{st}_{G}', f'{pr} missing: the path tables cannot be compared with step 03'); ok = False; continue
             same = os.path.exists(pt) and md5file(pt) == md5file(pr)      # review two-ways no. 8: identical, not only the same row count
             g.check(same, f'gsplit_allcopies_{st}_{G}', f'satDNA path table {"identical to" if same else "DIFFERS from (or is missing)"} the step-03 table ({nrows(pr)} copies): no copy leaves the path')
@@ -487,7 +566,9 @@ if __name__ == '__main__':
     GATES = ['g03', 'g03all', 'gdefs', 'gA', 'gcat', 'gprod', 'gfinal', 'gfork', 'gsplit', 'gxsp']
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0]); ap.add_argument('gate', choices=GATES)
     ap.add_argument('--tree', default=None); ap.add_argument('--set', choices=['sat', 'new']); ap.add_argument('--genome'); ap.add_argument('--cf-dir', dest='cf_dir', help='g03: folder of the counterfactual tables (default [g03_classes] counterfactual_dir or <run>/g03cf/<G>)'); ap.add_argument('--dir', help='g03: the step-03 folder to check')
-    a = ap.parse_args(); a.tree = P(a.tree or sc5.run_root()); a.dir = P(a.dir) if a.dir else None
+    ap.add_argument('--seeds', default='', help='g03: the seed table the tables of --dir stand for (default: genome key seeds); given by the driver for a patched step-03 folder')
+    ap.add_argument('--s03-root', dest='s03_root', default='', help='gfork / gsplit: folder with <G>/existing and <G>/new step-03 tables (default <tree>/s03_pristine)')
+    a = ap.parse_args(); a.tree = P(a.tree or sc5.run_root()); a.dir = P(a.dir) if a.dir else None; a.seeds = P(a.seeds) if a.seeds else None; a.s03_root = P(a.s03_root) if a.s03_root else None
     a.genomes = [a.genome] if a.genome else sc5.genomes()
     if a.gate == 'g03' and not (a.set and a.genome): ap.error('g03 needs --set and --genome')
     globals()[a.gate](a)

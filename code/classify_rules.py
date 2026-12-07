@@ -76,6 +76,32 @@ def rule_old(s_axis, element_class_59b, ratio_59b):
 
 
 LABELS = ('gene_array', 'gene_derived_satellite', 'satellite', 'unresolved')
+HAND_CHECKS = ('agree', 'disagree', 'no-evidence')
+
+
+def hand_check(decision, g):
+    """2026-12-04 (lane WL45 L13; author decision WL45.MACSAT06.EVIDENCE). A hand decision was taken on a family of an OLDER run and reaches a
+    family of this run through its NAME. It is applied only when the evidence of THIS run supports it. g = the 59g row of the family in
+    this run (dict of its columns) or None. -> (check, evidence text); check in HAND_CHECKS:
+      no-evidence   no 59g row for the family in this run, or the row has no sequence axis: the decision is NOT applied
+      agree         gene_array: the unit consensus of this run holds an intact gene (sequence_axis intact_gene: identity >= GENE_ID and
+                    reference coverage >= GENE_COV to an annotated gene of the genome) AND the unit is gene + spacer (unit_organization
+                    gene_plus_spacer: unit <= 2.5 x the gene). The annotation axis (59b ratio) is NOT asked: it is the axis the decision
+                    was taken to overrule. gene_derived_satellite: sequence_axis gene_derived. satellite: sequence_axis none.
+                    unresolved: the 59g rule of this run says unresolved. The decision is applied.
+      disagree      a 59g row exists and does not support the decision: the decision is NOT applied; the label stays the 59g label
+    A disagreement and a missing evidence are for the author (gate gcat): neither side overrules the other silently."""
+    if decision not in LABELS: raise ValueError(f'unknown hand decision {decision!r}')
+    if not g: return 'no-evidence', 'no 59g row for this family in this run'
+    ax = (g.get('sequence_axis') or '').strip(); org = (g.get('unit_organization') or '').strip(); rl = (g.get('unit_content_rule') or '').strip()
+    ev = (f"59g of this run: sequence_axis={ax or 'NA'} (best gene {g.get('gene_best_class') or 'none'}, identity {g.get('gene_best_ident', 'NA')}, reference coverage {g.get('gene_best_refcov', 'NA')}); "
+          f"unit_organization={org or 'NA'}; unit_content_rule={rl or 'NA'}; element_class_59b={g.get('element_class_59b', 'NA')}")
+    if not ax: return 'no-evidence', ev
+    if decision == 'gene_array': ok = ax == 'intact_gene' and org == 'gene_plus_spacer'
+    elif decision == 'gene_derived_satellite': ok = ax == 'gene_derived'
+    elif decision == 'satellite': ok = ax == 'none'
+    else: ok = rl == 'unresolved'
+    return ('agree' if ok else 'disagree'), ev
 
 
 def label_of_record(fam_label, b59_element_class, gene_class_59g, gene_class_59b=''):

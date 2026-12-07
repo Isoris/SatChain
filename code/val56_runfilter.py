@@ -8,8 +8,9 @@ SCORE per run = bp-weighted mean over the track bins overlapping the run (weight
   --signal given : the step-48 1-kb tandem signal (k-mer recurrence excess at the 02 ARRAY period): a run whose true unit differs from its
                    02 period can fail for the wrong reason (48_summary unit_mismatch), so --scan57 is preferred when it exists.
   n_bins is written per run; a run with fewer than --min-bins overlapping bins is flagged few_bins (decided on its weighted mean anyway).
-BACKGROUND: the same track, bins whose midpoint lies OUTSIDE ALL candidate intervals (step-02 intervals, step-36 runs, the scored runs,
-  every --exclude BED: other HMM run sets, new candidates), every --subsample-th bin (default 1 = all bins, as val56_signal). The
+BACKGROUND: the same track, bins whose midpoint lies OUTSIDE ALL candidate intervals OF THIS RUN (step-02 intervals, the scored runs,
+  every --exclude BED: other HMM run sets, new candidates; since 2026-12-04 NOT the step-36 runs of v4.5, which are read for the
+  comparison columns only: WL45.PENDING.DROP_STEP36), every --subsample-th bin (default 1 = all bins, as val56_signal). The
   pre-2026-11-01 null (inside 02 intervals but in no run) held uncalled tandem sequence (CA34). Threshold = quantile q of the background;
   the share of exactly-zero background bins is reported because it decides how trivial a low q is (HB08).
 OUTPUTS (--dest): 56_runs_validated_q<q>.bed per q, val56_runs_<tag>.tsv (score, n_bins, lag, flags, kept_q<q>), val56_benchmark_<tag>.tsv
@@ -99,9 +100,14 @@ def main():
     if bool(a.signal) == bool(a.scan57): ap.error('give exactly one of --signal (48 track) or --scan57 (57 scan)')
     os.makedirs(a.dest, exist_ok=True); Q = [float(x) for x in a.q.split(',')]
     runs = read_runs(a.runs); R36 = bed(a.bed36); track, ML = read_track(a)
-    cand = collections.defaultdict(list)                                   # every candidate interval: 02, 36, runs, --exclude
+    # 2026-12-04 (lane WL45 L13; author decision WL45.PENDING.DROP_STEP36). The step-36 intervals (--bed36) are a table of the v4.5 runs. Until this
+    # date they were also taken out of the BACKGROUND, so an older table could move the threshold of this run wherever a 36 interval lay outside
+    # every array and run of the run (cfg L run of 3 Dec 2026: 0 scan windows, lane WL45 L11 F04). Now the background excludes only intervals of
+    # THIS run: the 02 intervals, the scored runs and every --exclude BED. --bed36 stays for the comparison columns (shared36_bp per run; Mb shared
+    # with 36, fraction of 36 bp kept and Mb added in the benchmark table), which decide nothing.
+    cand = collections.defaultdict(list)                                   # every candidate interval of this run: 02, runs, --exclude
     for r in csv.DictReader(open(a.a02), delimiter='\t'): cand[r['chrom']].append((int(r['start_0based']), int(r['end'])))
-    for d in (R36, runs) + tuple(bed(p) for p in a.exclude):
+    for d in (runs,) + tuple(bed(p) for p in a.exclude):
         for c, v in d.items(): cand[c] += [(x[0], x[1]) for x in v]
     for c in cand:                                                         # merge
         m = []

@@ -2,3 +2,78 @@
 #   gate = "g03_new_Gar"   check = "g03_confinement"   digest = "sha256:..."   n_rows = 16   reason = "..."   by = "..."   date = "..."
 # gate names carry set and genome. The digest is over exactly the rows of logs/gate_<gate>_review_<check>.tsv: other rows, other digest,
 # not accepted. A change of this file needs a new freeze (config/); no finished unit becomes stale (not a settings.toml section).
+
+# 2026-12-04, lane WL45 L06: accepted by the coordinator under the author's delegation of 4 Dec 2026 ("you could follow the recommended gates";
+# memory feedback-satchain-gates-follow-recommendation). Causes: D:\_WL_g03_configL_rules_2026-12-04\L05_input02_cause (input02) and
+# L01_gate_rule\eval\after_r3 / after_r4 (tract tests). Registered in F:\data\_WORK_CONTROL as WL45.G03.ACCEPT_*.
+
+[[accept]]
+gate = "g03_sat_Gar"
+check = "g03_input02"
+digest = "sha256:58de8a10a20b626395b813a8e13dc47020e95c1111022908abd24813dced69b9"
+n_rows = 1
+reason = "Gar_SAT00897 period_mode_bp 45 -> 92: the v1.0.2 N mask over C_gar_LG15 1806485-4039272 drops the three 02 scan windows inside it; the array shrinks to the window 4040000-4050000 (identical md5 in both FASTAs) and the mode is recomputed by the code's rule {data version}. Recomputed with the production scan on both FASTAs (lane WL45 L05)."
+by = "coordinator (author delegation 4 Dec 2026)"
+date = "2026-12-04"
+
+[[accept]]
+gate = "g03_sat_Mac"
+check = "g03_input02"
+digest = "sha256:f533b8bb511b4fd27481474cd90f9a3ac778194a3f456eed30eb378f3dd0814e"
+n_rows = 1
+reason = "Mac_SAT01113 (= v4.9 Mac_SAT01115) period_mode_bp 42 -> 78: the v1.0.2 N mask over C_mac_LG15 26034389-26947880 drops six 02 scan windows; the three shared windows are identical (md5) and the mode of [78, 40, 66] is a tie broken by window order {data version}. Recomputed with the production scan (lane WL45 L05)."
+by = "coordinator (author delegation 4 Dec 2026)"
+date = "2026-12-04"
+
+[[accept]]
+gate = "g03_sat_Gar"
+check = "g03_confinement"
+digest = "sha256:8ae7f200b6050fc1eba35947dcd7583a584c0aba87a3083f24832b2b6fc57734"
+n_rows = 1
+reason = "Gar_SAT00897 tiles follow its period_mode_bp change from the LG15 mask {data version} (accepted input02 row); copies 1,401 -> 165 = 0.01 % of the set: tolerable for the release."
+by = "coordinator (author delegation 4 Dec 2026)"
+date = "2026-12-04"
+
+[[accept]]
+gate = "g03_sat_Mac"
+check = "g03_confinement"
+digest = "sha256:197d564c6caa6e0d345655bc763a664ac93cc046519319ee357f0b3534833f19"
+n_rows = 1
+reason = "Mac_SAT01113 tiles follow its period_mode_bp change from the LG15 mask {data version} (accepted input02 row); copies 2,491 -> 949 = 0.05 % of the set: tolerable for the release."
+by = "coordinator (author delegation 4 Dec 2026)"
+date = "2026-12-04"
+
+[[accept]]
+gate = "g03_new_Gar"
+check = "g03_confinement"
+digest = "sha256:a4fc68c6119de7d8506330b4d6b6f3d1dd2be3f4d5ebc52aab8d1cacc82afedd"
+n_rows = 4
+reason = "Gar_NEW00188, 00934, 00935, 00939: tract regions masked before the decomposition cover 80-99.8 % of these 2-3 kb arrays, so the tiling outside them falls under the 0.90 coverage bound (00934 / 00935: baseline covers 3 / 5 bp outside the regions); cause most likely {definition} tract scan, not shown by the gate. Copies 433 -> 65 = 0.05 % of the set: tolerable for the release."
+by = "coordinator (author delegation 4 Dec 2026)"
+date = "2026-12-04"
+
+[[accept]]
+gate = "g03_new_Mac"
+check = "g03_confinement"
+digest = "sha256:911cc49c2666ff9e74a4ecec55e20f12d5105b2f47f971f8fcc82897285cc1d0"
+n_rows = 3
+reason = "Mac_NEW00159, 00474, 00856: tract regions masked before the decomposition (16-44 % of the array); the run keeps no tile outside the regions (baseline 4,174 / 2,516 / 1,112 bp); cause most likely {definition} tract scan (no seed window left outside the regions), not shown by the gate. Copies 19 -> 18 = 0.02 % of the set: tolerable for the release."
+by = "coordinator (author delegation 4 Dec 2026)"
+date = "2026-12-04"
+
+[[accept]]
+gate = "g03all"
+check = "g03all_copies_Gar"
+digest = "sha256:d69445ff381b479a541476d2bee86121a344fcf3e79fac477cc225ccd85b5b9b"
+n_rows = 1
+reason = "Gar copies 1,319,842 exceed the previous run (v4.9, 1,289,860) by 29,982 (2.3 %). Part identified (D:/_WL_g03_configL_rules_2026-12-04/L06_accept/g03all_gar_copies_parts.py): the 412 sat arrays with a detector seed class (D..) in their run tiles add +94,478 copies {definition}: detector seed units, which the v4.9 baseline ran without, enter the tiling under configuration L (tested admission); every other group is at or below the baseline (strict +0, seeded without a seed class -31,581, decision_changed -28,953). Without them Gar = about 1,225,364, inside the bound. Mac copies and both confident-bp items pass."
+by = "coordinator (author delegation 4 Dec 2026)"
+date = "2026-12-04"
+[[accept]]
+gate = "g03all"
+check = "g03all_copies_Gar"
+digest = "sha256:301c82d5d0310f4b38b223baef126e4a9ae064049458ff6c69098f28c9cf4a2a"
+n_rows = 1
+reason = "After the step-03 patch (WL45.RESTART.SCOPE, 5 Dec 2026): Gar copies 1,320,546 exceed the previous run (v4.9, 1,289,860). Same cause as the 4 Dec acceptance (digest d69445ff): sat arrays with a detector seed class in their run tiles (sat:seeded +63,574) {definition}. The patch itself moves the count by +704 (1,319,842 -> 1,320,546), all from 7 of the 69 affected arrays (existing Gar_SAT00764 +361, Gar_SAT00614 +212, Gar_SAT00972 +130, Gar_SAT00720 +14; new Gar_NEW01134 -41, Gar_NEW01189 +17, Gar_NEW00441 +11); no array outside the affected list changed (D:/_WL_g03_configL_rules_2026-12-04/L06_accept/patch_copies_delta_Gar.py). g03patch 42/42 PASS; Mac copies and both confident-bp items pass."
+by = "coordinator (author delegation 4 Dec 2026)"
+date = "2026-12-05"
