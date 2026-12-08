@@ -2229,7 +2229,7 @@ outputs = ["{run}/epath/nonb/E_module_nonB_representative_predictions.tsv", "{ru
            "{run}/epath/nonb/nonB_analysed_intervals.tsv", "{run}/epath/nonb/nonB_tracks.tsv", "{run}/epath/nonb/nonB_validation_cells.tsv", "{run}/epath/nonb/nonB_scan_stats.tsv",
            "{run}/epath/nonb/nonB_unit_features.tsv", "{run}/epath/nonb/nonB_manifest.json"]      # F6b: unit features (gnonb recomputes junction_spanning from them); manifest with the hash of the REQUIRED control-cell design. 20 tracks since F6b (two G-run readings, four STR readings, two triplex purity readings)
 cmds = [["{py}", "{code}/nonb_scan.py", "--genomes", "@each:{g}"]]
-memcap = 2000
+memcap = 6000      # 2026-12-08 author: raised 2000 -> 4000 (7 Dec) -> 6000 (killed at 4019 MB, try12b); not in any fingerprint
 steps = [
   "control cells | nonb_controls.py | planted POS- / NEG- sequences per track (fixtures): the per-cell validation of each track of this parameter set",
   "representatives | nonb_scan.py | E library reference + lowest-divergence instance; library modules validated against the genome; module per homology group; compound per type",
@@ -2707,7 +2707,7 @@ soft_fail = true
 inputs = ["@each:{run}/sat_profiles/sat_profiles_units_{g}.tsv", "{run}/xsp/library/edges.tsv"]
 outputs = ["{run}/xsp/profiles/sat_profiles_pairs.tsv", "{run}/xsp/profiles/sat_profiles_pair_columns.tsv.gz"]
 cmds = [["{py}", "{code}/xsp_profile_pairs.py", "--profiles", "{run}/sat_profiles", "--out", "{run}/xsp/profiles", "--genomes", "@each:{g}", "--defs-dirs", "@each:{s.defs_final}/{g}", "--edges", "{run}/xsp/library/edges.tsv"]]
-memcap = 1500
+memcap = 4000      # 2026-12-07 author (with nonb_scan): raised from 1500 (killed at 1523 MB, try11); not in any fingerprint
 source = "NEW 2026-12-02 (lane L23): the part of stage sat_profiles_pairs that needed the library; same function (sat_profiles.cmd_pairs), not edited"
 
 [[stage]]

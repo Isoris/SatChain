@@ -67,7 +67,7 @@ Outputs (D): sat_profiles_units_<G>.tsv (every unit, every level, pooled rows), 
   sat_profiles_positions_<G>.tsv.gz, sat_profiles_copies_<G>.tsv.gz, sat_profiles_blocks_<G>.tsv, sat_profiles_landscape_<G>.tsv,
   sat_profiles_partition_<G>.tsv, sat_profiles_siblings_<G>.tsv, sat_profiles_consensus_<G>.fa, RUN_<G>.json;
   sat_profiles_pairs.tsv, sat_profiles_pair_columns.tsv.gz; sat_profiles_controls.tsv; sat_profiles_robust_<G>.tsv"""
-import argparse, collections, csv, gzip, hashlib, io, json, math, os, random, sys, time
+import argparse, collections, csv, gzip, hashlib, heapq, io, json, math, os, random, sys, time
 import numpy as np, edlib, parasail
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checkpoint as ckp
@@ -712,6 +712,11 @@ def rdt(p):
     with open(p, encoding='utf-8', newline='') as fh: return list(csv.DictReader((l for l in fh if not l.startswith('#')), delimiter=TAB))
 
 
+def irdt(p):
+    """rdt as a stream (2026-12-08, PW008): the same rows in the same order, one at a time"""
+    with open(p, encoding='utf-8', newline='') as fh: yield from csv.DictReader((l for l in fh if not l.startswith('#')), delimiter=TAB)
+
+
 def bp_bin(L):
     for lo, hi, nm in ((0, 10, '<10'), (10, 50, '10-49'), (50, 100, '50-99'), (100, 200, '100-199'), (200, 500, '200-499'), (500, 1000, '500-999')):
         if lo <= L < hi: return nm
@@ -1276,7 +1281,7 @@ def cmd_pairs(a):
     for x in a.extra or []:
         p, q = x.split(':'); gp, gq = genome_of_name(p, a.genomes), genome_of_name(q, a.genomes); pairs.append((gp, p, gq, q, lvl(level_of(p), level_of(q), gp, gq), 'extra'))
     if a.edges and os.path.exists(a.edges):     # every edge of the cross-species library, at every level (family, subfamily, letter)
-        for r in rdt(a.edges):
+        for r in irdt(a.edges):                 # 2026-12-08 (PW008): streamed, the same rows in the same order (the list of 640k dicts took ~2 GB)
             if r['genome_a'] in a.genomes and r['genome_b'] in a.genomes:
                 pairs.append((r['genome_a'], r['id_a'], r['genome_b'], r['id_b'], lvl(r['level_a'], r['level_b'], r['genome_a'], r['genome_b']), f"xsp:{r['edge_type']}"))
     for G, D in zip(a.genomes, a.defs_dirs or []):
@@ -1291,24 +1296,43 @@ def cmd_pairs(a):
         k = (p[0], p[1], p[2], p[3]); k2 = (p[2], p[3], p[0], p[1])
         if k in ded or k2 in ded: (ded.get(k) or ded.get(k2))[5].add(p[5]); continue
         ded[k] = [p[0], p[1], p[2], p[3], p[4], {p[5]}]
+    del pairs
     for v in ded.values(): want[v[0]].add(v[1]); want[v[2]].add(v[3])
     prof = {G: load_lite(a.dest, G, want[G]) for G in a.genomes}
-    rows, crows = [], []
-    for k in sorted(ded):
-        ga, fa, gb, fb, lv, links = ded[k]; link = ';'.join(sorted(links)); sx = dict(species_a=SP.get(ga, ga), species_b=SP.get(gb, gb), comparison=comp(ga, gb))
-        A = prof.get(ga, {}).get(fa); B = prof.get(gb, {}).get(fb)
-        if A is None or B is None:      # 2026-11-29: the reason has its own columns (it was written into the numeric column rep_identity)
-            rows.append(dict(level=lv, genome_a=ga, unit_a=fa, genome_b=gb, unit_b=fb, link=link, parent='', rep_identity='', pair_status='NOT_TESTED',
+    # 2026-12-08 (PW008, memory): the same rows in the same order, without holding them. The per-column rows are written to the gz while the
+    # pairs are computed (sorted(ded) order, as before); each pair row is kept only as its written tsv line. The pair table is then written
+    # in the order of the former sort: the pairs of ded sorted by the same key (keys are unique: ded keys are unique), merged with the
+    # sibling rows (stable sort); on an equal key a ded row comes first, as in the former stable sort of [ded rows] + [sibling rows].
+    order = {'family_cross_species': 0, 'family_within_species': 0.5, 'family_within_genome': 1, 'subfamily_within_family': 2, 'letter_within_subfamily': 3}
+    skey = lambda r: (order.get(r['level'], 4), r['level'], r['genome_a'], r['unit_a'], r['genome_b'], r['unit_b'])
+    lines = {}; buf = io.StringIO(); bw = csv.writer(buf, delimiter=TAB, lineterminator='\n')
+    def keep(k, r):
+        bw.writerow([r.get(c, '') for c in PAIR_COLS]); lines[k] = buf.getvalue(); buf.seek(0); buf.truncate()
+    def column_rows():
+        for k in sorted(ded):
+            ga, fa, gb, fb, lv, links = ded[k]; link = ';'.join(sorted(links)); sx = dict(species_a=SP.get(ga, ga), species_b=SP.get(gb, gb), comparison=comp(ga, gb))
+            A = prof.get(ga, {}).get(fa); B = prof.get(gb, {}).get(fb)
+            if A is None or B is None:      # 2026-11-29: the reason has its own columns (it was written into the numeric column rep_identity)
+                keep(k, dict(level=lv, genome_a=ga, unit_a=fa, genome_b=gb, unit_b=fb, link=link, parent='', rep_identity='', pair_status='NOT_TESTED',
                              status_reason=' and '.join(x for x, y in ((fa, A), (fb, B)) if y is None) + ' not profiled (NOT_TESTED unit or not in the definitions of this run)', **sx)); continue
-        r, cols = pair_families(A, B, fa, fb, ga, gb, lv, link); r.update(sx); rows.append(r); crows += cols
+            r, cols = pair_families(A, B, fa, fb, ga, gb, lv, link); r.update(sx); keep(k, r)
+            yield from cols
+    atomic_tsv(os.path.join(a.dest, 'sat_profiles_pair_columns.tsv.gz'), PCOL_COLS, column_rows(), gz=True)
+    sib = []
     for G in a.genomes:
         p = os.path.join(a.dest, f'sat_profiles_siblings_{G}.tsv')
-        if os.path.exists(p): rows += [dict(r, species_a=SP[G], species_b=SP[G], comparison='within_genome', pair_status='TESTED') for r in rdt(p)]
-    order = {'family_cross_species': 0, 'family_within_species': 0.5, 'family_within_genome': 1, 'subfamily_within_family': 2, 'letter_within_subfamily': 3}
-    rows.sort(key=lambda r: (order.get(r['level'], 4), r['level'], r['genome_a'], r['unit_a'], r['genome_b'], r['unit_b']))
-    atomic_tsv(os.path.join(a.dest, 'sat_profiles_pairs.tsv'), PAIR_COLS, rows)
-    atomic_tsv(os.path.join(a.dest, 'sat_profiles_pair_columns.tsv.gz'), PCOL_COLS, crows, gz=True)
-    print(f'pairs: {len(rows)} rows ({collections.Counter(r["level"] for r in rows)}), {time.time() - t0:.0f} s', flush=True)
+        if os.path.exists(p): sib += [dict(r, species_a=SP[G], species_b=SP[G], comparison='within_genome', pair_status='TESTED') for r in rdt(p)]
+    sib.sort(key=skey)
+    dkey = lambda k: (order.get(ded[k][4], 4), ded[k][4], k[0], k[1], k[2], k[3])
+    def ded_rows():     # the kept line read back into its fields: csv writes these strings exactly as it wrote the values
+        for k in sorted(ded, key=dkey):
+            f = next(csv.reader([lines.pop(k)], delimiter=TAB)); yield dkey(k), f
+    nlev = collections.Counter()
+    def all_rows():
+        for kv in heapq.merge(ded_rows(), ((skey(r), r) for r in sib), key=lambda kv: kv[0]):
+            nlev[kv[0][1]] += 1; yield kv[1]
+    atomic_tsv(os.path.join(a.dest, 'sat_profiles_pairs.tsv'), PAIR_COLS, all_rows())
+    print(f'pairs: {sum(nlev.values())} rows ({nlev}), {time.time() - t0:.0f} s', flush=True)
 
 
 # ----------------------------------------------------------------------------------------------------------------- controls
