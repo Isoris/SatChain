@@ -2,14 +2,38 @@
   "upload_type": "software",
   "title": "SatChain: satellite DNA discovery, classification and array architecture from genome assemblies",
   "creators": [
-    {"name": "ANDRES, Quentin Ludovic Stephane", "affiliation": "Kasetsart University", "orcid": "0009-0003-3434-1778"}
+    {
+      "name": "ANDRES, Quentin Ludovic Stephane",
+      "affiliation": "Kasetsart University",
+      "orcid": "0009-0003-3434-1778"
+    }
   ],
-  "description": "<p>SatChain finds satellite DNA in genome assemblies, classifies it, and describes how the arrays are built. It goes from candidate tandem arrays to monomer copies, families, subfamilies, letters and variants, compound modules (E elements), higher-order repeats, strand and array orientation, local / dispersed / global recurrence, conservation and divergence profiles, a cross-species family library, and an EDTA-style composition report.</p><p>Every candidate copy goes through two library builders run in parallel, the monomer way (satellite families) and the E way (motif tracts and compound modules); unit length decides nothing. Labels are evidence columns, never filters, and the two libraries rejoin by coordinate before the architecture stages. Every analysis carries NEG- (shuffled or random) and POS- (planted, known answer) controls and gives one status per unit (SUPPORTED, SUPPORTED_PROVISIONAL, NOT_DETECTED_WITH_VALIDATED_POWER, UNRESOLVED, NOT_TESTED); only SUPPORTED rows are promoted, and each block ends in a gate. The pipeline is one code tree driven by a DAG kept as data (dag/stages.toml); long steps save per unit and resume after a stop.</p><p>Built for the two haplotypes of the F1 hybrid catfish assembly fClaHyb (<i>Clarias gariepinus</i> and <i>Clarias macrocephalus</i>); new genomes are added through configuration only.</p><p><b>Pre-release.</b> v5.0 was tested on a test tree but has not yet been run on the production data. The satellite DNA results of record are the SatChain v4.7 archives in the genome record <a href=\"https://doi.org/10.5281/zenodo.22431721\">10.5281/zenodo.22431721</a>.</p>",
+  "description": "<p>SatChain finds satellite DNA in genome assemblies, classifies it, and describes how the arrays are built. It goes from candidate tandem arrays to monomer copies, families, subfamilies, letters and variants, compound modules (E elements), higher-order repeats, strand and array orientation, local / dispersed / global recurrence, conservation and divergence profiles, a cross-species family library, and an EDTA-style composition report.</p><p>Every candidate copy goes through two library builders run in parallel, the monomer way (satellite families) and the E way (motif tracts and compound modules); unit length decides nothing. Labels are evidence columns, never filters, and the two libraries rejoin by coordinate before the architecture stages. Every analysis carries NEG- (shuffled or random) and POS- (planted, known answer) controls and gives one status per unit (SUPPORTED, SUPPORTED_PROVISIONAL, NOT_DETECTED_WITH_VALIDATED_POWER, UNRESOLVED, NOT_TESTED); only SUPPORTED rows are promoted, and each block ends in a gate. The pipeline is one code tree driven by a DAG kept as data (dag/stages.toml); long steps save per unit and resume after a stop.</p><p>Built for the two haplotypes of the F1 hybrid catfish assembly fClaHyb (<i>Clarias gariepinus</i> and <i>Clarias macrocephalus</i>); new genomes are added through configuration only.</p><p><b>Release 5.0.1.</b> The code of the production run of 3 Dec 2026 (configuration L, tag v5.0.0) with the fixes made during and after that run: the detector-seed builder stage, the step-03 patch stages, history-only gate items, the pending-stage fixes (coordinate join, step-54 report-only, step-36 dropped, declared inputs), and lower memory use in sat_profiles pairs with raised stage memory caps. Satellite DNA results from this version are in the genome record <a href=\"https://doi.org/10.5281/zenodo.14864260\">10.5281/zenodo.14864260</a>.</p>",
   "license": "MIT",
-  "keywords": ["satellite DNA", "tandem repeats", "higher-order repeats", "repeat annotation", "genome assembly", "Clarias", "catfish", "bioinformatics pipeline"],
-  "related_identifiers": [
-    {"relation": "isSupplementTo", "identifier": "10.5281/zenodo.22431721", "scheme": "doi", "resource_type": "dataset"},
-    {"relation": "isSupplementTo", "identifier": "https://github.com/Isoris/SatChain", "scheme": "url", "resource_type": "software"}
+  "keywords": [
+    "satellite DNA",
+    "tandem repeats",
+    "higher-order repeats",
+    "repeat annotation",
+    "genome assembly",
+    "Clarias",
+    "catfish",
+    "bioinformatics pipeline"
   ],
-  "language": "eng"
+  "related_identifiers": [
+    {
+      "relation": "isSupplementTo",
+      "identifier": "10.5281/zenodo.22431721",
+      "scheme": "doi",
+      "resource_type": "dataset"
+    },
+    {
+      "relation": "isSupplementTo",
+      "identifier": "https://github.com/Isoris/SatChain",
+      "scheme": "url",
+      "resource_type": "software"
+    }
+  ],
+  "language": "eng",
+  "version": "5.0.1"
 }
