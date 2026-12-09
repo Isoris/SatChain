@@ -60,7 +60,7 @@ ROW3 = ('3', 'Both rejoin in one coordinate map that the architecture reads', 'a
     ('Runs', 'copy-chain HMM', 'confident / weak / gap observations; split at assembly gaps', 'background tandem signal', 'runs of record'),
     ('Higher-order units', 'lag test by support + k-mer spectrum', 'order, unit bp from genomic distance; strand pattern', 'POS- planted HORs, NEG- two domains', 'HOR'),
     ('Composite units, unit types', 'block + spacer; period; orientation', 'unit period given interruption lengths; spacer orientation', 'POS- / NEG- planted loci', 'block structure'),
-    ('Recurrence', 'local, global, dispersed tests', 'own-shuffle null; dispersed conditioned on the tandem unit', 'POS- 421 of 424 local', 'recurrence'),
+    ('Recurrence', 'local, global, dispersed tests', 'own-shuffle null; dispersed conditioned on the tandem unit', 'POS- 527 of 530 local', 'recurrence'),
     ('Locus architecture', 'classes P C V I S R G', 'classes unchanged; evidence statuses as added columns', 'confusion class x status', 'architecture'),
 ])
 ROW4 = ('4', 'Profiles, species comparison and composition come from the same map', 'out', [
@@ -295,8 +295,10 @@ ED pointers to number (placeholders in the figure, by topic):
 - evidence labels, copy recovery, unit reduction, E-way seeds, module guard, E elements, E modules, HOR, recurrence, architecture,
   profiles, cross-species, composition: [COLLABORATOR: ED figure numbers?]
 
-Numbers shown in the level-2 controls are test-tree values of 2026-11-26 / 27 (not a production run): evidence labels POS- 600 / 600,
-NEG- 4 / 936; recurrence local POS- 421 / 424. Update them from the run of record before submission.
+Numbers shown in the level-2 controls are those of the run of record (fClaHyb v1.0.2 haplotypes, configuration L, run of 3 Dec 2026):
+evidence labels POS- 600 / 600 (POS-synthetic, label monomer_satellite), NEG- 4 / 936 (NEG-shuffled-grid labelled monomer_satellite),
+both genomes, from fork/<genome>/evidence_summary.tsv; recurrence local POS- 527 / 530 (NEG- 4 / 250, VALIDATED), from
+recurrence/METHOD_VALIDATION_rec_profile.tsv.
 Code: docs/figures/method_diagram/build_method_diagram.py of the SatChain repository (content table CONTENT at the top; layout presets LAYOUTS,
 page-height bound H_BOUND_MM, measured sizes in method_diagram_layout_check.tsv).
 """

@@ -2,12 +2,13 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24596470.svg)](https://doi.org/10.5281/zenodo.24596470)
 
-Built 2026-11-25 from the handoff `satchain_v5.0_handoff_2026-11-25`. **Not run on production data: the author reviews first.**
+Built 2026-11-25 from the handoff `satchain_v5.0_handoff_2026-11-25`. v5.0.0 was run on the deposited fClaHyb v1.0.2 haplotypes (Gar, Mac)
+in the final run of 3 Dec 2026 (configuration L); this release, 5.0.1, adds the fixes made during and after that run (`CHANGES.md`).
 Satellite DNA discovery and architecture, genome to tables, as one code tree and one execution DAG. Unpublished research data.
 
 > In this git repository: v4.7-v4.9 are in the history (tags `v4.7`, `v4.9`). The internal review records (`review/`), the open
 > decisions (`OPEN_DECISIONS*`) and the small inputs of record (`inputs/`) are kept outside git; the inputs go to Zenodo.
-> Experimental: tested on a test tree, not yet run on production data.
+> Run of record: v5.0.0 on the fClaHyb v1.0.2 haplotypes, configuration L, run of 3 Dec 2026.
 
 ## Method overview
 
