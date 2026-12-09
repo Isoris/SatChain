@@ -9,6 +9,22 @@ Satellite DNA discovery and architecture, genome to tables, as one code tree and
 > decisions (`OPEN_DECISIONS*`) and the small inputs of record (`inputs/`) are kept outside git; the inputs go to Zenodo.
 > Experimental: tested on a test tree, not yet run on production data.
 
+## Method overview
+
+![SatChain method, level 1](docs/figures/method_diagram/method_diagram_level1.png)
+
+Level 1: detection and monomer recovery, the two library builders (monomer way and E way), one coordinate map of feature layers,
+and the analyses read from it; every step validated with planted POS- / NEG- controls. Caption: `docs/figures/method_diagram/method_diagram_caption.md`
+(vector versions: `.pdf`, `.svg`).
+
+<details><summary>Level 2: method details and the control behind each step (two pages)</summary>
+
+![SatChain method, level 2a: rows 1-2](docs/figures/method_diagram/method_diagram_level2a.png)
+
+![SatChain method, level 2b: rows 3-4 and validation](docs/figures/method_diagram/method_diagram_level2b.png)
+
+</details>
+
 ## Read in this order
 
 | file | what it is |
