@@ -9,6 +9,9 @@ Satellite DNA discovery and architecture, genome to tables, as one code tree and
 > In this git repository: v4.7-v4.9 are in the history (tags `v4.7`, `v4.9`). The internal review records (`review/`), the open
 > decisions (`OPEN_DECISIONS*`) and the small inputs of record (`inputs/`) are kept outside git; the inputs go to Zenodo.
 > Run of record: v5.0.0 on the fClaHyb v1.0.2 haplotypes, configuration L, run of 3 Dec 2026.
+> Incomplete layers of that run (`release/RELEASE_LAYERS.tsv` of the run, as of 7 Dec 2026): recurrence phase A is partial (4257 pairs and
+> 648 planted pairs not finished at the wall-time budget; they are unresolved or not tested, never negative); recurrence phases B and C
+> and the cross-species TE link were not run; the cross-species profile pairs and the non-B DNA scan failed.
 
 ## Method overview
 
