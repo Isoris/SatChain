@@ -17,6 +17,8 @@ Satellite DNA discovery and architecture, genome to tables, as one code tree and
 
 ![SatChain method, level 1](docs/figures/method_diagram/method_diagram_level1.png)
 
+PDF: [level 1](docs/figures/method_diagram/method_diagram_level1.pdf)
+
 Level 1: detection and monomer recovery, the two library builders (monomer way and E way), one coordinate map of feature layers,
 and the analyses read from it; every step validated with planted POS- / NEG- controls. Caption: `docs/figures/method_diagram/method_diagram_caption.md`
 (vector versions: `.pdf`, `.svg`).
@@ -25,7 +27,11 @@ and the analyses read from it; every step validated with planted POS- / NEG- con
 
 ![SatChain method, level 2a: rows 1-2](docs/figures/method_diagram/method_diagram_level2a.png)
 
+PDF: [level 2a](docs/figures/method_diagram/method_diagram_level2a.pdf)
+
 ![SatChain method, level 2b: rows 3-4 and validation](docs/figures/method_diagram/method_diagram_level2b.png)
+
+PDF: [level 2b](docs/figures/method_diagram/method_diagram_level2b.pdf)
 
 </details>
 
