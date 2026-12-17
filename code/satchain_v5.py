@@ -48,6 +48,7 @@ options:
 
 Template variables in stages.toml: {code} {root} {run} {py} {g} (genome id) {g.<key>} (a key of that genome in genomes.toml)
 {out} = <run>/out/<g.prefix>_satellites   {new} = <run>/new03_<g>   {s.<key>} (settings.toml [paths] or [switches])
+{nout} = where the N-series stages write: settings.toml [paths] n_out_root when set (an overlay), else <run>
 {a} {b} {a.<key>} {b.<key>} in pair stages.  An argument "@each:<text>" in a joint stage expands to one argument per genome.
 An input that starts with "?" is optional (reported, never blocking).
 
@@ -64,7 +65,7 @@ import argparse, datetime, hashlib, json, os, re, shutil, subprocess, sys, time,
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PATCH_SECTION = 's03_patch'           # settings.toml section of the step-03 patch (2026-12-04, WL45 L13)
-STATES =('wired', 'optional', 'decision', 'retired', 'external')
+STATES =('wired', 'optional', 'decision', 'retired', 'external', 'specified')      # specified (2026-12-17, N-series): registered with its contract, no command yet; never enabled
 SCOPES = ('genome', 'joint', 'pair', 'global')
 
 
@@ -164,6 +165,9 @@ class Ctx:
         if key == 's03seeds': return f'{self.run}/s03_patch/{g.id}/seeds_fresh.tsv' if self.patch_on and g is not None else ''
         if key == 'out': return f'{self.run}/out/{g.get("prefix")}_satellites'
         if key == 'new': return f'{self.run}/new03_{g.id}'
+        # [2026-12-17, N-series] {nout} = the root the N-series stages WRITE under: settings.toml [paths] n_out_root when set (an overlay beside a
+        # read-only run of record; code/n_series/run_overlay.py sets it for one call), else the run root itself.
+        if key == 'nout': return str(self.paths.get('n_out_root') or '').replace('\\', '/').rstrip('/') or self.run
         if key.startswith('s.'):
             k = key[2:]
             if k in self.paths: return str(self.paths[k]).replace('\\', '/')
@@ -217,6 +221,7 @@ def load_all(args):
         hit = [s for s in stages if s['id'] == sid]
         if not hit: die(f'--with {sid}: no such stage')
         if hit[0]['state'] == 'retired': die(f'--with {sid}: the stage is retired ({hit[0]["reason"]})')
+        if hit[0]['state'] == 'specified': die(f'--with {sid}: the stage is specified, not implemented ({hit[0]["reason"]})')
         hit[0]['enabled'] = True
     # [2026-12-01, request 2 of receipt WIRING] settings.toml [stages] enable = ["id", ...]: optional / decision stages switched on for
     # every call on this tree (the recorded form of --with; same checks). An empty or absent list changes nothing.
@@ -224,6 +229,7 @@ def load_all(args):
         hit = [s for s in stages if s['id'] == sid]
         if not hit: die(f'config/settings.toml [stages] enable names "{sid}": no such stage in dag/stages.toml')
         if hit[0]['state'] == 'retired': die(f'config/settings.toml [stages] enable names "{sid}": the stage is retired ({hit[0]["reason"]})')
+        if hit[0]['state'] == 'specified': die(f'config/settings.toml [stages] enable names "{sid}": the stage is specified, not implemented')
         hit[0]['enabled'] = True; hit[0]['_by_settings'] = True
     return ctx, stages
 
@@ -784,7 +790,7 @@ def cmd_check_config(ctx, stages, args):
     return rc
 
 
-COL = dict(wired='#2f6f4f', optional='#8a6d1f', decision='#8a3b2f', retired='#777777', external='#3b5b8a')
+COL = dict(wired='#2f6f4f', optional='#8a6d1f', decision='#8a3b2f', retired='#777777', external='#3b5b8a', specified='#5b3b8a')
 
 
 def cmd_dag(ctx, stages, args):
@@ -887,6 +893,7 @@ def main():
     for x in args.stages:   # naming a stage on the command line enables it for this call (not a retired one)
         s = next(s for s in stages if s['id'] == x)
         if s['state'] == 'retired': die(f'stage {x} is retired: {s["reason"]}')
+        if s['state'] == 'specified': die(f'stage {x} is specified, not implemented: {s["reason"]}')
         s['enabled'] = True; s['_named'] = True
     if patterns is not None: args.stages = patterns
     fn = {'list': cmd_list, 'dry-run': cmd_dry, 'run': cmd_run, 'dag': cmd_dag, 'check-config': cmd_check_config, 'freeze': cmd_freeze,

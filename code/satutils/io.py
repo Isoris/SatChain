@@ -7,9 +7,16 @@ class Fasta:
         self.fh = open(path, 'rb'); self.idx = {}
         for l in open(path + '.fai'):
             n, ln, off, lb, lby = l.split('\t')[:5]; self.idx[n] = (int(ln), int(off), int(lb), int(lby))
-    def get(self, chrom, a, b):
-        ln, off, lb, lby = self.idx[chrom]; a = max(0, a); b = min(ln, b); s0 = off + (a // lb) * lby + a % lb; s1 = off + (b // lb) * lby + b % lb
-        self.fh.seek(s0); return self.fh.read(s1 - s0).replace(b'\n', b'').replace(b'\r', b'').decode().upper()
+    def get(self, chrom, a, b, raw=False):
+        """raw=True (2026-12-17, n_series inventory): the case of the file is kept (soft-masking can be counted) and an empty interval gives ''"""
+        ln, off, lb, lby = self.idx[chrom]; a = max(0, a); b = min(ln, b)
+        if raw and b <= a: return ''
+        s0 = off + (a // lb) * lby + a % lb; s1 = off + (b // lb) * lby + b % lb
+        self.fh.seek(s0); q = self.fh.read(s1 - s0).replace(b'\n', b'').replace(b'\r', b'').decode()
+        return q if raw else q.upper()
+    def length(self, chrom):
+        """length of a record from the .fai; -1 when the record is absent (2026-12-17)"""
+        return self.idx[chrom][0] if chrom in self.idx else -1
 def read_fasta(path):
     """small FASTA -> {name: sequence} (name = first word of the header)"""
     d = {}; n = None
