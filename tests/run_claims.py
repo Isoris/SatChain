@@ -5,11 +5,14 @@ kinds of test: unit (synthetic data, runs now), dag (on dag/stages.toml), static
 No run tree (no --run, or a --run folder that does not exist, or a tree in which the stage has not run): the tree claims are
 NOT RUN with the reason, never FAIL, and the exit code is not changed by them (2026-11-29). --only C42,C43 runs these claims only and
 updates only their rows of CLAIMS_RESULTS.tsv (the other rows stay as they are).
-usage: python -B -P -X utf8 tests/run_claims.py [--run D:/satchain_v5.0_tests_2026-11-25/wiring_run] [--only C42,C43,...]"""
+N-series claims C45-C50 (2026-12-18): their unit part runs tests/test_n_series.py; their tree part reads the outputs of the N-series stages
+under --n-out (the overlay root, = {nout}; default the --run root) and, for C46, the lane inventory of record under --wl01.
+usage: python -B -P -X utf8 tests/run_claims.py [--run D:/satchain_v5.0_tests_2026-11-25/wiring_run] [--only C42,C43,...] [--n-out <overlay>] [--wl01 <dir>]"""
 import argparse, collections, csv, hashlib, os, re, subprocess, sys, tempfile, tomllib
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); CODE = os.path.join(ROOT, 'code'); sys.path.insert(0, CODE)
 csv.field_size_limit(1 << 30)
-ap = argparse.ArgumentParser(); ap.add_argument('--run', default=''); ap.add_argument('--only', default=''); A = ap.parse_args(); RUN = A.run.replace('\\', '/')
+ap = argparse.ArgumentParser(); ap.add_argument('--run', default=''); ap.add_argument('--only', default=''); ap.add_argument('--n-out', default=''); ap.add_argument('--wl01', default='')
+A = ap.parse_args(); RUN = A.run.replace('\\', '/')
 ONLY = {x.strip() for x in A.only.split(',') if x.strip()}; NOTREE = 'needs a run tree: give --run'
 if RUN and not os.path.isdir(RUN): print(f'NOTE: run tree {RUN} does not exist: the tree claims are NOT RUN', flush=True); NOTREE = f'run tree {RUN} does not exist'; RUN = ''
 elif RUN: NOTREE = f'the run tree {RUN} does not hold the table of this claim yet (stage not run)'
@@ -363,6 +366,95 @@ def _(): return _suite('test_run_family.py')
 
 @claim('C44', 'FIGURE LIBRARY unit tests pass: selection files validated, stable figure ids, four renderers on synthetic tables, a missing input is SKIPPED_MISSING_INPUT and never a drawn figure', 'unit: tests/test_figure_library.py (synthetic)')
 def _(): return _suite('test_figure_library.py') if os.path.exists(os.path.join(HERE, 'test_figure_library.py')) else (False, 'tests/test_figure_library.py missing')
+
+# ---------------------------------------------------------------- N-SERIES (2026-12-18, lane WL139; branch n-series-2026-12-17)
+NOUT = (A.n_out or RUN).replace('\\', '/').rstrip('/')
+_NS = {}
+def _nseries(section):
+    """tests/test_n_series.py --only <section>, once per section -> (exit code, {check name: PASS bool}, last line)"""
+    if section not in _NS:
+        r = subprocess.run(PY + [os.path.join(HERE, 'test_n_series.py'), '--only', section], capture_output=True, text=True); res = {}
+        for l in r.stdout.split('\n'):
+            if l.startswith(('PASS  ', 'FAIL  ')): res[l[6:].split('   [')[0].strip()] = l.startswith('PASS')
+        _NS[section] = (r.returncode, res, ([x for x in r.stdout.strip().split('\n') if x.strip()] or [r.stderr.strip()[-150:]])[-1])
+    return _NS[section]
+def _unit(section, *keys):
+    """the checks of a test section whose names contain every one of these words -> (all pass, detail)"""
+    rc_, res, tail = _nseries(section); hit = {k: v for k, v in res.items() if all(w.lower() in k.lower() for w in keys)}
+    return bool(hit) and all(hit.values()) and rc_ == 0, f'{sum(hit.values())} of {len(hit)} matching unit checks pass ({section}: {tail[:90]})'
+def _checks(sub):
+    """CHECKS.tsv of an N-series output folder under NOUT -> rows, or None when absent"""
+    p = os.path.join(NOUT, sub, 'CHECKS.tsv') if NOUT else ''
+    return [r for r in csv.DictReader((l for l in open(p, encoding='utf-8') if not l.startswith('#')), delimiter='\t')] if p and os.path.exists(p) else None
+def _lines(p):
+    import gzip
+    with (gzip.open(p, 'rt', encoding='utf-8') if p.endswith('.gz') else open(p, encoding='utf-8')) as fh: return [l.rstrip('\r\n') for l in fh if not l.startswith('#')]
+
+@claim('C45', 'N-SERIES stages registered: n00_inventory, e_joint_library, n01-n09 are stages of group 7; implemented ones (optional) have a command whose script compiles, the others are state "specified" with no command and a reason; the driver refuses to enable a specified stage', 'dag: dag/stages.toml + code/satchain_v5.py (STATES, --with guard)')
+def _():
+    import ast
+    want_ = ['n00_inventory', 'e_joint_library', 'n01', 'n02', 'n03', 'n04', 'n05', 'n06a', 'n06bc', 'n07', 'n08', 'n09']; bad = []
+    for i in want_:
+        s = by.get(i)
+        if not s: bad.append(f'{i} missing'); continue
+        if not s.get('group', '').startswith('7 N-SERIES'): bad.append(f'{i} group')
+        if s['state'] == 'specified':
+            if s.get('cmds') or not s.get('reason'): bad.append(f'{i}: specified with a command or without a reason')
+        elif s['state'] == 'optional':
+            for c in s.get('cmds', []):
+                for t in c:
+                    if isinstance(t, str) and t.startswith('{code}/') and t.endswith('.py'):
+                        try: ast.parse(open(os.path.join(CODE, t[7:]), encoding='utf-8').read())
+                        except Exception as ex: bad.append(f'{i}: {t} {type(ex).__name__}')
+        else: bad.append(f'{i}: state {s["state"]}')
+    drv = src('satchain_v5.py'); guard = "'specified'" in drv and drv.count("== 'specified': die(") >= 3
+    spec = [i for i in want_ if by.get(i, {}).get('state') == 'specified']; impl = [i for i in want_ if by.get(i, {}).get('state') == 'optional']
+    return not bad and guard, f'implemented {impl}; specified {spec}; driver guard {"yes" if guard else "MISSING"}; problems {bad or "none"}'
+
+@claim('C46', 'N00 INVENTORY port = lane package WL139 WL01: on the run of record the eleven tables of stage n00_inventory are identical in content to RESULTS/WL01 (comment lines aside; CHECKS by check, genome, n_tested, n_fail, result)', 'tree: --n-out <overlay>/n_series/n00_inventory against --wl01 <lane>/RESULTS/WL01')
+def _():
+    d = os.path.join(NOUT, 'n_series', 'n00_inventory') if NOUT else ''
+    if not d or not os.path.isdir(d) or not A.wl01 or not os.path.isdir(A.wl01): return None
+    files = ['E_copies.tsv.gz', 'E_entries.tsv', 'E_variants.tsv', 'E_runs.tsv', 'E_loci.tsv', 'E_chains.tsv', 'E_chain_links.tsv.gz', 'eligible_opportunities_by_block.tsv.gz', 'eligible_opportunities_by_motif.tsv', 'STATE_COUNTS.tsv']
+    diff = []; rows = 0
+    for f in files:
+        a, b = _lines(os.path.join(d, f)), _lines(os.path.join(A.wl01, f)); rows += len(a) - 1
+        if a != b: diff.append(f'{f} ({len(a)} vs {len(b)} lines; first difference at line {next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))})')
+    key = lambda p: sorted((r['check'], r.get('genome', ''), r['n_tested'], r['n_fail'], r['result']) for r in csv.DictReader(iter(_lines(p)), delimiter='\t'))
+    ka, kb = key(os.path.join(d, 'CHECKS.tsv')), key(os.path.join(A.wl01, 'CHECKS.tsv'))
+    if ka != kb: diff.append(f'CHECKS.tsv: {len(set(ka) ^ set(kb))} rows differ: {sorted(set(ka) ^ set(kb))[:4]}')
+    return not diff, f'{len(files) + 1} tables, {rows} data rows compared; differences: {diff or "none"}'
+
+@claim('C47', 'JOINT E LIBRARY invariant: adding a genome never changes the rows of the genomes already in the library (crosswalk, long counts, copy rows, joint ids of earlier founders); the order audit reports the reverse-order library', 'unit: tests/test_n_series.py --only joint (planted A -> A+B -> A+B+C); tree: --n-out E_joint_order_audit.tsv present')
+def _():
+    ok, det = _unit('joint', 'INVARIANT'); ok2, det2 = _unit('joint', 'order audit')
+    p = os.path.join(NOUT, 'epath', 'joint_library', 'E_joint_order_audit.tsv') if NOUT else ''
+    tr = ''
+    if p and os.path.exists(p):
+        r = next(csv.DictReader((l for l in open(p, encoding='utf-8') if not l.startswith('#')), delimiter='\t')); tr = f"; run: {r['groups_identical']} of {r['joint_entries_a']} joint groups identical in the reverse order ({r['order_b']}: {r['joint_entries_b']} groups)"
+    return ok and ok2, det + '; ' + det2.split(' (')[0] + tr
+
+@claim('C48', 'JOINT E LIBRARY: every E copy is assigned to exactly one joint entry (through its per-genome entry), every per-genome entry is one crosswalk row, copies reconcile with the entries; a copy without an entry is UNASSIGNED, never dropped', 'unit: tests/test_n_series.py --only joint,e2e; tree: --n-out epath/joint_library/CHECKS.tsv')
+def _():
+    ok, det = _unit('joint', 'assigned'); ck = _checks('epath/joint_library'); tr = ''
+    if ck is not None:
+        need = ['every_copy_assigned_once', 'every_entry_assigned_once', 'copies_reconcile_entries', 'counts_reconcile_copies']; got = {r['check']: r for r in ck}
+        bad = [n for n in need if n not in got or got[n]['result'] != 'PASS']; ok = ok and not bad; tr = f"; run: {got.get('every_copy_assigned_once', {}).get('n_tested', '?')} copies, checks failing {bad or 'none'}"
+    return ok, det + tr
+
+@claim('C49', 'N06a closed forms: 4^-L; iid and order-1 Markov probabilities sum to 1 over all sequences; expected matches = space x probability equals an exhaustive enumeration; both strands; DUST / linguistic complexity; phase-aware edits to the host motif equal an independent DP', 'unit: tests/test_n_series.py --only n06a; tree: --n-out n_series/n06a/CHECKS.tsv (no FAIL)')
+def _():
+    ok, det = _unit('n06a', 'n06a'); ck = _checks('n_series/n06a'); tr = ''
+    if ck is not None: bad = [r['check'] for r in ck if r['result'] == 'FAIL']; ok = ok and not bad; tr = f'; run: {len(ck)} check rows, FAIL {bad or "none"}'
+    return ok, det + tr
+
+@claim('C50', 'N03 DENOMINATOR CLOSURE: per entry, variants, chromosomes, loci, blocks and SAT arrays each sum to the copies; totals equal the inventory; every L1 pair is accounted for (screened = not comparable + below cut + edges); no duplicate or self edge', 'unit: tests/test_n_series.py --only e2e (planted tree); tree: --n-out n_series/n03/CHECKS.tsv')
+def _():
+    ok, det = _unit('e2e', 'n03'); ck = _checks('n_series/n03'); tr = ''
+    if ck is not None:
+        cl = [r for r in ck if r['check'].startswith(('closure_', 'total_', 'L1_', 'copies_equal', 'variants_equal'))]; bad = [r['check'] for r in cl if r['result'] != 'PASS']; ok = ok and bool(cl) and not bad
+        tr = f'; run: {len(cl)} closure checks, failing {bad or "none"}'
+    return ok, det + tr
 
 PRES = os.path.join(HERE, 'CLAIMS_RESULTS.tsv'); OUTR = list(R)
 if ONLY and os.path.exists(PRES):          # a partial call keeps the other rows as they are
