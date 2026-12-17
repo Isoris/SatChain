@@ -2724,6 +2724,73 @@ cmds = [["{py}", "{code}/xsp_annotate.py", "--merge", "{run}/merge", "--lib", "{
 memcap = 1500
 source = "NEW 2026-12-02 (lane L23). Streams the locus table"
 
+# =====================================================================================================================  7b N-SERIES NETWORK (2026-12-18, lane WL139; branch n-series-net-2026-12-17)
+# The commands of the N01 / N02 lines and of the E-element network layers L2-L5. They implement the stages "n01" and "n02" that branch
+# n-series-2026-12-17 registers as state "specified" (one stage per N line there): on the merge of the two branches keep ONE registration
+# (these commands under ids n01 / n02, or these ids with "after" on n01 / n02), replace {run}/n_series/n00_inventory by the {nout} form of that
+# branch and add "n00_inventory" to "after". Until then the inventory folder is the one stage n00_inventory writes (or lane WL139 RESULTS/WL01).
+# All four are optional (never in the default chain). A result of these stages is never more than COMPUTED.
+[[stage]]
+id = "n01_descriptors"
+group = "7b N-SERIES NETWORK: N01, N02, graph layers L2-L5 (lane WL139; optional)"
+title = "N01 EXACT DESCRIPTORS: singles and multiplicity, pair co-occurrence (hypergeometric reference), directed transitions (self apart), gapped patterns, compositions with multiplicity, triplets, 3-subsets, counterexamples, denominators"
+scope = "joint"
+state = "optional"
+after = ["e_measures"]
+inputs = ["{run}/n_series/n00_inventory/E_copies.tsv.gz", "{run}/n_series/n00_inventory/E_entries.tsv", "{run}/n_series/n00_inventory/E_runs.tsv", "{run}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz"]
+outputs = ["{run}/n_series/n01/n01_singles.tsv", "{run}/n_series/n01/n01_pairs.tsv", "{run}/n_series/n01/n01_transitions.tsv", "{run}/n_series/n01/n01_gapped.tsv", "{run}/n_series/n01/n01_compositions.tsv",
+           "{run}/n_series/n01/n01_set_signatures.tsv", "{run}/n_series/n01/n01_triplets.tsv", "{run}/n_series/n01/n01_subsets.tsv", "{run}/n_series/n01/n01_counterexamples.tsv", "{run}/n_series/n01/n01_denominators.tsv", "{run}/n_series/n01/n01_pooled.tsv"]
+cmds = [["{py}", "{code}/n_series/n01/n01_descriptors.py", "--inv", "{run}/n_series/n00_inventory", "--out", "{run}"]]
+memcap = 2500
+source = "NEW 2026-12-18 (lane WL139, branch n-series-net). Unit = block (decision Q02); mixed-orientation copies out of the transition layer only (Q06). tests/test_n_net.py NET01, NET08"
+
+[[stage]]
+id = "n01_inference"
+group = "7b N-SERIES NETWORK: N01, N02, graph layers L2-L5 (lane WL139; optional)"
+title = "N01 CONDITIONAL INFERENCE where eligible: pair association (curveball fixed-margin null, block and locus grain), transitions (segment-multiset permutation), direction (exact sign test over loci), triplets (Euler first-order null); max-T family-wise calls, power state"
+scope = "joint"
+state = "optional"
+after = ["n01_descriptors"]
+inputs = ["{run}/n_series/n00_inventory/E_copies.tsv.gz", "{run}/n_series/n00_inventory/E_entries.tsv"]
+outputs = ["{run}/n_series/n01/inference/n01_pair_association.tsv.gz", "{run}/n_series/n01/inference/n01_pair_association_locus.tsv.gz", "{run}/n_series/n01/inference/n01_pair_association_called.tsv",
+           "{run}/n_series/n01/inference/n01_composition_recurrence.tsv", "{run}/n_series/n01/inference/n01_transition_tests.tsv", "{run}/n_series/n01/inference/n01_direction_tests.tsv",
+           "{run}/n_series/n01/inference/n01_triplet_tests.tsv", "{run}/n_series/n01/inference/n01_strata_support.tsv", "{run}/n_series/n01/inference/n01_null_contracts.json"]
+cmds = [["{py}", "{code}/n_series/n01/n01_inference.py", "--inv", "{run}/n_series/n00_inventory", "--out", "{run}", "--B", "1999", "--B-triplet", "999", "--seed", "20261217"]]
+memcap = 3000
+source = "NEW 2026-12-18 (lane WL139). The whole-token shuffle of e_compound_scan is NOT used (WL04: 0.58-0.67 false order calls at 8 copies). Nulls named in n01_null_contracts.json. tests/test_n_net.py NET02-NET06, NET10"
+
+[[stage]]
+id = "n02_context"
+group = "7b N-SERIES NETWORK: N01, N02, graph layers L2-L5 (lane WL139; optional)"
+title = "N02 HOST AND GENOMIC CONTEXT (N02c-g): copy / entry / pair / composition context (host class, host satellite family, chromosome, distance to the end, joint TE class), label redraw within host class and position redraw over eligible slots kept apart, chromosome sharing; N02a / N02b reused from cmc_terminal"
+scope = "joint"
+state = "optional"
+after = ["n01_inference", "cmc_terminal"]
+inputs = ["{run}/n_series/n00_inventory/E_copies.tsv.gz", "{run}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz", "{run}/n_series/n00_inventory/eligible_opportunities_by_motif.tsv",
+          "{run}/epath/module_conservation/cmc_terminal_summary.tsv", "@each:{run}/run/cat59/59_catalogue_{g}.tsv", "@each:{run}/genome/{g}.sizes.tsv", "?{run}/architecture_v50/loci.tsv", "?{run}/combined_library/COMBINED_LIBRARY.tsv"]
+outputs = ["{run}/n_series/n02/n02_reused_terminal.tsv", "{run}/n_series/n02/n02_opportunities.tsv", "{run}/n_series/n02/n02_copy_context.tsv.gz", "{run}/n_series/n02/n02_entry_context.tsv",
+           "{run}/n_series/n02/n02_pair_context.tsv", "{run}/n_series/n02/n02_composition_context.tsv", "{run}/n_series/n02/n02_chromosome_sharing.tsv", "{run}/n_series/n02/n02_chromosome_sharing_summary.tsv",
+           "{run}/n_series/n02/n02_chromosome_pair_sharing.tsv", "{run}/n_series/n02/n02_te_context_summary.tsv", "{run}/n_series/n02/n02_checks.tsv", "{run}/n_series/n02/n02_null_contracts.json"]
+cmds = [["{py}", "{code}/n_series/n02/n02_context.py", "--inv", "{run}/n_series/n00_inventory", "--run", "{run}", "--out", "{run}", "--genomes", "@each:{g}",
+         "--te", "@each:{g}={s.te_joint_library}/JOINT_RUN_2026-11-28/rm_out/{g}", "--B", "999", "--seed", "20261217"]]
+memcap = 3000
+source = "NEW 2026-12-18 (lane WL139). TE = the joint TE library run (settings te_joint_library), context layer only; names and lengths checked against the run genome (n02_checks.tsv)"
+
+[[stage]]
+id = "n_net_graphs"
+group = "7b N-SERIES NETWORK: N01, N02, graph layers L2-L5 (lane WL139; optional)"
+title = "E-ELEMENT NETWORK LAYERS L2 (co-occurrence), L3 (transition / spacing / multiplicity), L4 (composition + compound modules), L5 (context): typed node / edge tables, one GraphML per layer, inventory, figures and chromosome maps (600 dpi)"
+scope = "joint"
+state = "optional"
+after = ["n02_context"]
+inputs = ["{run}/n_series/n01/n01_pairs.tsv", "{run}/n_series/n01/n01_transitions.tsv", "{run}/n_series/n01/n01_compositions.tsv", "{run}/n_series/n02/n02_entry_context.tsv", "{run}/n_series/n02/n02_copy_context.tsv.gz",
+          "?{run}/n_series/n01/inference/n01_pair_association.tsv.gz", "?{run}/n_series/n01/inference/n01_transition_tests.tsv", "?{run}/epath/library/E_units.tsv", "?{run}/epath/library/E_modules_tested.tsv"]
+outputs = ["{run}/n_series/graphs/nodes.tsv", "{run}/n_series/graphs/edges_cooccurrence.tsv", "{run}/n_series/graphs/edges_transition.tsv", "{run}/n_series/graphs/composition_incidence.tsv",
+           "{run}/n_series/graphs/edges_context.tsv", "{run}/n_series/graphs/graph_inventory.tsv", "{run}/n_series/graphs/L2_cooccurrence.graphml", "{run}/n_series/graphs/L3_transition.graphml",
+           "{run}/n_series/graphs/L4_composition.graphml", "{run}/n_series/graphs/L5_context.graphml", "{run}/n_series/graphs/layout_manifest.json"]
+cmds = [["{py}", "{code}/n_series/graphs/net_graphs.py", "--inv", "{run}/n_series/n00_inventory", "--run", "{run}", "--out", "{run}", "--genomes", "@each:{g}"]]
+memcap = 2500
+source = "NEW 2026-12-18 (lane WL139). Index layers, not inference: null expectation / P / q on an edge only where n01_inference estimated one; no clustering claim. tests/test_n_net.py NET07-NET09"
 [[stage]]
 id = "release_manifest"
 memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
