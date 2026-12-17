@@ -2724,6 +2724,279 @@ cmds = [["{py}", "{code}/xsp_annotate.py", "--merge", "{run}/merge", "--lib", "{
 memcap = 1500
 source = "NEW 2026-12-02 (lane L23). Streams the locus table"
 
+# =====================================================================================================================  7 N-SERIES (2026-12-17, lane WL139; branch n-series-2026-12-17)
+# The N lines of the N-series spec v0.7 (N01 ... N09) as stages, on two new products of the E way: the canonical E inventory (n00_inventory)
+# and the JOINT E library of all genomes (e_joint_library). One stage per N line; sub-estimands are separate tables of that stage.
+#   state    optional  = implemented, off in the default chain (enable with --with <id>, by naming it, or settings.toml [stages] enable). Whether the
+#                        default chain runs them is the author's decision; the run of record v5.0.2 was made without them.
+#            specified = registered with its estimands, unit, null contract and controls; NO command yet. The driver refuses to enable it.
+#   {nout}   the root these stages WRITE under: settings.toml [paths] n_out_root when set (an overlay beside a read-only run), else {run}.
+#            On a read-only run of record use code/n_series/run_overlay.py (it runs these same commands; receipts and logs go to the overlay).
+#   keys of the group (not read by the driver; read by code/n_series/run_overlay.py and tests/run_claims.py): n_line, unit, estimands, null_contract, controls, spec.
+#   decisions of 17 Dec 2026 (coordinator, WL139 PLAN): unit of N01 / N02 = the compound BLOCK, chains for order, loci for sensitivity;
+#   mixed-orientation copies are excluded from the transition layer only (they stay in every other layer).
+#   A result of these stages is never more than COMPUTED; N04, N05, N06b and N06c are REVIEW_REQUIRED (designs wait for the author).
+[[stage]]
+id = "n00_inventory"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N00 CANONICAL E INVENTORY: one row per E copy, entry, exact variant, block, locus, chain and link; eligible host opportunities (slots, host-tract bp); checks"
+scope = "joint"
+state = "optional"
+gate = true
+after = ["e_measures", "e_modules"]
+inputs = ["@each:{run}/epath/compounds/{g}_elements.tsv", "@each:{run}/epath/compounds/{g}_element_copies.tsv", "@each:{run}/epath/compounds/{g}_interruptions.tsv", "@each:{run}/epath/compounds/{g}_compounds.tsv",
+          "@each:{run}/epath/compounds/{g}_regions.tsv", "@each:{run}/epath/compounds/{g}_module_boundaries.tsv", "{run}/epath/library/E_library.tsv", "?{run}/epath/library/E_copy_parent_copies.tsv",
+          "?{run}/epath/modules/E_PERIOD_TABLE_2026-11-23.tsv.gz", "@each:{g.fasta}", "@each:{g.fasta}.fai", "{s.assembly_exclude_bed}"]
+outputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/E_entries.tsv", "{nout}/n_series/n00_inventory/E_variants.tsv", "{nout}/n_series/n00_inventory/E_runs.tsv",
+           "{nout}/n_series/n00_inventory/E_loci.tsv", "{nout}/n_series/n00_inventory/E_chains.tsv", "{nout}/n_series/n00_inventory/E_chain_links.tsv.gz",
+           "{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_motif.tsv",
+           "{nout}/n_series/n00_inventory/STATE_COUNTS.tsv", "{nout}/n_series/n00_inventory/CHECKS.tsv"]
+cmds = [["{py}", "{code}/n_series/n00_inventory.py", "--run", "{run}", "--out", "{nout}", "--genomes", "@each:{g}", "--fasta", "@each:{g}={g.fasta}", "--mask", "{s.assembly_exclude_bed}", "--expected-total={s.n00_expected_copies}"]]
+memcap = 2500
+n_line = "N00"
+unit = "E copy (immutable copy_id = <entry>|<chrom>:<start0>-<end>); block = compound block (run_id); chain = block x junction-defined module; locus = scan region"
+steps = [
+  "copies | n_series/inventory/copies.py | every row of <G>_element_copies.tsv re-extracted from the FASTA (satutils.io.Fasta) and joined to its entry, block, interruption, scan region, period table and step-03 parents",
+  "entries, variants | n_series/inventory/entries.py | counts per entry; exact-sequence variant classes; two 'identical to reference' counts kept apart",
+  "chains, links | n_series/inventory/chains.py | ordered copies of one block within one module; a non-E interruption does not break a chain and is counted",
+  "opportunities | n_series/inventory/opportunities.py | eligible slot = one short interruption of a block; host-tract bp = block - interruptions - junctions",
+  "checks | n_series/inventory/checks.py | a FAIL row stops the N lines (gate)",
+]
+source = "NEW 2026-12-17: port of the lane package WL139 WL01 `einv` (E:/_WL139_ms3_e_elements_n01_n09_2026-12-17/code/wl01), bound to satutils.io / satutils.seq instead of its own mirrors. On the run of record the eleven tables are identical in content to RESULTS/WL01 of the lane (tests/run_claims.py C46). settings n00_expected_copies adds the check count_total_<N> (empty = no such check). The period table and the parent-copy table are optional: absent = empty joins and an INFO row"
+
+[[stage]]
+id = "e_joint_library"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "JOINT E LIBRARY: joint E entries of all genomes (rule of the per-genome entries, founder rule), crosswalk joint id <-> per-genome ids, copies per genome; E modules through xsp_library.py joint"
+scope = "joint"
+state = "optional"
+after = ["e_measures", "xsp_update"]
+inputs = ["@each:{run}/epath/compounds/{g}_elements.tsv", "@each:{run}/epath/compounds/{g}_element_copies.tsv", "@each:{run}/epath/compounds/{g}_interruptions.tsv", "{run}/epath/library/E_library.tsv",
+          "?{run}/epath/library/E_units.tsv", "?{run}/xsp/library/units.tsv", "?{run}/xsp/library/global_ids.tsv", "?{run}/xsp/library/edges.tsv", "{code}/e_compound_scan.py", "{code}/xsp_library.py"]
+outputs = ["{nout}/epath/joint_library/E_joint_entries.tsv", "{nout}/epath/joint_library/E_joint_crosswalk.tsv", "{nout}/epath/joint_library/E_joint_counts.tsv", "{nout}/epath/joint_library/E_joint_links.tsv",
+           "{nout}/epath/joint_library/E_joint_copies.tsv.gz", "{nout}/epath/joint_library/E_joint_library.fa", "{nout}/epath/joint_library/E_joint_order_audit.tsv", "{nout}/epath/joint_library/E_joint_pooled_check.tsv",
+           "{nout}/epath/joint_library/E_joint_pooled_members.tsv.gz", "{nout}/epath/joint_library/CHECKS.tsv", "{nout}/epath/joint_library/MANIFEST.tsv"]
+# written only when the run holds E_units.tsv and the satellite cross-species library (else an INFO row of CHECKS.tsv says NOT_RUN): {nout}/epath/joint_library/E_module_entities.tsv and
+# {nout}/epath/joint_library/xsp_joint/JOINT_REPEAT_* (the outputs of `xsp_library.py joint`, in a folder of this stage: stage xsp_te_link keeps {run}/xsp/joint for the satellite part alone)
+cmds = [["{py}", "{code}/n_series/e_joint_library.py", "--run", "{run}", "--out", "{nout}", "--genomes", "@each:{g}", "--pooled-check"]]
+memcap = 3000
+n_line = "LIB"
+unit = "per-genome E entry (reference + copies) -> joint entry; every copy once, through its entry"
+steps = [
+  "rule | e_compound_scan.py (gid, MATCH, NEST) | the entry rule is taken from the scan itself: global identity >= 80 % over the longer sequence, or nested >= 90 % of the shorter (length ratio >= 0.5); per host motif, motif reading; both strands for a motif that is its own reverse complement",
+  "founder rule | n_series/e_joint_library.py | genomes in config order; an entry joins the best founder or founds a joint entry; only founder references are compared (no chaining): adding a genome never changes earlier rows",
+  "crosswalk and counts | n_series/e_joint_library.py | E_joint_crosswalk.tsv (one row per per-genome entry; one-to-many), E_joint_counts.tsv (long: joint entry x genome; PRESENT / CANDIDATE / NOT_DETECTED_IN_SCANNED_SLOTS / NOT_ASSESSED)",
+  "open slots | n_series/e_joint_library.py | short interruptions outside every entry, compared with the founders of their motif (CANDIDATE, never a member)",
+  "pooled cross-check | e_compound_scan.cluster | all short interruptions of all genomes pooled per motif and clustered once; agreement with the founder rule in E_joint_pooled_check.tsv (not the id-bearing library)",
+  "E modules | xsp_library.py joint | compound_module units with a sequence -> entity table -> JOINT_REPEAT_CROSSWALK_v1 with the rule of settings [e_module_rule] (PROVISIONAL until N08). Gene arrays and TE as in cmd_joint",
+]
+source = "NEW 2026-12-17 (lane WL139; author: 'update SatChain as well'). Why it did not exist: `xsp_library.py joint` (29 Nov) covers E MODULES only, its E rule was a proposal nobody confirmed, no stage called it, and single E elements (5-40 bp) had no cross-genome clustering at all. The per-genome ids stay the reported ids. tests/test_n_series.py; claims C47, C48"
+
+[[stage]]
+id = "n01"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N01 HIERARCHICAL ASSOCIATIONS: pair co-occurrence, directed transitions, gapped patterns, compositions with multiplicity; graph layers L2 (co-occurrence), L3 (transition), L4 (composition)"
+scope = "joint"
+state = "specified"
+after = ["n00_inventory", "e_joint_library", "n08", "n09"]
+inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/E_runs.tsv", "{nout}/n_series/n00_inventory/E_chains.tsv", "{nout}/n_series/n00_inventory/E_chain_links.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz"]
+outputs = ["{nout}/n_series/n01/N01a_pair_cooccurrence.tsv", "{nout}/n_series/n01/N01b_transitions.tsv", "{nout}/n_series/n01/N01c_patterns.tsv", "{nout}/n_series/n01/N01e_compositions.tsv", "{nout}/n_series/n01/L2_cooccurrence.graphml", "{nout}/n_series/n01/L3_transition.graphml", "{nout}/n_series/n01/L4_composition_incidence.tsv"]
+n_line = "N01"
+unit = "block (compound block, run_id) for co-occurrence and composition; chain for order and transitions; locus as nested sensitivity (coordinator decision 17 Dec 2026, Q02)"
+estimands = [
+  "N01a | unordered pair co-occurrence beyond entry frequencies; binary presence per block; margins and eligible N stored",
+  "N01b | directed transitions E_i -> E_j within a continuous chain given entry frequencies; mixed-orientation copies EXCLUDED here only (Q06), reason-coded",
+  "N01c | short recurrent token patterns against larger arrangements (reuse of the block order test of e_scan as block-level evidence)",
+  "N01d | higher-order module organisation given supported local modules (reuse E_MODREC of e_measures; beyond the sampled grid -> N04)",
+  "N01e | unordered subset / composition recurrence given block size and host-stratified frequencies",
+  "N01f | spacing regularity within a run: ANSWERED on the run of record by epm_modules (reuse, no rerun)",
+]
+null_contract = "N01a / N01e: host-stratified allocation that preserves entry margins and block sizes (unit = block). N01b: transition-constrained generator that preserves entry frequencies per chain (unit = chain); the full token shuffle of e_scan destroys lower-order structure and is NOT this null. Inference only after the n08 / n09 power and false-call surfaces"
+controls = "n08 (detection loss) and n09 (false detection) feed the power of every N01 estimand"
+spec = "N-series spec v0.7: null_models/N01/, worklane_v0.7/03_E_ELEMENT_NETWORK_SPEC.md (L2, L3, L4), 05_N_UPGRADES.md"
+reason = "specified 2026-12-17: descriptive tables and graph layers are the next step (lane WL139 WL03); inference waits for n08 / n09"
+
+[[stage]]
+id = "n02"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N02 SPATIAL ORGANISATION: placement of entries, pairs, architecture classes and complexity classes given the host opportunities; graph layer L5 (context)"
+scope = "joint"
+state = "specified"
+after = ["n00_inventory", "e_joint_library", "n03", "cmc_terminal"]
+inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_motif.tsv", "{nout}/n_series/n03/N03_B_entry_x_chromosome.tsv", "{run}/epath/module_conservation/cmc_terminal_summary.tsv"]
+outputs = ["{nout}/n_series/n02/N02c_entry_placement.tsv", "{nout}/n_series/n02/N02d_pair_placement.tsv", "{nout}/n_series/n02/N02e_architecture_placement.tsv", "{nout}/n_series/n02/L5_context_incidence.tsv"]
+n_line = "N02"
+unit = "block (compound block) placed among the eligible host blocks of its motif; locus as nested sensitivity (coordinator decision 17 Dec 2026, Q02)"
+estimands = [
+  "N02a | host terminal enrichment: ANSWERED on the run of record (cmc_terminal; reuse)",
+  "N02b | host-conditioned compound terminal enrichment: ANSWERED (cmc_terminal, 499 label permutations within chromosome x motif x log2 length bin; reuse)",
+  "N02c-g | individual entries, pairs / subsets, architecture classes, complexity, chromosome sharing: placement given host opportunities",
+]
+null_contract = "label redraw (which eligible block carries the entry) against position redraw (where on the chromosome), declared per estimand; strata = haplotype x host motif x chromosome x block-length bin; denominators = eligible slots and host-tract bp of n00_inventory"
+controls = "n08 / n09; reuse of the N03 B placement tables instead of recomputing"
+spec = "N-series spec v0.7: null_models/N02/, 03_E_ELEMENT_NETWORK_SPEC.md (L5), 05_N_UPGRADES.md"
+reason = "specified 2026-12-17: N02a / N02b are answered by cmc_terminal; N02c-g are not run (lane WL139 WL03)"
+
+[[stage]]
+id = "n03"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N03 A-C CHARACTERISATION (descriptive): diversity within and between entries, placement over arrays / loci / chromosomes, exact-variant distributions; sequence-similarity network L1 (GraphML)"
+scope = "joint"
+state = "optional"
+after = ["n00_inventory", "e_joint_library"]
+inputs = ["{nout}/n_series/n00_inventory/E_entries.tsv", "{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz", "{nout}/epath/joint_library/E_joint_crosswalk.tsv",
+          "{nout}/epath/joint_library/E_joint_entries.tsv", "@each:{g.fasta}.fai", "{code}/e_compound_scan.py"]
+outputs = ["{nout}/n_series/n03/N03_A_entry_summary.tsv", "{nout}/n_series/n03/N03_A_between_entries.tsv", "{nout}/n_series/n03/N03_B_entry_spatial.tsv", "{nout}/n_series/n03/N03_B_entry_x_chromosome.tsv",
+           "{nout}/n_series/n03/N03_B_entry_x_locus.tsv", "{nout}/n_series/n03/N03_B_entry_x_array.tsv", "{nout}/n_series/n03/N03_C_variants.tsv", "{nout}/n_series/n03/N03_C_variant_spectrum.tsv",
+           "{nout}/n_series/n03/N03_C_positions.tsv", "{nout}/n_series/n03/N03_feasibility.tsv", "{nout}/n_series/n03/N03_eligible_denominators.tsv", "{nout}/n_series/n03/L1_nodes.tsv",
+           "{nout}/n_series/n03/L1_edges_sequence.tsv", "{nout}/n_series/n03/L1_graph_inventory.tsv", "{nout}/n_series/n03/L1_sequence_similarity.graphml", "{nout}/n_series/n03/CHECKS.tsv",
+           "{nout}/n_series/n03/analysis_registry.tsv", "{nout}/n_series/n03/results.tsv", "{nout}/n_series/n03/null_contracts.json"]
+cmds = [["{py}", "{code}/n_series/n03_characterise.py", "--run", "{run}", "--out", "{nout}", "--genomes", "@each:{g}", "--fasta", "@each:{g}={g.fasta}"]]
+memcap = 3000
+n_line = "N03"
+unit = "E copy grouped by its per-genome entry; block, locus, chromosome and SAT array as location keys; entry pair for L1"
+estimands = [
+  "N03A | observed sequence repertoire per entry: copies, exact variants, Shannon, effective diversity, Simpson, coverage, mean pairwise edit distance; between entries: nearest entry and entry-level diversity",
+  "N03B | placement of the copies of an entry over chromosomes, loci, blocks and SAT arrays with the host exposure; nearest-neighbour distances on one chromosome",
+  "N03C | exact-variant distributions: multiplicity spectrum, discrete edit-distance support against the entry reference, per-position states for copies of the reference length",
+  "N03D | joint sequence x location: DEFERRED (optional by contract; not built)",
+  "L1 | sequence-similarity edges between entries: identity over the longer reference >= 80 %, or nested >= 90 % of the shorter; exhaustive pair screen, both strands; cut and denominator stored",
+]
+null_contract = "none: characterisation. No test is run and no null is drawn (N03/06_ACTIVE: nulls are attached to specific inferential measurements, not to descriptive properties). N03_feasibility.tsv leaves attainable P and power EMPTY (not measured, not zero)"
+controls = "closure checks of the stage (every denominator sums to the copies of the entry); tests/test_n_series.py; claim C50"
+spec = "N-series spec v0.7: null_models/N03/04, 06 (ACTIVE), 05 and 08 (contracts); 03_E_ELEMENT_NETWORK_SPEC.md (L1)"
+source = "NEW 2026-12-17 (lane WL139 WL02). Both 'identical to reference' definitions are kept as two columns (decision queue Q01, option C; the author names one in the text). Mixed-orientation copies stay in A-C"
+
+[[stage]]
+id = "n04"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N04 HIGHER-ORDER RECURRENCE beyond lower-order dependence; N04-max under complete search replay (REVIEW_REQUIRED)"
+scope = "joint"
+state = "specified"
+after = ["n01", "n08", "n09"]
+inputs = ["{nout}/n_series/n00_inventory/E_chains.tsv", "{nout}/n_series/n01/N01b_transitions.tsv", "@each:{run}/epath/compounds/{g}_module_boundaries.tsv", "@each:{run}/epath/compounds/{g}_tests.tsv"]
+outputs = ["{nout}/n_series/n04/N04_blockwise.tsv", "{nout}/n_series/n04/N04_max_replay.tsv"]
+n_line = "N04"
+unit = "disjoint justified block, or a transition-constrained generator over chains (the choice is the review item)"
+estimands = ["N04 | recurrence of higher-order arrangements beyond what pair transitions give", "N04-max | the maximum over a discovery search, calibrated by replaying the whole search under the null"]
+null_contract = "REVIEW_REQUIRED: disjoint justified blocks vs transition-constrained generator vs descriptive only. The full token shuffle of e_scan and the legacy 200-shuffle collinearity result (historical) are not this null"
+controls = "n08 / n09; fixed against discovery-selected statistics kept apart"
+spec = "N-series spec v0.7: null_models/N04/, 05_N_UPGRADES.md; decision queue Q08 (author)"
+reason = "specified 2026-12-17, REVIEW_REQUIRED: the generator needs the author's approval before any inference (review packet of lane WL139 WL06)"
+
+[[stage]]
+id = "n05"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N05 JUNCTION SEQUENCE CONSERVATION against matched natural boundaries (REVIEW_REQUIRED)"
+scope = "joint"
+state = "specified"
+after = ["n00_inventory", "n08", "n09"]
+inputs = ["@each:{run}/epath/compounds/{g}_module_boundaries.tsv", "{run}/epath/library/E_junction_candidates.tsv", "{run}/epath/library/E_junction_groups.tsv", "@each:{g.fasta}"]
+outputs = ["{nout}/n_series/n05/N05_junction_sets.tsv", "{nout}/n_series/n05/N05_matched_controls.tsv"]
+n_line = "N05"
+unit = "junction SET (not junction pairs: pairs share junctions)"
+estimands = ["N05 | sequence conservation of recurring junctions against matched natural boundary windows (length, motif, GC, complexity, flank similarity)"]
+null_contract = "REVIEW_REQUIRED: matched natural control windows and a contextual model; no independent counting of the 47-bp and 80-bp windows of one junction"
+controls = "matched-boundary controls are ABSENT on the run of record (only shuffled NEG-); n08 / n09"
+spec = "N-series spec v0.7: null_models/N05/, 05_N_UPGRADES.md; decision queue Q08 (author)"
+reason = "specified 2026-12-17, REVIEW_REQUIRED: boundary definition and matched controls wait for the author (lane WL139 WL06)"
+
+[[stage]]
+id = "n06a"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N06a ANALYTIC SPECIFICITY of every E entry: exact-match probability (uniform, iid, order-1 Markov; genome and host tract), eligible search space, expected chance matches, complexity, edits to the host motif"
+scope = "joint"
+state = "optional"
+after = ["n00_inventory", "e_joint_library"]
+inputs = ["{nout}/n_series/n00_inventory/E_entries.tsv", "{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_motif.tsv", "{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz",
+          "{nout}/epath/joint_library/E_joint_crosswalk.tsv", "@each:{run}/epath/compounds/{g}_compounds.tsv", "@each:{run}/epath/compounds/{g}_interruptions.tsv", "@each:{run}/epath/compounds/{g}_module_boundaries.tsv",
+          "@each:{g.fasta}", "@each:{g.fasta}.fai", "{code}/e_compound_scan.py"]
+outputs = ["{nout}/n_series/n06a/N06a_entry_specificity.tsv", "{nout}/n_series/n06a/N06a_by_length_class.tsv", "{nout}/n_series/n06a/N06a_background_models.tsv", "{nout}/n_series/n06a/N06a_search_space.tsv",
+           "{nout}/n_series/n06a/N06a_reference_rows.tsv", "{nout}/n_series/n06a/CHECKS.tsv", "{nout}/n_series/n06a/analysis_registry.tsv", "{nout}/n_series/n06a/results.tsv", "{nout}/n_series/n06a/null_contracts.json"]
+cmds = [["{py}", "{code}/n_series/n06a_specificity.py", "--run", "{run}", "--out", "{nout}", "--genomes", "@each:{g}", "--fasta", "@each:{g}={g.fasta}"]]
+memcap = 3000
+n_line = "N06a"
+unit = "per-genome E entry (its reference sequence)"
+estimands = [
+  "N06a.p | probability that one window of the reference length equals the reference: uniform 4^-L (toy reference row), iid, order-1 Markov; genome-wide composition and host-tract composition of the motif",
+  "N06a.space | eligible search space: genome windows without N (both strands), host-tract positions, eligible slots (all, and of the reference length)",
+  "N06a.expected | expected chance matches = search space x probability (closed form; no permutation)",
+  "N06a.complexity | DUST, linguistic complexity, base entropy, best short period",
+  "N06a.motif_distance | minimum edits to a pure host-motif string of the same length: over every phase, and in the phase that continues the left host tract",
+]
+null_contract = "analytic reference models BG_UNIFORM, BG_IID, BG_MARKOV1, BG_IID_HOST, BG_MARKOV1_HOST (null_contracts.json): closed forms, no replicate, no P value. Not a null of a tested claim: no statement of independence, emergence or selection"
+controls = "closed-form unit checks (tests/test_n_series.py; claim C49); host-tract bp of the Markov model = host_tract_bp_est of the inventory (check of the stage)"
+spec = "N-series spec v0.7: null_models/N06/02_REVIEW_specificity_emergence_retention.md, CONSOLIDATED section 9, 05_N_UPGRADES.md"
+source = "NEW 2026-12-17 (lane WL139 WL02). Empirical host-conditioned decoys (natural controls through the same entry discovery) are NOT part of this stage: they need review"
+
+[[stage]]
+id = "n06bc"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N06b EMERGENCE (independent origin vs copying under an explicit mutation model) and N06c RETENTION (neutral propagation vs alternatives): REVIEW_REQUIRED"
+scope = "joint"
+state = "specified"
+after = ["n06a", "n03"]
+inputs = ["{nout}/n_series/n06a/N06a_entry_specificity.tsv", "{nout}/n_series/n03/N03_C_variants.tsv", "{nout}/n_series/n03/L1_edges_sequence.tsv"]
+outputs = ["{nout}/n_series/n06bc/N06b_emergence.tsv", "{nout}/n_series/n06bc/N06c_retention.tsv"]
+n_line = "N06b;N06c"
+unit = "entry / variant network (N06b); entry abundance classes (N06c)"
+estimands = ["N06b | independent emergence against copying, conditional on the host sequence and a stated substitution / indel / slippage model", "N06c | prevalence of candidate properties across copy-abundance strata against a neutral amplification background"]
+null_contract = "REVIEW_REQUIRED: no process model is frozen. Local diversity is not a mutation rate; recurrence alone is not evidence of selection; two haplotypes cannot establish selection"
+controls = "none approved"
+spec = "N-series spec v0.7: null_models/N06/02_REVIEW_specificity_emergence_retention.md; decision queue Q08 (author)"
+reason = "specified 2026-12-17, REVIEW_REQUIRED: the process models wait for the author (lane WL139 WL06). n06a gives the mutation distances and the specificity diagnostics these designs start from"
+
+[[stage]]
+id = "n07"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N07 COMPARATIVE ARCHITECTURE: corresponding loci of the two species (flank-supported) against host-matched non-corresponding loci; graph layer L6"
+scope = "joint"
+state = "specified"
+after = ["n00_inventory", "e_joint_library", "cmc_run"]
+inputs = ["{run}/epath/module_conservation/element_homology.tsv", "{run}/epath/module_conservation/module_pair_conservation.tsv", "{nout}/epath/joint_library/E_joint_crosswalk.tsv", "{nout}/n_series/n00_inventory/E_loci.tsv"]
+outputs = ["{nout}/n_series/n07/N07_locus_pairs.tsv", "{nout}/n_series/n07/L6_matched_locus.tsv"]
+n_line = "N07"
+unit = "locus pair between genomes (flank-supported correspondence)"
+estimands = ["N07 | sequence, architecture and position agreement of corresponding loci against host-matched non-corresponding loci; unresolved loci listed"]
+null_contract = "descriptive first: one haplotype per species gives no biological replication. Host-matched non-corresponding pairs as the comparison, kept apart from the L5 host context"
+controls = "the joint E library gives the entry correspondence (PRESENT / CANDIDATE); n08 / n09"
+spec = "N-series spec v0.7: null_models/N07/02_ACTIVE_comparative_scope.md, 03_E_ELEMENT_NETWORK_SPEC.md (L6)"
+reason = "specified 2026-12-17: descriptive N07 is lane WL139 WL07; it reads the cmc tables of the run of record and the joint E library"
+
+[[stage]]
+id = "n08"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N08 DETECTION LOSS under truth-controlled perturbation (substitutions, indels, spacing jitter, copy loss), per grain: recovery curves and power surfaces"
+scope = "joint"
+state = "specified"
+after = ["n00_inventory"]
+inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{run}/epath/compounds/calibration/pos_tests.tsv", "{run}/epath/library/E_modrec_power.tsv"]
+outputs = ["{nout}/n_series/n08/n08_recovery_curves.tsv", "{nout}/n_series/n08/power_surfaces.tsv", "{nout}/n_series/n08/control_truth.tsv", "{nout}/n_series/n08/calibration_results.tsv"]
+n_line = "N08"
+unit = "simulated instance with retained truth"
+estimands = ["N08 | detection, split, merge and assignment per grain as a function of the perturbation; destroyed truth kept apart"]
+null_contract = "not a null: positive controls with planted truth. Calibrates the E_MODULE rule of settings [e_module_rule] (PROVISIONAL until then) and the power of N01-N03"
+controls = "is the control"
+spec = "N-series spec v0.7: null_models/N08/02_ACTIVE_detection_loss.md"
+reason = "specified 2026-12-17: the lane code exists and runs (E:/_WL139_ms3_e_elements_n01_n09_2026-12-17/code/wl04, another agent); it is ported, not rewritten, when its results are in"
+
+[[stage]]
+id = "n09"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N09 FALSE DETECTION under realistic negatives: held-out end-to-end discovery replay, false calls per opportunity, family error"
+scope = "joint"
+state = "specified"
+after = ["n00_inventory"]
+inputs = ["{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz", "@each:{run}/epath/compounds/calibration/neg_tests_{g}.tsv", "@each:{run}/epath/compounds/{g}_controls.tsv"]
+outputs = ["{nout}/n_series/n09/n09_false_calls.tsv", "{nout}/n_series/n09/n09_family_error.tsv"]
+n_line = "N09"
+unit = "negative replicate / eligible opportunity"
+estimands = ["N09 | false calls per opportunity and family-wise error of the whole discovery, calibrated and validated on separate replicates"]
+null_contract = "not a null of a claim: negative controls that preserve nuisance and lower-order dependence, no imposed target; no FDR without a mixture model"
+controls = "is the control"
+spec = "N-series spec v0.7: null_models/N09/02_ACTIVE_false_detection.md"
+reason = "specified 2026-12-17: the lane code exists and runs (code/wl04 of lane WL139, another agent); ported when its results are in. The cut of e_calibrate was chosen on the same NEG- tests (in-sample)"
+
 [[stage]]
 id = "release_manifest"
 memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)

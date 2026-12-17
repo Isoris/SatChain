@@ -2,6 +2,8 @@
 # 2026-12-04, lane WL45 L01 (author decision of 4 Dec 2026: "option 1"): section [g03_config_rules] added; no other value changed.
 # 2026-12-04, lane WL45 L09 (author decision WL45.SEEDS.TARGETED_S03): section [seed_build] added; no other value changed.
 # 2026-12-04, lane WL45 L13 (author decision WL45.RESTART.SCOPE): section [s03_patch] added; no other value changed.
+# 2026-12-17/18, lane WL139 (N-series, branch n-series-2026-12-17): [paths] n_out_root, [switches] n00_expected_copies and section [e_module_rule]
+#   added (all read only by the new N-series stages); no other value changed.
 
 [python]
 cmd = "python -B -P -X utf8"        # -B: no __pycache__ (F: has 1 MB clusters); -P: script folder not forced on the path. No -E: the driver
@@ -38,6 +40,7 @@ v46_types = "F:/data/SatChain_classify/benchmarks/array_definition_2026-10-27/ar
 rdna5s_l02 = "D:/5S_kmer_pilot_2026-11-28/L07_5S_rescan_v500_2026-12-06/RESULTS"   # 6 Dec 2026: L07 rescan on the v5.0.0 families (selftest PASS, controls as L02); was L02 (v4.9 families).   # ADDED 2026-11-30 (lane WIRING): tables of the 5S lane (T02 / T03 / T04) that code/rdna5s_classify.py reads (stage rdna5s_classify, state decision). They were made on the families of the v4.9 run: a de novo run needs that scan again before the stage can be switched on
 te_joint_library = "D:/TE_joint_library_2026-11-23"                    # existing joint TE library (four EDTA libraries); linked, never rebuilt here
 levels_table = "{root}/docs/levels/SatChain_levels.tsv"                  # the author's key table of levels (moved into the tree from the v4.8 tree)
+n_out_root = ""                                                         # ADDED 2026-12-17 (N-series, lane WL139): the root the N-series stages WRITE under ({nout}); "" = the run root. An overlay beside a read-only run of record is set per call by code/n_series/run_overlay.py, not here
 # previous releases, read only: version comparisons and the naming continuity
 names_prev = "F:/data/satellite_FISH/satchain_v4.8_fresh_2026-11-15/denovo_final_2026-11-17"   # definitions whose family names are kept where the sequence is the same
 v45_out_root = "F:/data/satellite_FISH/pipeline_v4_5_fixed/out"            # v4.5 tables still read by the IGV stage (telomere blocks)
@@ -121,6 +124,8 @@ repeat_wall_max_s = 60              # ... chosen among the affected arrays with 
 accept = []
 
 [switches]
+# ADDED 2026-12-17 (N-series, lane WL139): the E copy count of record that stage n00_inventory checks (check count_total_<N>); "" = no such check (any run root). For the run of record v1.0.2 cfgL it is 99872 (E library v1.1.0); code/n_series/run_overlay.py --set gives it per call.
+n00_expected_copies = ""
 # ---- the size rule of the fork (code/sizerule.py): "legacy_v49" = the limits the code had; "design" = the author's limits. DECISION D1.
 size_rule = "legacy_v49"
 # ---- the fork is NON-EXCLUSIVE and has no mode: the chain always runs on every unit size (docs/SPEC_fork_evidence_layers_v5.0.md).
@@ -315,3 +320,21 @@ max_tract_length_difference_bp = 0         # PROPOSAL: tract length in the copy 
 flank_bp = 6                               # PROPOSAL: bases beside the tract compared with those beside the unit's tract (ungapped), on both sides
 min_flank_bp = 3                           # PROPOSAL: bases of the copy needed on each side of the tract (a tract at the copy border is an arbitrary monomer cut)
 flank_max_mismatch = 1                     # PROPOSAL: mismatches allowed per side (planted cells 2026-11-30: without the flank test a tract moved inside the copy gave 20-37 % false certainty)
+
+# ---- E_MODULE class rule of the joint repeat crosswalk (code/xsp_library.py cmd_joint, CLASS_RULES).
+# A SECTION OF ITS OWN on purpose (2026-12-18): [xsp] is part of the fingerprint of the finished xsp stages of the run of record, so a key added
+# there would make them stale. Stage e_joint_library reads this section and hands it to `xsp_library.py joint` as class_rules.E_MODULE for its call
+# only (code/n_series/e_joint_library.py, xsp_joint_modules); no other stage reads it.
+# SETTLED 2026-12-17 by the coordinator of lane WL139 (PLAN_WL139_2026-12-17.md, "Libraries" and "SatChain update"; author request of 17 Dec 2026:
+# "update SatChain as well, including the N lines"). Status: PROVISIONAL until stage n08 (detection loss) calibrates it; not an approved biological rule.
+# Source of the values: family = [80, 0.80] is the entry rule of the per-genome E library (code/e_compound_scan.py, MATCH = 80.0: clusters and
+# consensuses >= 80 % alike are one entry), applied to module units; near / variant / lineage are the values the code proposed on 2026-11-29
+# (CLASS_RULES in xsp_library.py, lane F9), unchanged. Module units are compared strand- and rotation-free ((motif)n + E has no natural start).
+# Until this block the rule was a PROPOSAL in code that no stage used ("must be confirmed against the E library of lane F1 before use").
+# Used by stage e_joint_library. TE keeps its proposal in code; gene arrays are as in cmd_joint.
+[e_module_rule]
+near = [95, 0.90]
+variant = [85, 0.80]
+family = [80, 0.80]
+lineage = [60, 0.50]
+status = "PROVISIONAL (settled 2026-12-17, lane WL139; until N08 calibrates it)"
