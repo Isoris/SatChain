@@ -56,11 +56,21 @@ def mean_pairwise(variants):
     return sd / pairs, sn / pairs, pairs
 
 
-def align_counts(seq, ref):
-    """NW of a copy against the reference -> (edit distance, substitutions, bases only in the copy, bases only in the reference)"""
+def edit_counts(seq, ref):
+    """NW (edlib, extended CIGAR) of a copy against the entry reference -> ABSOLUTE counts (2026-12-18; importable for the nucleotide-resolved
+    workline): dict(edit_distance, identical, substitutions, insertions = bases only in the copy, deletions = bases only in the reference,
+    alignment_columns, identity_pct = 100 x (1 - edit distance / longer length)). identical + substitutions + deletions = len(ref);
+    identical + substitutions + insertions = len(seq). One optimal alignment (edlib's); ties between equal-cost alignments are not enumerated."""
     a = edlib.align(seq, ref, mode='NW', task='path'); ops = collections.Counter()
     for n, op in re.findall(r'(\d+)([=XID])', a['cigar'] or ''): ops[op] += int(n)
-    return a['editDistance'], ops['X'], ops['I'], ops['D']
+    L = max(len(seq), len(ref))
+    return dict(edit_distance=a['editDistance'], identical=ops['='], substitutions=ops['X'], insertions=ops['I'], deletions=ops['D'], alignment_columns=sum(ops.values()),
+                identity_pct=round(100 * (1 - a['editDistance'] / L), 4) if L else '')
+
+
+def align_counts(seq, ref):
+    """NW of a copy against the reference -> (edit distance, substitutions, bases only in the copy, bases only in the reference)"""
+    d = edit_counts(seq, ref); return d['edit_distance'], d['substitutions'], d['insertions'], d['deletions']
 
 
 def pair_similarity(a, b, match, nest, gid):
@@ -173,7 +183,7 @@ def main(argv=None):
                                                                                     pairs_screened=scr['pairs'], interpretation='similarity only: not homology, not co-occurrence; no cross-haplotype merge by label'))
 
     # ---------------------------------------------------------------- A, B, C per entry
-    A, B, BC, BL, BA, CV, CS, CP, FE = [], [], [], [], [], [], [], [], []; chk = collections.Counter()
+    A, B, BC, BL, BA, CV, CS, CP, FE, CE = [], [], [], [], [], [], [], [], [], []; chk = collections.Counter()
     for e in entries:
         G, eid = e['haplotype'], e['entry_id']; cs_ = by.get((G, eid), []); n = len(cs_); ref = e['reference_sequence'].upper(); m = e['host_motif']
         vc = collections.Counter(c['variant_id'] for c in cs_); vseq = {c['variant_id']: c['sequence_reading'] for c in cs_}; order = sorted(vc, key=lambda v: (-vc[v], v))
@@ -223,13 +233,18 @@ def main(argv=None):
         # ---- C
         vch = collections.defaultdict(set); vlo = collections.defaultdict(set); vru = collections.defaultdict(set)
         for c in cs_: vch[c['variant_id']].add(c['chrom']); vlo[c['variant_id']].add(c['locus_id']); vru[c['variant_id']].add(c['run_id'])
-        dsup_c = collections.Counter(); dsup_v = collections.Counter(); msp = collections.Counter(vc.values())
+        dsup_c = collections.Counter(); dsup_v = collections.Counter(); msp = collections.Counter(vc.values()); vedit = {}
         for k, v in enumerate(order):
-            s = vseq[v]; ed, sub, ins, dele = align_counts(s, ref); dsup_c[ed] += vc[v]; dsup_v[ed] += 1
+            s = vseq[v]; ec = edit_counts(s, ref); vedit[v] = ec; ed, sub, ins, dele = ec['edit_distance'], ec['substitutions'], ec['insertions'], ec['deletions']; dsup_c[ed] += vc[v]; dsup_v[ed] += 1
+            chk['edit_balance'] += (ec['identical'] + sub + dele != len(ref)) + (ec['identical'] + sub + ins != len(s))
             CV.append(dict(entry_id=eid, haplotype=G, variant_id=v, rank=k + 1, sequence=s, multiplicity=vc[v], frequency=vc[v] / n, length_bp=len(s), n_A=s.count('A'), n_C=s.count('C'), n_G=s.count('G'), n_T=s.count('T'),
-                           identical_to_reference=s == ref, edit_distance_to_reference=ed, substitutions=sub, bases_only_in_variant=ins, bases_only_in_reference=dele, identity_to_reference_pct=round(100 * (1 - ed / max(len(s), len(ref))), 2),
+                           identical_to_reference=s == ref, edit_distance_to_reference=ed, identical_bases=ec['identical'], substitutions=sub, bases_only_in_variant=ins, bases_only_in_reference=dele, identity_to_reference_pct=round(100 * (1 - ed / max(len(s), len(ref))), 2),
                            alignment_ref='NW against the entry reference (edlib); positions comparable without a gap: ' + ('yes' if len(s) == len(ref) and ins == 0 and dele == 0 else 'no'),
                            chromosomes=len(vch[v]), loci=len(vlo[v]), blocks=len(vru[v])))
+        for c in cs_:          # per copy, absolute counts (2026-12-18): the alignment of its exact variant against the entry reference
+            ec = vedit[c['variant_id']]
+            CE.append(dict(copy_id=c['copy_id'], haplotype=G, entry_id=eid, variant_id=c['variant_id'], copy_bp=len(c['sequence_reading']), reference_bp=len(ref), identical=ec['identical'], substitutions=ec['substitutions'],
+                           insertions=ec['insertions'], deletions=ec['deletions'], edit_distance=ec['edit_distance'], alignment_columns=ec['alignment_columns'], identity_pct=ec['identity_pct']))
         ung = [c['sequence_reading'] for c in cs_ if len(c['sequence_reading']) == len(ref)]; nvar = 0
         if len(ung) >= 2:
             for i in range(len(ref)):
@@ -252,6 +267,8 @@ def main(argv=None):
     W('N03_B_entry_spatial.tsv', B, [f'{VERSION} B: placement per entry (description, not enrichment). terminal = within {int(TERMINAL_SHARE * 100)} % of the chromosome length from the nearer end.'])
     W('N03_B_entry_x_chromosome.tsv', BC); W('N03_B_entry_x_locus.tsv', BL); W('N03_B_entry_x_array.tsv', BA, ['SAT_array = SAT_array_by_run of the inventory (the run of record that hosts the copy, direct overlap or proximity; column copies_direct_run_overlap)'])
     W('N03_C_variants.tsv', CV, [f'{VERSION} C: exact variants within entry (variant = exact sequence in the motif reading)']); W('N03_C_variant_spectrum.tsv', CS); W('N03_C_positions.tsv', CP); W('N03_feasibility.tsv', FE)
+    write_tsv(f'{o}/N03_C_copy_edits.tsv.gz', CE, list(CE[0].keys()) if CE else ['copy_id'], gz=True,
+              comments=[f'{VERSION} C, per copy: absolute counts of one optimal NW alignment (edlib) of the copy reading against its entry reference (n03_characterise.edit_counts). identical + substitutions + deletions = reference_bp; identical + substitutions + insertions = copy_bp. insertions = bases only in the copy.'])
     # ---- between entries, per genome x motif
     BE = []
     for G in GS:
@@ -282,6 +299,8 @@ def main(argv=None):
          check_row('L1_no_duplicate_edges', 'all', len(edges), len(edges) - len({frozenset((e['source'], e['target'])) for e in edges}), 'one row per unordered pair'), check_row('L1_no_self_edges', 'all', len(edges), sum(e['source'] == e['target'] for e in edges), ''),
          check_row('L1_referential_integrity', 'all', len(edges) + len(medges), sum(e['source'] not in eid_set or e['target'] not in eid_set for e in edges + medges), 'every edge end is a node'),
          check_row('L1_node_ids_unique', 'all', len(nodes), len(nodes) - len(eid_set), ''),
+         check_row('copy_edits_one_row_per_copy', 'all', nC, abs(len(CE) - nC) + (len(CE) - len({r['copy_id'] for r in CE})), 'N03_C_copy_edits: one row per copy, copy ids unique'),
+         check_row('edit_counts_balance', 'all', len(CV), chk['edit_balance'], 'per variant: identical + substitutions + deletions = reference length and identical + substitutions + insertions = variant length'),
          check_row('unassessable_share (informative)', 'all', nE, 0, f"A: {sum(x['disposition'] != 'descriptive' for x in A)} of {nE} entries without pairwise variant information (one copy or monomorphic); B: {sum(x['disposition'] != 'descriptive' for x in B)} without two copies on one chromosome. Structural, reason-coded in N03_feasibility.tsv", info=True)]
     write_tsv(f'{o}/CHECKS.tsv', C, CHECK_COLUMNS)
     # ---- result contract

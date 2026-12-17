@@ -185,6 +185,13 @@ try:
         d = N3.diversity([6]); check('n03: one variant: H = 0, effective diversity 1, Simpson 1 (monomorphic)', d['shannon'] == 0 and d['effective'] == 1.0 and d['simpson'] == 1.0 and d['dominant_fraction'] == 1.0)
         mp = N3.mean_pairwise([('AAAA', 2), ('AAAT', 1)]); check('n03: mean pairwise distance over ALL copy pairs (2 + 1 copies: distances 0, 1, 1)', near(mp[0], 2 / 3) and near(mp[1], (2 / 4) / 3) and mp[2] == 3 and N3.mean_pairwise([('AAAA', 1)]) == ('', '', 0))
         check('n03: edits against the reference are typed (substitution, base only in the copy, base only in the reference)', N3.align_counts('ACGT', 'ACGT') == (0, 0, 0, 0) and N3.align_counts('ACTT', 'ACGT') == (1, 1, 0, 0) and N3.align_counts('ACGGT', 'ACGT') == (1, 0, 1, 0) and N3.align_counts('ACT', 'ACGT') == (1, 0, 0, 1))
+        rg_ = random.Random(5); bal = True
+        for _ in range(300):
+            q_, r_ = rand(rg_, rg_.randint(5, 30)), rand(rg_, rg_.randint(5, 30)); d_ = N3.edit_counts(q_, r_)
+            bal = bal and d_['identical'] + d_['substitutions'] + d_['deletions'] == len(r_) and d_['identical'] + d_['substitutions'] + d_['insertions'] == len(q_)
+        d_ = N3.edit_counts('ACGGTA', 'ACGTA')
+        check('n03: per-copy absolute counts (edit_counts): identical + substitutions + deletions = reference length, + insertions = copy length (300 random pairs); ACGGTA vs ACGTA = 5 identical, 1 insertion',
+              bal and d_['identical'] == 5 and d_['insertions'] == 1 and d_['deletions'] == 0 and d_['edit_distance'] == 1)
         rng = random.Random(3); q = rand(rng, 20); m2 = mutate(rng, q, 2); ns = N3.scan_namespace(); g = ns['gid']
         r = N3.pair_similarity(m2, q, 80.0, 90.0, g); check('n03 L1: a planted pair (2 substitutions in 20 bp) is a global edge, identity 90 over the LONGER length (20 bp)', r == ('global', 90.0, 2, 20, '+'), r)
         r = N3.pair_similarity(rc(m2), q, 80.0, 90.0, g); check('n03 L1: both strands are screened and the strand is stored', r is not None and r[4] == '-' and r[0] == 'global')

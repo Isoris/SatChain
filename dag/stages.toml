@@ -2848,7 +2848,7 @@ inputs = ["{nout}/n_series/n00_inventory/E_entries.tsv", "{nout}/n_series/n00_in
           "{nout}/epath/joint_library/E_joint_entries.tsv", "@each:{g.fasta}.fai", "{code}/e_compound_scan.py"]
 outputs = ["{nout}/n_series/n03/N03_A_entry_summary.tsv", "{nout}/n_series/n03/N03_A_between_entries.tsv", "{nout}/n_series/n03/N03_B_entry_spatial.tsv", "{nout}/n_series/n03/N03_B_entry_x_chromosome.tsv",
            "{nout}/n_series/n03/N03_B_entry_x_locus.tsv", "{nout}/n_series/n03/N03_B_entry_x_array.tsv", "{nout}/n_series/n03/N03_C_variants.tsv", "{nout}/n_series/n03/N03_C_variant_spectrum.tsv",
-           "{nout}/n_series/n03/N03_C_positions.tsv", "{nout}/n_series/n03/N03_feasibility.tsv", "{nout}/n_series/n03/N03_eligible_denominators.tsv", "{nout}/n_series/n03/L1_nodes.tsv",
+           "{nout}/n_series/n03/N03_C_positions.tsv", "{nout}/n_series/n03/N03_C_copy_edits.tsv.gz", "{nout}/n_series/n03/N03_feasibility.tsv", "{nout}/n_series/n03/N03_eligible_denominators.tsv", "{nout}/n_series/n03/L1_nodes.tsv",
            "{nout}/n_series/n03/L1_edges_sequence.tsv", "{nout}/n_series/n03/L1_graph_inventory.tsv", "{nout}/n_series/n03/L1_sequence_similarity.graphml", "{nout}/n_series/n03/CHECKS.tsv",
            "{nout}/n_series/n03/analysis_registry.tsv", "{nout}/n_series/n03/results.tsv", "{nout}/n_series/n03/null_contracts.json"]
 cmds = [["{py}", "{code}/n_series/n03_characterise.py", "--run", "{run}", "--out", "{nout}", "--genomes", "@each:{g}", "--fasta", "@each:{g}={g.fasta}"]]
