@@ -2797,10 +2797,17 @@ id = "n01"
 group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
 title = "N01 HIERARCHICAL ASSOCIATIONS: pair co-occurrence, directed transitions, gapped patterns, compositions with multiplicity; graph layers L2 (co-occurrence), L3 (transition), L4 (composition)"
 scope = "joint"
-state = "specified"
-after = ["n00_inventory", "e_joint_library", "n08", "n09"]
-inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/E_runs.tsv", "{nout}/n_series/n00_inventory/E_chains.tsv", "{nout}/n_series/n00_inventory/E_chain_links.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz"]
-outputs = ["{nout}/n_series/n01/N01a_pair_cooccurrence.tsv", "{nout}/n_series/n01/N01b_transitions.tsv", "{nout}/n_series/n01/N01c_patterns.tsv", "{nout}/n_series/n01/N01e_compositions.tsv", "{nout}/n_series/n01/L2_cooccurrence.graphml", "{nout}/n_series/n01/L3_transition.graphml", "{nout}/n_series/n01/L4_composition_incidence.tsv"]
+state = "optional"
+after = ["n00_inventory", "e_measures"]
+inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/E_entries.tsv", "{nout}/n_series/n00_inventory/E_runs.tsv", "{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz"]
+outputs = ["{nout}/n_series/n01/n01_singles.tsv", "{nout}/n_series/n01/n01_pairs.tsv", "{nout}/n_series/n01/n01_transitions.tsv", "{nout}/n_series/n01/n01_gapped.tsv", "{nout}/n_series/n01/n01_compositions.tsv",
+           "{nout}/n_series/n01/n01_set_signatures.tsv", "{nout}/n_series/n01/n01_triplets.tsv", "{nout}/n_series/n01/n01_subsets.tsv", "{nout}/n_series/n01/n01_counterexamples.tsv", "{nout}/n_series/n01/n01_denominators.tsv", "{nout}/n_series/n01/n01_pooled.tsv",
+           "{nout}/n_series/n01/inference/n01_pair_association.tsv.gz", "{nout}/n_series/n01/inference/n01_pair_association_locus.tsv.gz", "{nout}/n_series/n01/inference/n01_pair_association_called.tsv",
+           "{nout}/n_series/n01/inference/n01_composition_recurrence.tsv", "{nout}/n_series/n01/inference/n01_transition_tests.tsv", "{nout}/n_series/n01/inference/n01_direction_tests.tsv",
+           "{nout}/n_series/n01/inference/n01_triplet_tests.tsv", "{nout}/n_series/n01/inference/n01_strata_support.tsv", "{nout}/n_series/n01/inference/n01_null_contracts.json"]
+cmds = [["{py}", "{code}/n_series/n01/n01_descriptors.py", "--inv", "{nout}/n_series/n00_inventory", "--out", "{nout}", "--copy-tokens={s.n_copy_groups}", "--token-label={s.n_annotation_label}"],
+        ["{py}", "{code}/n_series/n01/n01_inference.py", "--inv", "{nout}/n_series/n00_inventory", "--out", "{nout}", "--B", "1999", "--B-triplet", "999", "--seed", "20261217", "--copy-tokens={s.n_copy_groups}", "--token-label={s.n_annotation_label}"]]
+memcap = 3000
 n_line = "N01"
 unit = "block (compound block, run_id) for co-occurrence and composition; chain for order and transitions; locus as nested sensitivity (coordinator decision 17 Dec 2026, Q02)"
 estimands = [
@@ -2814,17 +2821,23 @@ estimands = [
 null_contract = "N01a / N01e: host-stratified allocation that preserves entry margins and block sizes (unit = block). N01b: transition-constrained generator that preserves entry frequencies per chain (unit = chain); the full token shuffle of e_scan destroys lower-order structure and is NOT this null. Inference only after the n08 / n09 power and false-call surfaces"
 controls = "n08 (detection loss) and n09 (false detection) feed the power of every N01 estimand"
 spec = "N-series spec v0.7: null_models/N01/, worklane_v0.7/03_E_ELEMENT_NETWORK_SPEC.md (L2, L3, L4), 05_N_UPGRADES.md"
-reason = "specified 2026-12-17: descriptive tables and graph layers are the next step (lane WL139 WL03); inference waits for n08 / n09"
+source = "NEW 2026-12-18 (lane WL139, branch n-series-net, merged 2026-12-18). Descriptors, then inference: pair association (curveball, fixed margins), transitions, direction, triplets; max-T family-wise calls (author to accept). The whole-token shuffle of e_scan is NOT used. tests/test_n_net.py NET01-NET06, NET08, NET10"
 
 [[stage]]
 id = "n02"
 group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
 title = "N02 SPATIAL ORGANISATION: placement of entries, pairs, architecture classes and complexity classes given the host opportunities; graph layer L5 (context)"
 scope = "joint"
-state = "specified"
-after = ["n00_inventory", "e_joint_library", "n03", "cmc_terminal"]
-inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_motif.tsv", "{nout}/n_series/n03/N03_B_entry_x_chromosome.tsv", "{run}/epath/module_conservation/cmc_terminal_summary.tsv"]
-outputs = ["{nout}/n_series/n02/N02c_entry_placement.tsv", "{nout}/n_series/n02/N02d_pair_placement.tsv", "{nout}/n_series/n02/N02e_architecture_placement.tsv", "{nout}/n_series/n02/L5_context_incidence.tsv"]
+state = "optional"
+after = ["n01", "cmc_terminal", "arch_tables", "combined_library"]
+inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_motif.tsv",
+          "{run}/epath/module_conservation/cmc_terminal_summary.tsv", "@each:{run}/run/cat59/59_catalogue_{g}.tsv", "@each:{run}/genome/{g}.sizes.tsv", "?{run}/architecture_v50/loci.tsv", "?{run}/combined_library/COMBINED_LIBRARY.tsv"]
+outputs = ["{nout}/n_series/n02/n02_reused_terminal.tsv", "{nout}/n_series/n02/n02_opportunities.tsv", "{nout}/n_series/n02/n02_copy_context.tsv.gz", "{nout}/n_series/n02/n02_entry_context.tsv",
+           "{nout}/n_series/n02/n02_pair_context.tsv", "{nout}/n_series/n02/n02_composition_context.tsv", "{nout}/n_series/n02/n02_chromosome_sharing.tsv", "{nout}/n_series/n02/n02_chromosome_sharing_summary.tsv",
+           "{nout}/n_series/n02/n02_chromosome_pair_sharing.tsv", "{nout}/n_series/n02/n02_te_context_summary.tsv", "{nout}/n_series/n02/n02_checks.tsv", "{nout}/n_series/n02/n02_null_contracts.json"]
+cmds = [["{py}", "{code}/n_series/n02/n02_context.py", "--inv", "{nout}/n_series/n00_inventory", "--run", "{run}", "--out", "{nout}", "--genomes", "@each:{g}",
+         "--te", "@each:{g}={s.te_joint_library}/JOINT_RUN_2026-11-28/rm_out/{g}", "--B", "19999", "--seed", "20261217", "--copy-tokens={s.n_copy_groups}", "--token-label={s.n_annotation_label}"]]
+memcap = 3000
 n_line = "N02"
 unit = "block (compound block) placed among the eligible host blocks of its motif; locus as nested sensitivity (coordinator decision 17 Dec 2026, Q02)"
 estimands = [
@@ -2835,7 +2848,24 @@ estimands = [
 null_contract = "label redraw (which eligible block carries the entry) against position redraw (where on the chromosome), declared per estimand; strata = haplotype x host motif x chromosome x block-length bin; denominators = eligible slots and host-tract bp of n00_inventory"
 controls = "n08 / n09; reuse of the N03 B placement tables instead of recomputing"
 spec = "N-series spec v0.7: null_models/N02/, 03_E_ELEMENT_NETWORK_SPEC.md (L5), 05_N_UPGRADES.md"
-reason = "specified 2026-12-17: N02a / N02b are answered by cmc_terminal; N02c-g are not run (lane WL139 WL03)"
+source = "NEW 2026-12-18 (lane WL139, branch n-series-net, merged 2026-12-18). Label redraw within host class and position redraw kept apart; N02a / N02b reused from cmc_terminal; TE = joint TE library run, context only. tests/test_n_net.py"
+
+[[stage]]
+id = "n_net_graphs"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "E-ELEMENT NETWORK LAYERS L2 (co-occurrence), L3 (transition / spacing / multiplicity), L4 (composition + compound modules), L5 (context): typed node / edge tables, one GraphML per layer, inventory, figures and chromosome maps (600 dpi)"
+scope = "joint"
+state = "optional"
+after = ["n02"]
+inputs = ["{nout}/n_series/n01/n01_pairs.tsv", "{nout}/n_series/n01/n01_transitions.tsv", "{nout}/n_series/n01/n01_compositions.tsv", "{nout}/n_series/n02/n02_entry_context.tsv", "{nout}/n_series/n02/n02_copy_context.tsv.gz",
+          "?{nout}/n_series/n01/inference/n01_pair_association.tsv.gz", "?{nout}/n_series/n01/inference/n01_transition_tests.tsv", "?{run}/epath/library/E_units.tsv", "?{run}/epath/library/E_modules_tested.tsv"]
+outputs = ["{nout}/n_series/graphs/nodes.tsv", "{nout}/n_series/graphs/edges_cooccurrence.tsv", "{nout}/n_series/graphs/edges_transition.tsv", "{nout}/n_series/graphs/composition_incidence.tsv",
+           "{nout}/n_series/graphs/edges_context.tsv", "{nout}/n_series/graphs/edge_definitions.tsv", "{nout}/n_series/graphs/graph_inventory.tsv", "{nout}/n_series/graphs/L2_cooccurrence.graphml", "{nout}/n_series/graphs/L3_transition.graphml",
+           "{nout}/n_series/graphs/L4_composition.graphml", "{nout}/n_series/graphs/L5_context.graphml", "{nout}/n_series/graphs/layout_manifest.json"]
+cmds = [["{py}", "{code}/n_series/graphs/net_graphs.py", "--inv", "{nout}/n_series/n00_inventory", "--run", "{run}", "--out", "{nout}", "--genomes", "@each:{g}", "--copy-tokens={s.n_copy_groups}", "--token-label={s.n_annotation_label}"]]
+memcap = 2500
+source = "NEW 2026-12-18 (lane WL139). Index layers, not inference: null expectation / P / q on an edge only where n01_inference estimated one; no clustering claim. tests/test_n_net.py NET07-NET09"
+
 
 [[stage]]
 id = "n03"
