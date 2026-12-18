@@ -47,4 +47,31 @@ if want('n04'):
     mod = [(0, 1), (2,), (3, 4), (5,)]; t = N4.test_unit(mod * 4, 'x', 199); t2 = N4.test_unit(mod * 4, 'x', 199); check('n04: planted module of 4 blocks x 4 copies is called by both tests', t['p'] <= .05 and t['p_search'] <= .05, (t['p'], t['p_search']))
     check('n04: same key, same result', t['p'] == t2['p'] and (t['cov_null'] == t2['cov_null']).all() and (t['max_null'] == t2['max_null']).all())
     check('n04: P floor and ties', N4.p_upper(1.0, np.array([1.0, .5, .5])) == 0.5 and N4.p_upper(1.0, np.zeros(999)) == 0.001)
-print(f'test_n04_n06: {sum(RES)} of {len(RES)} checks passed, {len(RES) - sum(RES)} failed; {time.time() - T0:.0f} s; sections {A.only or "all"}'); sys.exit(0 if all(RES) else 1)
+
+if want('n05'):
+    from n_series import n05_junctions as N5
+    check('n05: minimum pairwise identity by hand', N5.min_identity(['ACGTACGTAC', 'ACGTACGTAC', 'ACGTACGTTT']) == 80.0)
+    check('n05: an inverted member is compared in both orientations', N5.min_identity(['AACCGGTTAC', N5.rc('AACCGGTTAC')], True) == 100)
+    class FA:
+        S = 'TTTTTGGACGTACCCCC' + 'A' * 20 + 'GAGAAGGACGTACCCGA'
+        def get(self, c, a, b): return self.S[max(0, a):b]
+    i = FA.S.index('ACGTA'); j = FA.S.index('ACGTA', i + 1); x = N5.shared_extent(FA(), [dict(chrom='c', s=i, e=i + 5), dict(chrom='c', s=j, e=j + 5)], 10); check('n05: shared extent around the junctions', x == (2, 3), x)
+    f = dict(host_motif='AC', junctions=5, length_median=47, gc=.4, complexity=.8, same_left_entry=1, same_right_entry=1)
+    check('n05: calipers', N5.calipers(f, dict(f, length_median=58)) == '' and N5.calipers(f, dict(f, length_median=60, gc=.6, host_motif='AG')) == 'host motif;length;GC')
+    c = N5.calibration(1000); check('n05: rank test holds its level; no call is possible with 10 sets; ties remove power', all(x['false_call_rate'] < .075 for x in c) and all(x['power_identical_focal'] == 0 for x in c if x['natural_sets'] <= 10) and all(x['power_identical_focal'] < .05 for x in c if x['natural_sets'] == 200 and x['share_fully_identical'] >= .3), c)
+
+if want('n06b') or want('n06c'): from n_series import n06bc_origin_properties as N6
+if want('n06b'):
+    check('n06b: edits and phases', N6.nearest('ACACACAC', 'AC') == (0, 1) and N6.nearest('ACAGACAC', 'AC') == (1, 1) and N6.nearest('GGGG', 'AC') == (4, 2))
+    L, e = 5, .07; tot = sum(math.comb(L, d) * 3 ** d * N6.expected(1, d, L, e) for d in range(L + 1)); check('n06b: the probabilities of all sequences sum to 1', abs(tot - 1) < 1e-12, tot)
+    g = np.linspace(.001, .9, 2000); check('n06b: the largest expectation is at d / L', abs(g[np.argmax([N6.expected(1e6, 4, 20, x) for x in g])] - .2) < 1e-3)
+    check('n06b: class of an easy and of an impossible sequence', N6.classify(1e6, 1, 10, 5)[0] == N6.CLASSES[1] and N6.classify(1e6, 12, 30, 50)[0] == N6.CLASSES[3])
+    check('n06b: chromosomes expected', abs(N6.chrom_expected(2, [.5, .5]) - 1.5) < 1e-12 and abs(N6.chrom_expected(1, [.2, .8]) - 1) < 1e-12)
+if want('n06c'):
+    check('n06c: dyad on planted hairpins', N6.dyad('GATTCGAATC') == 1.0 and N6.dyad('AAAAAAAA') == 0 and N6.dyad('GGCAAAGCC') == 6 / 9, (N6.dyad('GATTCGAATC'), N6.dyad('GGCAAAGCC')))
+    r = np.random.default_rng(1); T = [dict(id=i, hap='H', stratum=f's{i % 12}', p=2, bin='13-20', length=int(r.integers(13, 21)), gc=float(r.random()), copies=1, loci=1) for i in range(360)]; D = N6.Design(T + [dict(T[0], stratum='tiny')], 'H', 'gc')
+    check('n06c: a small stratum is left out and counted', (D.n, D.small, D.total) == (360, 1, 361), (D.n, D.small, D.total)); check('n06c: a permutation never leaves its stratum', (D.st[D.order(50, r)] == D.st).all())
+    y = np.exp(D.x * 2 + r.standard_normal(360) * .5); e, p = D.p(y, 999, r); lo, hi = D.boot(y, 300, r); check('n06c: planted association found, interval holds it', p == .001 and lo < e < hi and e > .5, (e, p, lo, hi))
+    v = np.mean([D.p(N6.abundance(D, 'grows with length', r), 199, r)[1] <= .05 for _ in range(300)]); check('n06c: abundance that follows length gives no excess of calls', v < .1, v)
+    check('n06c: BH by hand', np.allclose(N6.bh([.01, .04, .03, .5]), [.04, .16 / 3, .16 / 3, .5]))
+print(f'test_n04_n06:{sum(RES)} of {len(RES)} checks passed, {len(RES) - sum(RES)} failed; {time.time() - T0:.0f} s; sections {A.only or "all"}'); sys.exit(0 if all(RES) else 1)
