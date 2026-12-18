@@ -113,7 +113,7 @@ def main(argv=None):
     REG.append(CT.row(**base('N05', 'N05', estimand_id=K.C['N05A_MATCHED_BOUNDARIES']['question'], null_id='N05A_MATCHED_BOUNDARIES', null_version='1', object_id=F['set_id'], grain='junction set', eligibility='ELIGIBLE' if s5['P'] != '' else 'NOT_ELIGIBLE', eligibility_reason=s5['state'], denominator_id='natural sets', denominator_value=s5['natural_sets'], evidence_path=f'{d}/n05')))
     for sub, tag in (('n06bc', ''), (a.second, 'LEN2|')):
         if not os.path.exists(f'{d}/{sub}/N06c_properties.tsv'): continue
-        ann = json.load(open(f'{d}/{sub}/N06C_GATE.json', encoding='utf-8'))['annotation']
+        g6 = json.load(open(f'{d}/{sub}/N06C_GATE.json', encoding='utf-8')); ann = g6['annotation'] + (f"; token table md5 {g6['copy_groups_md5']}" if g6['copy_groups_md5'] else '')
         EM = [r for r in read_tsv(f'{d}/{sub}/N06b_emergence.tsv') if r['loci_observed']]; cb = read_tsv(f'{d}/{sub}/N06b_calibration.tsv'); ct = f"origin-only simulation: {sum(int(r['called_not_reached']) for r in cb)} of {sum(int(r['sequences_with_3_origins']) for r in cb)} sequences called not reached"
         for h in ('Gar', 'Mac', 'all'):
             v = [r for r in EM if h in ('all', r['haplotype'])]; w = [r for r in v if int(r['loci_observed']) >= 3]; c = collections.Counter(r['model_class'] for r in w); kw = dict(null_id='opportunity model (no fitted rate)', object_id=f'{h} entries', grain='entry (most common reading)', eligibility='ELIGIBLE', eligibility_reason='>= 3 copies', power_calibration=ct, test_family='none (descriptive model, no P value)', evidence_path=f'{d}/{sub}/N06b_emergence.tsv')
