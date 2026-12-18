@@ -6,6 +6,8 @@ SPACING of the interruptions alone. Element sequences are not used for the call;
   two nulls spacers randomised inside windows of 8; random order with the same neighbouring pairs (Euler). P = the larger; 499 draws, then 9,999
             fresh draws when P <= 0.02. Call: BH q <= 0.05 per genome and >= 5 equal spacers
   controls  calibrate: three negative controls (gate: lower 99 % bound of the share with P <= 0.05 is <= 0.05) and planted copies
+  units     (both copies together) / (distance between their starts), for copies side by side: about 2 = one duplicated stretch; >= 2.5 = a short
+            tandem repeat of 3 or more units, which this test also calls (independent check, 18 Dec 2026): counted apart in the summary
   not shown mechanism, date, function; assembly errors (check the reads); arrays with both strands (inverted copies) are counted, not tested
 usage: python -B -P -X utf8 code/n_series/n10_spacing.py calibrate|run --run <run root> --out-dir <dir> --genomes Gar Mac [--workers 2]
 `run` refuses without a passed calibration of the same input."""
@@ -17,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from n_series.common import CHECK_COLUMNS, check_row, log_to, md5, read_tsv, write_tsv
 MISMATCH, SHIFT, MIN_SPACERS, MAX_GAP, WINDOW, MIN_EQUAL, ALPHA = 4., 5, 12, 200, 8, 5, .05
 CONTROLS = ('N1', 'N2', 'N5', 'POS_8_0', 'POS_8_0.2', 'POS_15_0', 'POS_15_0.2', 'POS_30_0', 'POS_30_0.2')
-COLS = 'haplotype motif chrom start0 end strand blocks spacers P P_windows P_pairs score first second length equal_spacers elements_paired elements_same_sequence P_sequence different_elements copy1_start0 copy1_end copy2_start0 copy2_end distance_bp placement q called'.split()
+COLS = 'haplotype motif chrom start0 end strand blocks spacers P P_windows P_pairs score first second length equal_spacers elements_paired elements_same_sequence P_sequence different_elements copy1_start0 copy1_end copy2_start0 copy2_end distance_bp placement units q called'.split()
 
 
 def table(run, g): return f'{run}/epath/compounds/{g}_interruptions.tsv'
@@ -126,7 +128,7 @@ def real(job):
         P = u['pos']; span = lambda q: (min(P[q][0], P[q + l][0]), max(P[q][1], P[q + l][1])); A, B = span(i), span(j)
         out.append(dict(haplotype=g, motif=u['motif'], chrom=u['chrom'], start0=u['start'], end=u['end'], strand=u['strand'], blocks=u['blocks'], spacers=len(u['gap']), P=r[0], P_windows=r[1],
                         P_pairs=r[2], score=round(r[3], 2), first=i, second=j, length=l, equal_spacers=int((x == y).sum()), elements_paired=len(s), elements_same_sequence=eq, P_sequence=ps,
-                        different_elements=len(set(s)), copy1_start0=A[0], copy1_end=A[1], copy2_start0=B[0], copy2_end=B[1], distance_bp=abs(B[0] - A[0]), placement='side by side' if j - i <= l + 2 else 'apart'))
+                        different_elements=len(set(s)), copy1_start0=A[0], copy1_end=A[1], copy2_start0=B[0], copy2_end=B[1], distance_bp=abs(B[0] - A[0]), placement='side by side' if j - i <= l + 2 else 'apart', units=round((max(A[1], B[1]) - min(A[0], B[0])) / max(1, abs(B[0] - A[0])), 2)))
     return out
 
 
@@ -168,7 +170,7 @@ def main(argv=None):
         D = [r for r in X if r['haplotype'] == g]; mixed = arrays(read_tsv(table(run, g)))[1]
         for r, v in zip(D, bh([r['P'] for r in D]) if D else []): r['q'] = round(float(v), 5); r['called'] = int(v <= ALPHA and r['equal_spacers'] >= MIN_EQUAL)
         K = [r for r in D if r['called']]; ps = [r['P_sequence'] for r in K if r['P_sequence'] != '']; out += D
-        S.append(dict(haplotype=g, arrays_tested=len(D), called=len(K), side_by_side=sum(r['placement'] == 'side by side' for r in K), apart=sum(r['placement'] == 'apart' for r in K),
+        S.append(dict(haplotype=g, arrays_tested=len(D), called=len(K), side_by_side=sum(r['placement'] == 'side by side' for r in K), apart=sum(r['placement'] == 'apart' for r in K), tandem_of_3_or_more_units=sum(r['placement'] == 'side by side' and r['units'] >= 2.5 for r in K),
                       sequences_agree_P_le_005=sum(p <= ALPHA for p in ps), sequences_testable=len(ps), both_strands_not_tested=mixed)); log(*S[-1].items())
         C.append(check_row('copies_inside_array', g, len(D), sum(not (r['start0'] <= min(r['copy1_start0'], r['copy2_start0']) and max(r['copy1_end'], r['copy2_end']) <= r['end']) for r in D), 'both copies lie inside their array'))
     write_tsv(f'{o}/N10_arrays.tsv', out, COLS); write_tsv(f'{o}/N10_summary.tsv', S, list(S[0])); write_tsv(f'{o}/CHECKS.tsv', C, CHECK_COLUMNS)

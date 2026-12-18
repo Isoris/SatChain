@@ -3078,12 +3078,12 @@ scope = "joint"
 state = "optional"
 after = ["n00_inventory"]
 inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/E_loci.tsv"]
-outputs = ["{nout}/n_series/n11/N11_summary.tsv", "{nout}/n_series/n11/N11_series.tsv", "{nout}/n_series/n11/CHECKS_chromosomes.tsv"]
+outputs = ["{nout}/n_series/n11/N11_summary.tsv", "{nout}/n_series/n11/N11_series.tsv", "{nout}/n_series/n11/N11_combinations.tsv", "{nout}/n_series/n11/CHECKS_chromosomes.tsv"]
 cmds = [["{py}", "{code}/n_series/n11_module_sharing.py", "chromosomes", "--inventory", "{nout}/n_series/n00_inventory", "--out-dir", "{nout}/n_series/n11", "--genomes", "@each:{g}", "--copy-groups={s.n_copy_groups}", "--annotation-label={s.n_annotation_label}"]]
 memcap = 2500
 n_line = "N11"
 unit = "locus; series of 2 to 5 steps (repeats of one element in a row are one step)"
-estimands = ["N11 | loci that share a series with a locus on another chromosome, with >= 2 and with >= 3 different elements"]
+estimands = ["N11 | loci that share a series with a locus on another chromosome, with >= 2 and with >= 3 different elements", "N11 combinations | loci with a block that shares >= 3 or 4 entries with one block on another chromosome, order ignored"]
 null_contract = "main: steps shuffled inside each block, content and number of steps kept (no step beside an equal one); secondary: copies shuffled inside each block. Two elements in turn can arise on each chromosome alone: read the >= 3 rows for a module"
 controls = "planted module on synthetic loci, series search against exhaustive search: tests/test_n10_n12.py"
 source = "NEW 2026-12-18 (lane WL143; question of the author)"

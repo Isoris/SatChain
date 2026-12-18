@@ -7,10 +7,14 @@ Repeats of one element in a row are one step; a series holds >= 2 different elem
                      two shuffles inside each block: STEPS, main (keeps the content of every block AND its number of steps: no step may land beside
                      an equal one); COPIES, secondary (breaks up runs of one element and so makes more steps than the block has). A shuffle of the
                      steps WITHOUT that rule shortens the series and calls too much: not used (found on 18 Dec 2026).
+                     COMBINATIONS (order ignored): loci with a block that holds >= 3 or 4 entries which one block on another chromosome holds too;
+                     null: entries exchanged between blocks of one host motif, every block keeps its number of entries and every entry its number
+                     of blocks. Also with alike entries merged (20 %, or one inside the other). Segmental duplication is not excluded.
   species (n12)      corresponding loci of TWO genomes (found from both flanks, never from the elements) against loci on other chromosomes with the
                      same host motif and class of element number (reference 1), and also the same class of chromosome-end distance (reference 2).
                      95 % interval: bootstrap over the chromosomes of the first genome. Order beyond content: copies of the partner shuffled.
                      Positive control: a locus against itself with 30 % of its copies lost. Descriptive: one haplotype per species; no age, gain or loss.
+                     Score D takes the last block and token by name on a tie; random ties moved it between 9 and 16 pairs (mean 12; 4.0 expected).
 usage: python -B -P -X utf8 code/n_series/n11_module_sharing.py chromosomes --inventory <n00> --out-dir <dir> --genomes Gar Mac [--copy-groups <tsv> --annotation-label <text>]
        ... species --inventory <n00> --out-dir <dir> --genomes Gar Mac --paf <PAF, first genome = query, second = target> --fasta Gar=<fasta with .fai> Mac=<fasta with .fai>"""
 import argparse, collections, os, random, sys, time
@@ -115,11 +119,62 @@ def shared_series(seq, chrom, entry):
     return {k: {w: ls for w, ls in d.items() if len(ls) > 1 and len({chrom[l] for l in ls}) > 1} for k, d in W.items()}
 
 
+def combinations(B, chrom, ks=(3, 4)):
+    """B: (locus, block, host motif) -> set of entries. Loci with a block that shares >= k entries with ONE block on another chromosome, per k"""
+    by = collections.defaultdict(list); hit = {k: set() for k in ks}
+    for b, s in B.items():
+        for e in s: by[e].append(b)
+    for b, s in B.items():
+        if len(s) < min(ks): continue
+        m = max(collections.Counter(o for e in s for o in by[e] if chrom[o[0]] != chrom[b[0]]).values(), default=0)
+        for k in ks:
+            if m >= k: hit[k].add(b[0])
+    return [len(hit[k]) for k in ks]
+
+
+def trade(B, pools, rng, n):
+    """curveball trades, in place: two blocks of one pool exchange entries that only one of them holds; sizes of blocks and of entries are kept"""
+    for p in pools:
+        if len(p) < 2: continue
+        for _ in range(n * len(p)):
+            a, b = rng.sample(p, 2); x, y = B[a], B[b]; u, v = sorted(x - y), sorted(y - x)
+            if u and v: w = u + v; rng.shuffle(w); c = x & y; B[a] = c | set(w[:len(u)]); B[b] = c | set(w[len(u):])
+
+
+def alike(D):
+    """entry -> representative of the entries that are alike (similar(), or one inside the other; chained), per host motif"""
+    ref, mot = {}, {}
+    for t, e in D.entry.items():
+        mot[e] = D.motif[t]
+        if e not in ref or t == e: ref[e] = D.ref[t]
+    par = {e: e for e in ref}; E = sorted(ref)
+    def top(x):
+        while par[x] != x: x = par[x]
+        return x
+    for i, a in enumerate(E):
+        for b in E[i + 1:]:
+            if mot[a] == mot[b] and (similar(ref[a], ref[b]) or ref[a] in ref[b] or ref[b] in ref[a]): par[top(a)] = top(b)
+    return {e: top(e) for e in E}
+
+
+def shared_combinations(D, g, chrom, draws, seed, lab):
+    rows = []; same = alike(D)
+    for name, f in (('every entry', {e: e for e in same}), ('alike entries merged', same)):
+        B = collections.defaultdict(set)
+        for x, v in D.items.items():
+            for _, _, b, (t, _s) in v: B[(x, b, D.motif[t])].add(f[D.entry[t]])
+        pools = collections.defaultdict(list); rng = random.Random(seed); Z = []; o = combinations(B, chrom)
+        for b in B: pools[b[2]].append(b)
+        for k in range(draws): trade(B, pools.values(), rng, 10 if k == 0 else 2); Z.append(combinations(B, chrom))
+        for i, k in enumerate((3, 4)): z = [r[i] for r in Z]; rows.append(dict(haplotype=g, entries=name, shared_at_least=k, loci=len(D.items), observed=o[i], expected=round(sum(z) / len(z), 2), highest=max(z), P=round((1 + sum(v >= o[i] for v in z)) / (len(z) + 1), 5), annotation=lab))
+    return rows
+
+
 def n_loci(found): return len(set().union(*found.values())) if found else 0
 
 
 def chromosomes(a, log):
-    rows, found, rng = [], [], random.Random(a.seed); lab = CG.label_of(a); bad = 0
+    rows, found, comb, rng = [], [], [], random.Random(a.seed); lab = CG.label_of(a); bad = 0
     for g in a.genomes:
         D = Loci(a.inventory, a.copy_groups, {g}); chrom = {x: D.info[x][1] for x in D.items}; blocks = {}
         for x, v in D.items.items():
@@ -141,6 +196,9 @@ def chromosomes(a, log):
         for (L, d), f in obs.items():
             for w, ls in f.items():
                 if d == 2: found.append(dict(haplotype=g, steps=L, different_entries=len({D.entry[t] for t, _ in w}), chromosomes=len({chrom[x] for x in ls}), series=' '.join(t + s for t, s in w), loci=';'.join(sorted(ls)), annotation=lab))
+        comb += shared_combinations(D, g, chrom, a.draws, a.seed, lab)
+        for r in comb[-4:]: log(*list(r.values())[:-1])
+    write_tsv(f'{a.out_dir}/N11_combinations.tsv', comb, 'haplotype entries shared_at_least loci observed expected highest P annotation'.split())
     found.sort(key=lambda r: (r['haplotype'], -r['steps'], -r['chromosomes'], r['series']))
     write_tsv(f'{a.out_dir}/N11_summary.tsv', rows, 'haplotype steps different_at_least shuffled loci observed expected lowest highest P annotation'.split()); write_tsv(f'{a.out_dir}/N11_series.tsv', found, 'haplotype steps different_entries chromosomes series loci annotation'.split())
     return [check_row('series_on_two_chromosomes', 'all', len(found), sum(r['chromosomes'] < 2 for r in found), f'{a.draws} shuffles, seed {a.seed}'), check_row('shuffle_keeps_number_of_steps', 'all', len(a.genomes), bad, 'every block, after the last draw')]

@@ -61,6 +61,9 @@ import collections
 v = ['A', 'B', 'A', 'C', 'B', 'D']; ok_ = {p for p in itertools.permutations(v) if all(a != b for a, b in zip(p, p[1:]))}; c = collections.Counter()
 for _ in range(400 * len(ok_)): N.order_shuffle(v, rng, 12); c[tuple(v)] += 1
 check('n11 order shuffle: all and only the orders without equal neighbours, equally often (within 25 %)', set(c) == ok_ and all(abs(k / 400 - 1) < .25 for k in c.values()), (len(c), len(ok_), min(c.values()), max(c.values())))
+B = {(f'L{k}', 'b', 'AC'): set(rng.sample(range(40), rng.randint(2, 6))) for k in range(60)}; chrom_ = {f'L{k}': k % 6 for k in range(60)}; deg = lambda B: ({b: len(s) for b, s in B.items()}, collections.Counter(e for s in B.values() for e in s)); d0 = deg(B)
+brute = [len({a[0] for a in B for b in B if chrom_[a[0]] != chrom_[b[0]] and len(B[a] & B[b]) >= k}) for k in (2, 3)]; check('n11 shared combinations = exhaustive search', N.combinations(B, chrom_, (2, 3)) == brute, brute)
+C0 = {b: set(s) for b, s in B.items()}; N.trade(B, [list(B)], rng, 20); check('n11 trades keep the size of every block and of every entry, and change the content', deg(B) == d0 and B != C0)
 # ---- n11 / n12 whole stage on a made-up inventory: two genomes, planted order on two chromosomes and between the species
 EL = {'AA': 'TTGCATTGCA', 'BB': 'GGATCCGGAT', 'CC': 'CAGTGACTGA', 'DD': 'TAAGCTTTAA', 'EE': 'GTCCTAGGAC', 'FF': 'CATATGGCAT', 'GG': 'AGAGGTCTCA', 'HH': 'CCTTTTCCGA'}; tmp = tempfile.mkdtemp(prefix='n10n12_'); cop, loc = [], []
 
