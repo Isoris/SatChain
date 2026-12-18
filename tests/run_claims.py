@@ -11,7 +11,7 @@ usage: python -B -P -X utf8 tests/run_claims.py [--run D:/satchain_v5.0_tests_20
 import argparse, collections, csv, hashlib, os, re, subprocess, sys, tempfile, tomllib
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); CODE = os.path.join(ROOT, 'code'); sys.path.insert(0, CODE)
 csv.field_size_limit(1 << 30)
-ap = argparse.ArgumentParser(); ap.add_argument('--run', default=''); ap.add_argument('--only', default=''); ap.add_argument('--n-out', default=''); ap.add_argument('--wl01', default=''); ap.add_argument('--seqres', default='', help='output folder of stage n03_seqres (default <n-out>/n_series/n03_seqres)')
+ap = argparse.ArgumentParser(); ap.add_argument('--run', default=''); ap.add_argument('--only', default=''); ap.add_argument('--n-out', default=''); ap.add_argument('--wl01', default=''); ap.add_argument('--n456', default='', help='folder with n04, n05, n06bc (default <n-out>/n_series)'); ap.add_argument('--seqres', default='', help='output folder of stage n03_seqres (default <n-out>/n_series/n03_seqres)')
 A = ap.parse_args(); RUN = A.run.replace('\\', '/')
 ONLY = {x.strip() for x in A.only.split(',') if x.strip()}; NOTREE = 'needs a run tree: give --run'
 if RUN and not os.path.isdir(RUN): print(f'NOTE: run tree {RUN} does not exist: the tree claims are NOT RUN', flush=True); NOTREE = f'run tree {RUN} does not exist'; RUN = ''
@@ -473,6 +473,31 @@ def _():
             if g: g[0] += 1; g[1] += r['reference_edit_distance'] == '0'; g[2] += float(r['scan_divergence_pct']) == 0
     ok = bool(ck) and not bad and all(tuple(got[k]) == v for k, v in want_.items())
     return ok, f'{n} copies; {len(ck)} checks, failing {bad or "none"}; (copies, reading = reference, zero divergence): ' + '; '.join(f'{k[0]} {tuple(v)}' for k, v in got.items())
+
+@claim('C53', 'N04 / N05 / N06b / N06c unit truth: batched alignment = module_order.sw; a block permutation keeps the block multiset and the order inside blocks; planted module called, strings without repeat not; calipers; opportunity probabilities sum to 1; stratum-preserving permutation; the copy -> token table is an input', 'unit: tests/test_n04_n06.py (synthetic)')
+def _():
+    p = subprocess.run(PY + [os.path.join(HERE, 'test_n04_n06.py')], capture_output=True, text=True, encoding='utf-8', errors='replace'); l = [x for x in p.stdout.splitlines() if x.startswith('test_n04_n06:')]
+    return p.returncode == 0, l[-1].split(' failed')[0] + ' failed' if l else (p.stdout + p.stderr)[-300:]
+
+@claim('C54', 'N04 / N05 / N06b / N06c on the run of record: every stage check passes; the gate follows from the calibration table by the committed rule; a test that failed its gate has no P value; N05 has a P value only with >= 50 matched sets; N06b has none', 'tree: --n456 <folder with n04, n05, n06bc> (or <n-out>/n_series)')
+def _():
+    import gzip, json
+    d = A.n456 or (os.path.join(NOUT, 'n_series') if NOUT else '')
+    if not d or not all(os.path.exists(os.path.join(d, x)) for x in ('n04/CHECKS.tsv', 'n05/CHECKS.tsv', 'n06bc/CHECKS_n06b.tsv', 'n06bc/CHECKS_n06c.tsv')): return None
+    ck = [r for x in ('n04/CHECKS.tsv', 'n05/CHECKS.tsv', 'n06bc/CHECKS_n06b.tsv', 'n06bc/CHECKS_n06c.tsv') for r in rd(os.path.join(d, x))]; bad = [r['check'] for r in ck if r['result'] == 'FAIL']
+    cal = rd(os.path.join(d, 'n04/N04_calibration.tsv')); g = json.load(open(os.path.join(d, 'n04/N04_GATE.json'), encoding='utf-8'))['gate']
+    for t, v in g.items():
+        f = sorted(r['cell'] for r in cal if r['analysis_id'] == t and r['kind'] == 'null' and float(r['lower_bound_rule']) > 0.05)
+        if (v['state'] == 'NOT_ELIGIBLE') != bool(f) or sorted(v['failing_null_cells']) != f: bad.append(f'gate {t}')
+    with gzip.open(os.path.join(d, 'n04/N04_units.tsv.gz'), 'rt', encoding='utf-8') as fh: U = list(csv.DictReader(fh, delimiter='\t'))
+    if g['N04A_BLOCK_PERMUTATION']['state'] != 'ELIGIBLE' and any(r['P'] for r in U): bad.append('N04-A P without gate')
+    if g['N04MAX_SEARCH_REPLAY']['state'] != 'ELIGIBLE' and any(r['P_search_unit'] or r['P_family_wise'] for r in U): bad.append('N04-max P without gate')
+    n5 = json.load(open(os.path.join(d, 'n05/N05_SUMMARY.json'), encoding='utf-8'))
+    if (n5['P'] != '') != (n5['matched_sets'] >= 50): bad.append('N05 P against the rule')
+    c6 = rd(os.path.join(d, 'n06bc/N06c_calibration.tsv')); n6 = rd(os.path.join(d, 'n06bc/N06c_properties.tsv')); fl = {(r['haplotype'], r['property']) for r in c6 if r['kind'] == 'null' and float(r['lower_bound_rule']) > 0.05}
+    if any(bool(r['P']) == ((r['haplotype'], r['property']) in fl) for r in n6): bad.append('N06c P against the gate')
+    if any(c in ('P', 'q') for c in rd(os.path.join(d, 'n06bc/N06b_emergence.tsv'))[0]): bad.append('N06b has a P value')
+    return not bad, f"{len(ck)} checks; gates N04-A {g['N04A_BLOCK_PERMUTATION']['state']}, N04-max {g['N04MAX_SEARCH_REPLAY']['state']}; N05 {n5['matched_sets']} matched sets, {n5['state'].split(':')[0]}; N06c {sum(bool(r['P']) for r in n6)} of {len(n6)} tests run; problems {bad or 'none'}"
 
 PRES = os.path.join(HERE, 'CLAIMS_RESULTS.tsv'); OUTR = list(R)
 if ONLY and os.path.exists(PRES):          # a partial call keeps the other rows as they are

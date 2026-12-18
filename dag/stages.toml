@@ -2888,36 +2888,39 @@ source = "NEW 2026-12-18 (lane WL139 WL08_SEQRES; author: percentage identity al
 [[stage]]
 id = "n04"
 group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
-title = "N04 HIGHER-ORDER RECURRENCE beyond lower-order dependence; N04-max under complete search replay (REVIEW_REQUIRED)"
+title = "N04 HIGHER-ORDER RECURRENCE: block permutation (N04-A) and complete search replay (N04-max); calibration first, P values only for a test that passes it"
 scope = "joint"
-state = "specified"
-after = ["n01", "n08", "n09"]
-inputs = ["{nout}/n_series/n00_inventory/E_chains.tsv", "{nout}/n_series/n01/N01b_transitions.tsv", "@each:{run}/epath/compounds/{g}_module_boundaries.tsv", "@each:{run}/epath/compounds/{g}_tests.tsv"]
-outputs = ["{nout}/n_series/n04/N04_blockwise.tsv", "{nout}/n_series/n04/N04_max_replay.tsv"]
+state = "optional"
+after = ["n00_inventory"]
+inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{code}/module_order.py"]
+outputs = ["{nout}/n_series/n04/N04_calibration.tsv", "{nout}/n_series/n04/N04_power.tsv", "{nout}/n_series/n04/N04_GATE.json", "{nout}/n_series/n04/N04_units.tsv.gz", "{nout}/n_series/n04/N04_eligibility_summary.tsv", "{nout}/n_series/n04/CHECKS.tsv"]
+cmds = [["{py}", "{code}/n_series/n04_order.py", "calibrate", "--inventory", "{nout}/n_series/n00_inventory", "--out-dir", "{nout}/n_series/n04", "--work", "{nout}/n_series/n04/work", "--copy-groups={s.n_copy_groups}", "--annotation-label={s.n_annotation_label}"],
+        ["{py}", "{code}/n_series/n04_order.py", "run", "--inventory", "{nout}/n_series/n00_inventory", "--out-dir", "{nout}/n_series/n04", "--work", "{nout}/n_series/n04/work", "--copy-groups={s.n_copy_groups}", "--annotation-label={s.n_annotation_label}"]]
+memcap = 2500
 n_line = "N04"
-unit = "disjoint justified block, or a transition-constrained generator over chains (the choice is the review item)"
-estimands = ["N04 | recurrence of higher-order arrangements beyond what pair transitions give", "N04-max | the maximum over a discovery search, calibrated by replaying the whole search under the null"]
-null_contract = "REVIEW_REQUIRED: disjoint justified blocks vs transition-constrained generator vs descriptive only. The full token shuffle of e_scan and the legacy 200-shuffle collinearity result (historical) are not this null"
-controls = "n08 / n09; fixed against discovery-selected statistics kept apart"
-spec = "N-series spec v0.7: null_models/N04/, 05_N_UPGRADES.md; decision queue Q08 (author)"
-reason = "specified 2026-12-17, REVIEW_REQUIRED: the generator needs the author's approval before any inference (review packet of lane WL139 WL06)"
+unit = "chain (copies of one compound block inside one module); blocks = runs of copies with gaps <= 50 bp; locus as sensitivity"
+estimands = ["N04-A | repeated-pattern coverage of the block order against other orders of the same blocks", "N04-max | maximum over scale bands and units, the whole search replayed in every replicate"]
+null_contract = "code/n_series/n04_n06_contract.py (fixed before any real score): block multiset and order inside blocks kept, order of the blocks destroyed"
+controls = "synthetic chains: 13 null cells (first-order dependence inside and across blocks), 27 planted-module cells; tests/test_n04_n06.py"
+source = "NEW 2026-12-18 (lane WL139 WL06; design approved by the author, register WL139_Q08_N04_N05_N06BC_DESIGNS)"
 
 [[stage]]
 id = "n05"
 group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
-title = "N05 JUNCTION SEQUENCE CONSERVATION against matched natural boundaries (REVIEW_REQUIRED)"
+title = "N05 JUNCTION SETS: five 47-bp junctions of Mac_AC block 39649 against matched natural junction sets (N05-A); descriptive when fewer than 50 sets match (N05-C)"
 scope = "joint"
-state = "specified"
-after = ["n00_inventory", "n08", "n09"]
-inputs = ["@each:{run}/epath/compounds/{g}_module_boundaries.tsv", "{run}/epath/library/E_junction_candidates.tsv", "{run}/epath/library/E_junction_groups.tsv", "@each:{g.fasta}"]
-outputs = ["{nout}/n_series/n05/N05_junction_sets.tsv", "{nout}/n_series/n05/N05_matched_controls.tsv"]
+state = "optional"
+after = ["n00_inventory"]
+inputs = ["@each:{run}/epath/compounds/{g}_module_boundaries.tsv", "{nout}/n_series/n00_inventory/E_copies.tsv.gz", "@each:{g.fasta}", "@each:{g.fasta}.fai"]
+outputs = ["{nout}/n_series/n05/N05_junction_sets.tsv", "{nout}/n_series/n05/N05_matched_controls.tsv", "{nout}/n_series/n05/N05_caliper_counts.tsv", "{nout}/n_series/n05/N05_balance.tsv", "{nout}/n_series/n05/N05_calibration.tsv", "{nout}/n_series/n05/N05_description.tsv", "{nout}/n_series/n05/N05_SUMMARY.json", "{nout}/n_series/n05/CHECKS.tsv"]
+cmds = [["{py}", "{code}/n_series/n05_junctions.py", "--run", "{run}", "--inventory", "{nout}/n_series/n00_inventory", "--out-dir", "{nout}/n_series/n05", "--fasta", "@each:{g}={g.fasta}", "--copy-groups={s.n_copy_groups}", "--annotation-label={s.n_annotation_label}"]]
+memcap = 2500
 n_line = "N05"
-unit = "junction SET (not junction pairs: pairs share junctions)"
-estimands = ["N05 | sequence conservation of recurring junctions against matched natural boundary windows (length, motif, GC, complexity, flank similarity)"]
-null_contract = "REVIEW_REQUIRED: matched natural control windows and a contextual model; no independent counting of the 47-bp and 80-bp windows of one junction"
-controls = "matched-boundary controls are ABSENT on the run of record (only shuffled NEG-); n08 / n09"
-spec = "N-series spec v0.7: null_models/N05/, 05_N_UPGRADES.md; decision queue Q08 (author)"
-reason = "specified 2026-12-17, REVIEW_REQUIRED: boundary definition and matched controls wait for the author (lane WL139 WL06)"
+unit = "junction SET (one junction group of the scan); the 47-bp junction and its longer shared interval are one observation"
+estimands = ["N05 | minimum pairwise identity of the focal junction set among natural sets found by the same boundary selection"]
+null_contract = "code/n_series/n04_n06_contract.py: matched natural sets; fewer than 50 = no P value"
+controls = "rank test on exchangeable sets with and without ties; tests/test_n04_n06.py"
+source = "NEW 2026-12-18 (lane WL139 WL06; author-approved design)"
 
 [[stage]]
 id = "n06a"
@@ -2950,19 +2953,22 @@ source = "NEW 2026-12-17 (lane WL139 WL02). Empirical host-conditioned decoys (n
 [[stage]]
 id = "n06bc"
 group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
-title = "N06b EMERGENCE (independent origin vs copying under an explicit mutation model) and N06c RETENTION (neutral propagation vs alternatives): REVIEW_REQUIRED"
+title = "N06b ORIGINS (opportunity model, descriptive) and N06c PROPERTIES (length, GC, dyad, complexity, host register against copy abundance, neutral background)"
 scope = "joint"
-state = "specified"
-after = ["n06a", "n03"]
-inputs = ["{nout}/n_series/n06a/N06a_entry_specificity.tsv", "{nout}/n_series/n03/N03_C_variants.tsv", "{nout}/n_series/n03/L1_edges_sequence.tsv"]
-outputs = ["{nout}/n_series/n06bc/N06b_emergence.tsv", "{nout}/n_series/n06bc/N06c_retention.tsv"]
+state = "optional"
+after = ["n00_inventory"]
+inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/eligible_opportunities_by_block.tsv.gz"]
+outputs = ["{nout}/n_series/n06bc/N06b_emergence.tsv", "{nout}/n_series/n06bc/N06b_summary.tsv", "{nout}/n_series/n06bc/N06b_calibration.tsv", "{nout}/n_series/n06bc/N06c_calibration.tsv", "{nout}/n_series/n06bc/N06C_GATE.json", "{nout}/n_series/n06bc/N06c_properties.tsv", "{nout}/n_series/n06bc/N06c_length_confounded.tsv", "{nout}/n_series/n06bc/CHECKS_n06b.tsv", "{nout}/n_series/n06bc/CHECKS_n06c.tsv"]
+cmds = [["{py}", "{code}/n_series/n06bc_origin_properties.py", "n06b", "--nseries", "{nout}/n_series", "--out-dir", "{nout}/n_series/n06bc", "--copy-groups={s.n_copy_groups}", "--annotation-label={s.n_annotation_label}"],
+        ["{py}", "{code}/n_series/n06bc_origin_properties.py", "n06c-calibrate", "--nseries", "{nout}/n_series", "--out-dir", "{nout}/n_series/n06bc", "--copy-groups={s.n_copy_groups}", "--annotation-label={s.n_annotation_label}"],
+        ["{py}", "{code}/n_series/n06bc_origin_properties.py", "n06c", "--nseries", "{nout}/n_series", "--out-dir", "{nout}/n_series/n06bc", "--copy-groups={s.n_copy_groups}", "--annotation-label={s.n_annotation_label}"]]
+memcap = 2500
 n_line = "N06b;N06c"
-unit = "entry / variant network (N06b); entry abundance classes (N06c)"
-estimands = ["N06b | independent emergence against copying, conditional on the host sequence and a stated substitution / indel / slippage model", "N06c | prevalence of candidate properties across copy-abundance strata against a neutral amplification background"]
-null_contract = "REVIEW_REQUIRED: no process model is frozen. Local diversity is not a mutation rate; recurrence alone is not evidence of selection; two haplotypes cannot establish selection"
-controls = "none approved"
-spec = "N-series spec v0.7: null_models/N06/02_REVIEW_specificity_emergence_retention.md; decision queue Q08 (author)"
-reason = "specified 2026-12-17, REVIEW_REQUIRED: the process models wait for the author (lane WL139 WL06). n06a gives the mutation distances and the specificity diagnostics these designs start from"
+unit = "entry: its most common exact reading (N06b), its reference (N06c)"
+estimands = ["N06b | expected independent origins under stepwise point change of the host tract, on a declared rate grid and at the most favourable rate, against the loci that hold the reading", "N06c | partial rank correlation of each property with copy number inside haplotype x motif x length-bin strata"]
+null_contract = "code/n_series/n04_n06_contract.py. N06b has no P value and no fitted rate. N06c: abundance permuted inside strata. No statement of selection or function"
+controls = "simulated tracts (N06b), synthetic abundances on the real properties (N06c); tests/test_n04_n06.py"
+source = "NEW 2026-12-18 (lane WL139 WL06; author-approved designs N06b-A and N06c-A)"
 
 [[stage]]
 id = "n07"
