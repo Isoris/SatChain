@@ -11,7 +11,7 @@ usage: python -B -P -X utf8 tests/run_claims.py [--run D:/satchain_v5.0_tests_20
 import argparse, collections, csv, hashlib, os, re, subprocess, sys, tempfile, tomllib
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); CODE = os.path.join(ROOT, 'code'); sys.path.insert(0, CODE)
 csv.field_size_limit(1 << 30)
-ap = argparse.ArgumentParser(); ap.add_argument('--run', default=''); ap.add_argument('--only', default=''); ap.add_argument('--n-out', default=''); ap.add_argument('--wl01', default='')
+ap = argparse.ArgumentParser(); ap.add_argument('--run', default=''); ap.add_argument('--only', default=''); ap.add_argument('--n-out', default=''); ap.add_argument('--wl01', default=''); ap.add_argument('--seqres', default='', help='output folder of stage n03_seqres (default <n-out>/n_series/n03_seqres)')
 A = ap.parse_args(); RUN = A.run.replace('\\', '/')
 ONLY = {x.strip() for x in A.only.split(',') if x.strip()}; NOTREE = 'needs a run tree: give --run'
 if RUN and not os.path.isdir(RUN): print(f'NOTE: run tree {RUN} does not exist: the tree claims are NOT RUN', flush=True); NOTREE = f'run tree {RUN} does not exist'; RUN = ''
@@ -455,6 +455,24 @@ def _():
         cl = [r for r in ck if r['check'].startswith(('closure_', 'total_', 'L1_', 'copies_equal', 'variants_equal'))]; bad = [r['check'] for r in cl if r['result'] != 'PASS']; ok = ok and bool(cl) and not bad
         tr = f'; run: {len(cl)} closure checks, failing {bad or "none"}'
     return ok, det + tr
+
+@claim('C51', 'N03 SEQUENCE RESOLUTION unit truth: planted substitutions, insertions, deletions and positions recovered; ties equal an exhaustive enumeration; one change at position 15 of 20 bp gives the closed-form k-mer curve; a constant pad phase is no change under the modal flank; pattern rule', 'unit: tests/test_n_seqres.py (synthetic)')
+def _():
+    p = subprocess.run(PY + [os.path.join(HERE, 'test_n_seqres.py')], capture_output=True, text=True, encoding='utf-8', errors='replace'); l = [x for x in p.stdout.splitlines() if x.startswith('test_n_seqres:')]
+    return p.returncode == 0, l[-1] if l else (p.stdout + p.stderr)[-300:]
+
+@claim('C52', 'N03 SEQUENCE RESOLUTION on the run of record: every copy once; counts close; scan variants and divergence reproduced; six Q01 counts of the main blocks (17 and 64 of 67; 138 and 156 of 206; 40 and 52 of 205) reproduced', 'tree: --seqres <folder> (or <n-out>/n_series/n03_seqres): CHECKS.tsv and SR_copies.tsv.gz')
+def _():
+    import gzip
+    d = A.seqres or (os.path.join(NOUT, 'n_series', 'n03_seqres') if NOUT else '')
+    if not d or not os.path.exists(os.path.join(d, 'CHECKS.tsv')): return None
+    ck = rd(os.path.join(d, 'CHECKS.tsv')); bad = [r['check'] for r in ck if r['result'] == 'FAIL']; want_ = {('Mac_AC_E117', '39649'): (67, 17, 64), ('Gar_AC_E21', '1330'): (206, 138, 156), ('Gar_AC_E9', '18980'): (205, 40, 52)}; got = {k: [0, 0, 0] for k in want_}; n = 0
+    with gzip.open(os.path.join(d, 'SR_copies.tsv.gz'), 'rt', encoding='utf-8') as fh:
+        for r in csv.DictReader(fh, delimiter='\t'):
+            n += 1; g = got.get((r['entry_id'], r['block']))
+            if g: g[0] += 1; g[1] += r['reference_edit_distance'] == '0'; g[2] += float(r['scan_divergence_pct']) == 0
+    ok = bool(ck) and not bad and all(tuple(got[k]) == v for k, v in want_.items())
+    return ok, f'{n} copies; {len(ck)} checks, failing {bad or "none"}; (copies, reading = reference, zero divergence): ' + '; '.join(f'{k[0]} {tuple(v)}' for k, v in got.items())
 
 PRES = os.path.join(HERE, 'CLAIMS_RESULTS.tsv'); OUTR = list(R)
 if ONLY and os.path.exists(PRES):          # a partial call keeps the other rows as they are
