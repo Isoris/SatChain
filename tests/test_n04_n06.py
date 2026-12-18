@@ -86,6 +86,7 @@ if want('n06b'):
     L, e = 5, .07; tot = sum(math.comb(L, d) * 3 ** d * N6.expected(1, d, L, e) for d in range(L + 1)); check('n06b: the probabilities of all sequences sum to 1', abs(tot - 1) < 1e-12, tot)
     g = np.linspace(.001, .9, 2000); check('n06b: the largest expectation is at d / L', abs(g[np.argmax([N6.expected(1e6, 4, 20, x) for x in g])] - .2) < 1e-3)
     check('n06b: class of an easy and of an impossible sequence', N6.classify(1e6, 1, 10, 5)[0] == N6.CLASSES[1] and N6.classify(1e6, 12, 30, 50)[0] == N6.CLASSES[3])
+    from n_series.n06bc_compare import pure_repeat; check('n06b: pure repeats', [pure_repeat(s) for s in ('TCTCTCTCT', 'GCACGCACGCACG', 'TATACACACATAT', 'AAAAAAA')] == [True, True, False, True])
     check('n06b: chromosomes expected', abs(N6.chrom_expected(2, [.5, .5]) - 1.5) < 1e-12 and abs(N6.chrom_expected(1, [.2, .8]) - 1) < 1e-12)
 if want('n06c'):
     check('n06c: dyad on planted hairpins', N6.dyad('GATTCGAATC') == 1.0 and N6.dyad('AAAAAAAA') == 0 and N6.dyad('GGCAAAGCC') == 6 / 9, (N6.dyad('GATTCGAATC'), N6.dyad('GGCAAAGCC')))
