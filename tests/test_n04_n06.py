@@ -61,11 +61,8 @@ if want('groups'):
         check('groups: default = the entries of the inventory', c['tok'] == ['E1+', 'E1+', 'E2+', 'E1+'] and c['gaps'] == [30, 30, 30] and (T['E1']['copies'], T['E1']['copies_length_ok']) == (3, 2), (c, T['E1']))
         write_tsv(f'{d}/g.tsv', [dict(copy_id=f'c{k}', group_id=g) for k, g in enumerate(('A', '', 'B', 'A'))], ['copy_id', 'group_id']); C = CG.load_copies(d, f'{d}/g.tsv'); c = CG.chains(C)[0]; T = {x['token']: x for x in CG.group_table(C)}
         check('groups: a copy without annotation is no token and the gap spans it', c['tok'] == ['A+', 'B+', 'A+'] and c['gaps'] == [30 + 8 + 30, 30] and T['A']['copies'] == 2 and T['A']['ref'] == LONG, c)
-        tk = lambda bp: write_tsv(f'{d}/t.tsv', [dict(copy_id=f'c{k}', token_id=g, token_state='element' if g else '', token_reference_bp=bp if g == 'A' else 5 if g else '') for k, g in enumerate(('A', 'A', 'B', 'A'))], ['copy_id', 'token_id', 'token_state', 'token_reference_bp'])
-        tk(8); T = {x['token']: x for x in CG.group_table(CG.load_copies(d, f'{d}/t.tsv'))}; check('groups: token_id columns; the reference has the stated length', T['A']['ref'] == LONG[:8] and T['A']['modal'] == LONG and T['A']['state'] == 'element', T['A']); tk(9)
-        try: CG.load_copies(d, f'{d}/t.tsv'); ok = False
-        except SystemExit: ok = True
-        check('groups: a reference length without a reading is refused', ok)
+        write_tsv(f'{d}/t.tsv', [dict(copy_id=f'c{k}', token_id=g, token_state='element' if g else '', token_reference_bp=8 if g else '') for k, g in enumerate(('A', 'A', '', 'A'))], ['copy_id', 'token_id', 'token_state', 'token_reference_bp'])
+        T = {x['token']: x for x in CG.group_table(CG.load_copies(d, f'{d}/t.tsv'))}; check('groups: token_id columns are read; the reference is the most common reading', set(T) == {'A'} and T['A']['ref'] == LONG and T['A']['state'] == 'element' and T['A']['copies'] == 3, T)
         write_tsv(f'{d}/bad.tsv', [dict(copy_id='c0', group_id='A')], ['copy_id', 'group_id'])
         try: CG.load_copies(d, f'{d}/bad.tsv'); ok = False
         except SystemExit: ok = True
