@@ -92,8 +92,8 @@ def main(argv=None):
     LIM = {A4: K.C[A4]['cannot_show'] + '; one haplotype per species', MX: 'as N04-A; one family per haplotype', 'N05': 'one focal set chosen because its junctions are identical; the 47-bp junction and its longer shared interval are one observation; no statement on copying of whole modules',
            'N06B_OPPORTUNITY': 'assumptions: ' + '; '.join(K.C['N06B_OPPORTUNITY']['assumptions']), 'N06C_PROPERTIES': K.C['N06C_PROPERTIES']['cannot_show'] + '; copy number and reference length both depend on the nested merge (contract addendum 1)'}
     VER = {A4: N4.VERSION, MX: N4.VERSION, 'N05': N5.VERSION, 'N06B_OPPORTUNITY': N6.VERSION, 'N06C_PROPERTIES': N6.VERSION}
-    def base(aid, q, ann=None, **k): return dict(dict(analysis_id=aid, question_id=q, method_version=VER[aid], commit=commit, input_manifest_hash=mh, conditioning=f'annotation: {ann or lab}', limitations=LIM[aid], status='COMPUTED', checker_status='NOT_CHECKED'), **k)
-    def res(aid, q, rid, **k): RR.append(CT.row(**base(aid, q, result_id=f'{aid}|{rid}', **k)))
+    def base(aid, qid, ann=None, **k): return dict(dict(analysis_id=aid, question_id=qid, method_version=VER[aid], commit=commit, input_manifest_hash=mh, conditioning=f'annotation: {ann or lab}', limitations=LIM[aid], status='COMPUTED', checker_status='NOT_CHECKED'), **k)
+    def res(aid, qid, rid, **k): RR.append(CT.row(**base(aid, qid, result_id=f'{aid}|{rid}', **k)))
     def nul(aid, t, ty, unit, B): c = K.C[aid]; NUL.update(CT.null_contract(aid, aid, c['H0'], c['score'], ty, c.get('destroys', []), c.get('preserves', []), unit, n_replicates=B, min_p=1 / (B + 1) if B else None, tail=t, status='proposed', note=f"{c['question']} Contract {K.VERSION}"))
     nul(A4, 'upper', 'block_permutation', 'block of copies (gap <= 50 bp)', K.B); nul(MX, 'upper', 'block_permutation_with_search_replay', 'block of copies (gap <= 50 bp)', K.B); nul('N05A_MATCHED_BOUNDARIES', 'upper', 'matched_natural_controls', 'junction set', None); nul('N06C_PROPERTIES', 'two-sided', 'stratified_permutation', 'entry', K.N06C_B)
     for t in (A4, MX):
