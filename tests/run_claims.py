@@ -494,10 +494,17 @@ def _():
     if g['N04MAX_SEARCH_REPLAY']['state'] != 'ELIGIBLE' and any(r['P_search_unit'] or r['P_family_wise'] for r in U): bad.append('N04-max P without gate')
     n5 = json.load(open(os.path.join(d, 'n05/N05_SUMMARY.json'), encoding='utf-8'))
     if (n5['P'] != '') != (n5['matched_sets'] >= 50): bad.append('N05 P against the rule')
-    c6 = rd(os.path.join(d, 'n06bc/N06c_calibration.tsv')); n6 = rd(os.path.join(d, 'n06bc/N06c_properties.tsv')); fl = {(r['haplotype'], r['property']) for r in c6 if r['kind'] == 'null' and float(r['lower_bound_rule']) > 0.05}
-    if any(bool(r['P']) == ((r['haplotype'], r['property']) in fl) for r in n6): bad.append('N06c P against the gate')
-    if any(c in ('P', 'q') for c in rd(os.path.join(d, 'n06bc/N06b_emergence.tsv'))[0]): bad.append('N06b has a P value')
-    return not bad, f"{len(ck)} checks; gates N04-A {g['N04A_BLOCK_PERMUTATION']['state']}, N04-max {g['N04MAX_SEARCH_REPLAY']['state']}; N05 {n5['matched_sets']} matched sets, {n5['state'].split(':')[0]}; N06c {sum(bool(r['P']) for r in n6)} of {len(n6)} tests run; problems {bad or 'none'}"
+    n6 = []; labels = []
+    for s in ('n06bc', 'n06bc_length_constrained_v2.1'):          # the second annotation set is optional
+        if not os.path.exists(os.path.join(d, s, 'CHECKS_n06c.tsv')): continue
+        c6 = rd(os.path.join(d, s, 'N06c_calibration.tsv')); p6 = rd(os.path.join(d, s, 'N06c_properties.tsv')); e6 = rd(os.path.join(d, s, 'N06b_emergence.tsv')); n6 += p6; fl = {(r['haplotype'], r['property']) for r in c6 if r['kind'] == 'null' and float(r['lower_bound_rule']) > 0.05}
+        if any(bool(r['P']) == ((r['haplotype'], r['property']) in fl) for r in p6): bad.append(f'{s}: N06c P against the gate')
+        if any(c in ('P', 'q') for c in e6[0]): bad.append(f'{s}: N06b has a P value')
+        one = {r['annotation'] for r in p6 + e6}; labels += sorted(one)
+        if len(one) != 1: bad.append(f'{s}: annotations mixed')
+        if s != 'n06bc': k2 = rd(os.path.join(d, s, 'CHECKS_n06b.tsv')) + rd(os.path.join(d, s, 'CHECKS_n06c.tsv')); ck += k2; bad += [r['check'] for r in k2 if r['result'] == 'FAIL']
+    if len(set(labels)) != len(labels): bad.append('two sets with one annotation label')
+    return not bad, f"{len(ck)} checks; gates N04-A {g['N04A_BLOCK_PERMUTATION']['state']}, N04-max {g['N04MAX_SEARCH_REPLAY']['state']}; N05 {n5['matched_sets']} matched sets, {n5['state'].split(':')[0]}; N06c {sum(bool(r['P']) for r in n6)} of {len(n6)} tests run on {len(labels)} annotation(s); problems {bad or 'none'}"
 
 PRES = os.path.join(HERE, 'CLAIMS_RESULTS.tsv'); OUTR = list(R)
 if ONLY and os.path.exists(PRES):          # a partial call keeps the other rows as they are

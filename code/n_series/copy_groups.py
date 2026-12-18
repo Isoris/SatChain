@@ -5,8 +5,8 @@ entry can hold copies of very different length. A regrouped table replaces them 
       one row per inventory copy; an EMPTY group_id = the copy is not annotated: it stops being a token and is read as ordinary interruption
       (the gap between its neighbours spans it). group_state 'element' = eligible for N06c (default 'element' when the column is absent);
       reference_sequence default = the most common reading of the group (longer, then alphabetical, on ties)
-      the names token_id and token_state are read too; token_reference_bp is NOT used: in the v2 table of 18 Dec 2026 it is the length of a
-      group before pooling, and 12 of 1,209 tokens have no copy of that length
+      the names token_id and token_state are read too; token_reference_bp is NOT used: in the v2.1 table of 18 Dec 2026 it is the length of a
+      group before pooling, and 12 of 1,232 tokens have no copy of that length
   --annotation-label <text>       written into every table, so that two annotations are never mixed up
 A copy missing from the file, or an unknown copy_id, stops the stage."""
 import collections, os, sys

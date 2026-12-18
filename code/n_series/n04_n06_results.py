@@ -40,7 +40,7 @@ def panel_support(b, S):
     des = [('chain', '50', 'chains, 50 bp (primary)'), ('chain', '30', 'chains, 30 bp'), ('chain', '100', 'chains, 100 bp'), ('locus', '50', 'loci, 50 bp')]; v = {(r['unit_level'], r['gap_bp'], r['haplotype']): r for r in S}; top = max(int(r['eligible_units']) for r in S if r['haplotype'] != 'all')
     for i, (l, g, _) in enumerate(des):
         for off, h, col in ((-.19, 'Gar', BLUE), (.19, 'Mac', AQUA)): r = v[(l, g, h)]; n = int(r['eligible_units']); b.barh(i + off, n, height=.34, color=col); b.text(n + top * .015, i + off, f"{h}  {n:,} of {int(r['units']):,}", va='center', color=col)
-    b.set_yticks(range(len(des)), [x[2] for x in des]); b.set_ylim(len(des) - .5, -.6); b.set_xlim(0, top * 1.5); b.set_xlabel('units with enough block orders for a test'); b.set_title('Support in the real data (no P value computed)', fontsize=12); b.grid(axis='x', color=GRID); b.set_axisbelow(True)
+    b.set_yticks(range(len(des)), [x[2] for x in des]); b.set_ylim(len(des) - .5, -.6); b.set_xlim(0, top * 1.65); b.set_xlabel('units with enough block orders for a test'); b.set_title('Support in the real data (no P value computed)', fontsize=12); b.grid(axis='x', color=GRID); b.set_axisbelow(True)
 
 
 def fig_n04(d, dpi):
@@ -72,7 +72,7 @@ def fig_n06(d, dpi):
     for cl, col in ((N6.CLASSES[1], BLUE), (N6.CLASSES[2], '#9aa1ab'), (N6.CLASSES[3], ORANGE)):
         v = [r for r in E if r['model_class'] == cl]; x = [max(float(r['expected_max']), 1e-12) for r in v]; y = [int(r['loci_observed']) for r in v]; a.plot(x, y, 'o', color=col, ms=5.5, alpha=.75, mew=0)
     n = collections.Counter(r['model_class'] for r in E); lim = (1e-12, 3e6); a.plot(lim, lim, color=MUTED, lw=1, ls='--'); a.set_xscale('log'); a.set_yscale('log'); a.set_xlim(*lim); a.set_ylim(2.6, 400); a.set_xlabel('loci expected from point changes,\nmost favourable rate'); a.set_ylabel('loci with the reading'); a.grid(color=GRID); a.set_axisbelow(True)
-    a.text(.02, 1.10, f'not reached at any rate ({n[N6.CLASSES[3]]})', color=ORANGE, transform=a.transAxes, fontweight='bold'); a.text(.02, 1.03, f'reached only above a rate of 0.1 ({n[N6.CLASSES[2]]})', color='#7b828c', transform=a.transAxes, fontweight='bold'); a.text(.98, 1.03, f'reached ({n[N6.CLASSES[1]]})', color=BLUE, transform=a.transAxes, ha='right', fontweight='bold')
+    a.text(.02, 1.10, f'not reached at any rate ({n[N6.CLASSES[3]]})', color=ORANGE, transform=a.transAxes, fontweight='bold'); a.text(.02, 1.03, f'reached only above a rate of 0.1 ({n[N6.CLASSES[2]]})', color='#7b828c', transform=a.transAxes, fontweight='bold'); a.text(.98, 1.10, f'reached ({n[N6.CLASSES[1]]})', color=BLUE, transform=a.transAxes, ha='right', fontweight='bold')
     R = read_tsv(f'{d}/N06c_properties.tsv'); b = ax[1]; lab = dict(gc='G + C', dyad='dyad symmetry', complexity='complexity', host_register='in host register'); yt = []
     for i, p in enumerate(K.N06C_PROPS):
         for off, h, col in ((-.15, 'Gar', BLUE), (.15, 'Mac', AQUA)):
@@ -85,7 +85,7 @@ def fig_n06(d, dpi):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('--dir', required=True); ap.add_argument('--inventory', required=True); ap.add_argument('--results', required=True); ap.add_argument('--dpi', type=int, default=600); ap.add_argument('--no-figures', action='store_true')
-    ap.add_argument('--second', default='n06bc_length_constrained_v2', help='folder under --dir with n06bc on another annotation; used when it is there')
+    ap.add_argument('--second', default='n06bc_length_constrained_v2.1', help='folder under --dir with n06bc on another annotation; used when it is there')
     a = ap.parse_args(argv); d = a.dir.replace('\\', '/').rstrip('/'); _, mh = input_manifest([f'{a.inventory}/{f}' for f in ('E_copies.tsv.gz', 'E_chains.tsv', 'E_entries.tsv', 'eligible_opportunities_by_block.tsv.gz')]); RR = []; REG = []; NUL = {}
     if not a.no_figures: fig_n04(f'{d}/n04', a.dpi); fig_n05(f'{d}/n05', a.dpi); [fig_n06(f'{d}/{x}', a.dpi) for x in ('n06bc', a.second) if os.path.exists(f'{d}/{x}/N06c_properties.tsv')]
     gate = json.load(open(f'{d}/n04/N04_GATE.json', encoding='utf-8')); lab = gate['annotation']; gate = gate['gate']; cal = read_tsv(f'{d}/n04/N04_calibration.tsv'); pw = read_tsv(f'{d}/n04/N04_power.tsv'); commit = git_commit(); seed = f'md5 of {K.SEED}|analysis|unit'

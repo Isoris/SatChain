@@ -2901,7 +2901,7 @@ n_line = "N04"
 unit = "chain (copies of one compound block inside one module); blocks = runs of copies with gaps <= 50 bp; locus as sensitivity"
 estimands = ["N04-A | repeated-pattern coverage of the block order against other orders of the same blocks", "N04-max | maximum over scale bands and units, the whole search replayed in every replicate"]
 null_contract = "code/n_series/n04_n06_contract.py (fixed before any real score): block multiset and order inside blocks kept, order of the blocks destroyed"
-controls = "synthetic chains: 13 null cells (first-order dependence inside and across blocks), 27 planted-module cells; tests/test_n04_n06.py"
+controls = "synthetic chains: 13 null cells (first-order dependence inside and across blocks), 27 planted-module cells (skipped when both tests failed a null cell: N04_power.tsv then holds its header only); tests/test_n04_n06.py"
 source = "NEW 2026-12-18 (lane WL139 WL06; design approved by the author, register WL139_Q08_N04_N05_N06BC_DESIGNS)"
 
 [[stage]]
@@ -2967,7 +2967,7 @@ n_line = "N06b;N06c"
 unit = "entry: its most common exact reading (N06b), its reference (N06c)"
 estimands = ["N06b | expected independent origins under stepwise point change of the host tract, on a declared rate grid and at the most favourable rate, against the loci that hold the reading", "N06c | partial rank correlation of each property with copy number inside haplotype x motif x length-bin strata"]
 null_contract = "code/n_series/n04_n06_contract.py. N06b has no P value and no fitted rate. N06c: abundance permuted inside strata. No statement of selection or function"
-controls = "simulated tracts (N06b), synthetic abundances on the real properties (N06c); tests/test_n04_n06.py"
+controls = "simulated tracts (N06b), synthetic abundances on the real properties (N06c); tests/test_n04_n06.py. Two annotations of the same copies are compared by n_series/n06bc_compare.py"
 source = "NEW 2026-12-18 (lane WL139 WL06; author-approved designs N06b-A and N06c-A)"
 
 [[stage]]
