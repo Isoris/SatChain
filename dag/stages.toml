@@ -2730,6 +2730,8 @@ source = "NEW 2026-12-02 (lane L23). Streams the locus table"
 # (these commands under ids n01 / n02, or these ids with "after" on n01 / n02), replace {run}/n_series/n00_inventory by the {nout} form of that
 # branch and add "n00_inventory" to "after". Until then the inventory folder is the one stage n00_inventory writes (or lane WL139 RESULTS/WL01).
 # All four are optional (never in the default chain). A result of these stages is never more than COMPUTED.
+# Copy groups other than the library entries (for example length-constrained groups, author 2026-12-18): add "--copy-tokens", "<table>" to the command of all four
+# (TSV copy_id, token_id, token_state, token_reference_bp; net_common.apply_tokens) and write to another --out: the four stages must see the same table.
 [[stage]]
 id = "n01_descriptors"
 group = "7b N-SERIES NETWORK: N01, N02, graph layers L2-L5 (lane WL139; optional)"

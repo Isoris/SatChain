@@ -23,7 +23,7 @@ usage: python -B -P -X utf8 code/n_series/n02/n02_context.py --inv <inventory> -
 import argparse, collections, gzip, os, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [os.path.join(os.path.dirname(HERE), 'graphs')]
 import numpy as np
-from net_common import load_inventory, read_tsv, write_tsv, write_json, bh, fnum, quantiles, manifest_hash, inventory_paths
+from net_common import load_inventory, read_tsv, write_tsv, write_json, bh, fnum, quantiles, manifest_hash, inventory_paths, entry_set_label
 
 SUB = 'n_series/n02'; TERM = 0.1; ALPHA = 0.05; SHIFT = 0.25
 NULLS = {
@@ -107,8 +107,8 @@ def top_share(counter):
     k, v = sorted(counter.items(), key=lambda x: (-x[1], x[0]))[0]; return k, fnum(v / sum(counter.values()))
 
 
-def build(inv, run, out_dir, genomes, te_paths, B=19999, seed=20261217, min_occ=5, log=print):
-    D = load_inventory(inv, need=('copies', 'entries', 'runs', 'opp_block', 'opp_motif')); copies = D['copies']; ent = {e['entry_id']: e for e in D['entries']}
+def build(inv, run, out_dir, genomes, te_paths, B=19999, seed=20261217, min_occ=5, log=print, tokens=''):
+    D = load_inventory(inv, need=('copies', 'entries', 'runs', 'opp_block', 'opp_motif'), tokens=tokens); copies = D['copies']; ent = {e['entry_id']: e for e in D['entries']}
     runs = {r['run_id']: r for r in D['runs']}; checks = []; n01 = os.path.join(os.path.dirname(out_dir), 'n01')
     size = {}; fam = {}; arch = {}
     for G in genomes:
@@ -271,7 +271,7 @@ def build(inv, run, out_dir, genomes, te_paths, B=19999, seed=20261217, min_occ=
                 r[f'{pre}_call'] = ('terminal share differs (called)' if q <= ALPHA else 'insufficient power (the smallest attainable P is above the cut)' if mp > cut
                                     else 'not called, power >= 0.8 for the declared effect' if pw >= 0.8 else 'insufficient power')
     ecols = list(erow[0]) + [c for c in (f'{x}_{y}' for x in ('label', 'position', 'locus_label') for y in ('q', 'call', 'min_attainable_p', 'power_shift_0_25')) if c not in erow[0]]
-    h, _ = manifest_hash(inventory_paths(inv)); note = [f'stage n02_context; input manifest {h}; B {B}; seed {seed}; terminal = midpoint in the first or last {TERM} of the chromosome; families: eligible entries of one haplotype, per null']
+    h, _ = manifest_hash(inventory_paths(inv, tokens)); note = [f'stage n02_context; tokens = {entry_set_label(inv, tokens)}; input manifest {h}; B {B}; seed {seed}; terminal = midpoint in the first or last {TERM} of the chromosome; families: eligible entries of one haplotype, per null']
     write_tsv(f'{out_dir}/n02_entry_context.tsv', erow, ecols, note)
     write_tsv(f'{out_dir}/n02_chromosome_sharing.tsv', share, list(share[0]), note)
     write_tsv(f'{out_dir}/n02_chromosome_sharing_summary.tsv', summ, list(summ[0]), note + ['chromosome-specific = all copies on one chromosome and >= 10 copies (project definition of 3 Dec)'])
@@ -346,7 +346,7 @@ def build(inv, run, out_dir, genomes, te_paths, B=19999, seed=20261217, min_occ=
     frow = [dict(haplotype=k[0], host_run_family=k[1], element_class=k[2], unit_class=k[3], e_copies=v[0], entries=len(v[1]), blocks=len(v[2]), share_of_e_copies=fnum(v[0] / tot[k[0]])) for k, v in sorted(fsum.items(), key=lambda x: (x[0][0], -x[1][0]))]
     write_tsv(f'{out_dir}/n02_host_family_summary.tsv', frow, list(frow[0]), note)
     write_tsv(f'{out_dir}/n02_checks.tsv', checks, ['check', 'genome', 'n_tested', 'n_fail', 'result', 'detail'])
-    write_json(f'{out_dir}/n02_null_contracts.json', dict(nulls=NULLS, alpha=ALPHA, B=B, seed=seed, min_occ=min_occ, terminal_fraction=TERM, declared_effect=f'terminal share shifted by {SHIFT}', input_manifest_hash=h, te_annotation=te_paths))
+    write_json(f'{out_dir}/n02_null_contracts.json', dict(nulls=NULLS, alpha=ALPHA, B=B, seed=seed, min_occ=min_occ, terminal_fraction=TERM, declared_effect=f'terminal share shifted by {SHIFT}', input_manifest_hash=h, entry_set=entry_set_label(inv, tokens), te_annotation=te_paths))
     log(f'n02_context: {len(crow)} copies, {len(erow)} entries, {len(prow)} pairs, {len(srow)} entry sets; checks ' + ', '.join(f"{c['result']}" for c in checks))
     return 1 if any(c['result'] == 'FAIL' for c in checks) else 0
 
@@ -354,6 +354,7 @@ def build(inv, run, out_dir, genomes, te_paths, B=19999, seed=20261217, min_occ=
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--inv', required=True); ap.add_argument('--run', required=True); ap.add_argument('--out', required=True); ap.add_argument('--out-dir', default='')
     ap.add_argument('--genomes', nargs='+', default=['Gar', 'Mac']); ap.add_argument('--te', nargs='*', default=[]); ap.add_argument('--B', type=int, default=19999); ap.add_argument('--seed', type=int, default=20261217)
+    ap.add_argument('--copy-tokens', default='', help='TSV copy_id, token_id, token_state, token_reference_bp: groups used in place of the library entries (empty token_id = copy left out)')
     ap.add_argument('--min-occ', type=int, default=5); A = ap.parse_args(); t0 = time.time()
-    rc = build(A.inv, A.run.replace('\\', '/'), A.out_dir or os.path.join(A.out, SUB), A.genomes, dict(x.split('=', 1) for x in A.te), A.B, A.seed, A.min_occ, log=lambda *a: print(*a, flush=True))
+    rc = build(A.inv, A.run.replace('\\', '/'), A.out_dir or os.path.join(A.out, SUB), A.genomes, dict(x.split('=', 1) for x in A.te), A.B, A.seed, A.min_occ, log=lambda *a: print(*a, flush=True), tokens=A.copy_tokens)
     print(f'done in {time.time() - t0:.0f} s'); sys.exit(rc)

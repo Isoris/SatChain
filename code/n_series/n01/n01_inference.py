@@ -26,7 +26,7 @@ import argparse, collections, gc, gzip, hashlib, itertools, json, os, sys, time,
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'graphs')]
 import numpy as np
 import n01_core as K
-from net_common import load_inventory, write_tsv, write_json, bh, fnum, manifest_hash, inventory_paths
+from net_common import load_inventory, write_tsv, write_json, bh, fnum, manifest_hash, inventory_paths, entry_set_label
 
 SUB = 'n_series/n01/inference'
 ALPHA = 0.05
@@ -250,9 +250,9 @@ def transition_family(si, s, segs, ent, B, Bt, seed, min_occ, log):
     return trows, drows, prow, sup
 
 
-def build(inv, out_dir, B=1999, Bt=999, seed=20261217, min_occ=5, log=print, strata=None):
-    D = load_inventory(inv, need=('copies', 'entries')); copies = D['copies']; ent = {e['entry_id']: e for e in D['entries']}
-    h, _ = manifest_hash(inventory_paths(inv)); note = [f'stage n01_inference; input manifest {h}; B {B} (triplets {Bt}); seed {seed}; alpha {ALPHA}; BH inside one family of one stratum']
+def build(inv, out_dir, B=1999, Bt=999, seed=20261217, min_occ=5, log=print, strata=None, tokens=''):
+    D = load_inventory(inv, need=('copies', 'entries'), tokens=tokens); copies = D['copies']; ent = {e['entry_id']: e for e in D['entries']}
+    h, _ = manifest_hash(inventory_paths(inv, tokens)); note = [f'stage n01_inference; tokens = {entry_set_label(inv, tokens)}; input manifest {h}; B {B} (triplets {Bt}); seed {seed}; alpha {ALPHA}; BH inside one family of one stratum']
     code = ''.join(open(os.path.join(HERE, f), encoding='utf-8').read().replace('\r\n', '\n') for f in ('n01_core.py', 'n01_inference.py'))
     ck = Ckpt(os.path.join(out_dir, '_checkpoint'), hashlib.sha256(f'{h}|{B}|{Bt}|{seed}|{min_occ}|{ALPHA}|{code}'.encode()).hexdigest(), log)
     uB, uL = K.unit_incidence(copies, 'block'), K.unit_incidence(copies, 'locus'); segs, _ = K.oriented_segments(copies)
@@ -283,7 +283,7 @@ def build(inv, out_dir, B=1999, Bt=999, seed=20261217, min_occ=5, log=print, str
     sc = ['haplotype', 'host_motif', 'grain', 'test', 'null_id', 'family_id', 'family_size', 'eligibility', 'reason', 'units', 'entries', 'entries_in_family', 'B', 'thin_trades', 'seed', 'min_attainable_p',
           'bh_first_step', 'single_call_attainable', 'operating_cut', 'called_upper', 'called_lower', 'called_maxT', 'called_bh_mc', 'called_bh_mc_lower', 'not_called_powered', 'insufficient_power', 'declared_effect']
     write_tsv(f'{out_dir}/n01_strata_support.tsv', sb + sl + st, sc, note)
-    write_json(f'{out_dir}/n01_null_contracts.json', dict(nulls=NULLS, alpha=ALPHA, B=B, B_triplet=Bt, seed=seed, min_occ=min_occ, input_manifest_hash=h,
+    write_json(f'{out_dir}/n01_null_contracts.json', dict(nulls=NULLS, alpha=ALPHA, B=B, B_triplet=Bt, seed=seed, min_occ=min_occ, input_manifest_hash=h, entry_set=entry_set_label(inv, tokens),
                                                           multiplicity='CALL RULE: single-step max-T (FWER 0.05, search replay) inside one family of one stratum; BH q of the MC P reported, not used for calls',
                                                           power_rule='not called and power < 0.8 for the declared effect = insufficient power, never negative'))
     log(f'n01_inference: families resumed {ck.used}, computed {ck.made}; pair rows {len(rb)} block / {len(rl)} locus, called {len(called)}; transitions {len(tr)}; direction {len(dr)}; triplets {len(tp)}')
@@ -292,5 +292,6 @@ def build(inv, out_dir, B=1999, Bt=999, seed=20261217, min_occ=5, log=print, str
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--inv', required=True); ap.add_argument('--out', required=True); ap.add_argument('--out-dir', default='')
     ap.add_argument('--B', type=int, default=1999); ap.add_argument('--B-triplet', type=int, default=999); ap.add_argument('--seed', type=int, default=20261217)
+    ap.add_argument('--copy-tokens', default='', help='TSV copy_id, token_id, token_state, token_reference_bp: groups used in place of the library entries (empty token_id = copy left out)')
     ap.add_argument('--min-occ', type=int, default=5); A = ap.parse_args(); t0 = time.time()
-    build(A.inv, A.out_dir or os.path.join(A.out, SUB), A.B, A.B_triplet, A.seed, A.min_occ, log=lambda *a: print(*a, flush=True)); print(f'done in {time.time() - t0:.0f} s')
+    build(A.inv, A.out_dir or os.path.join(A.out, SUB), A.B, A.B_triplet, A.seed, A.min_occ, log=lambda *a: print(*a, flush=True), tokens=A.copy_tokens); print(f'done in {time.time() - t0:.0f} s')

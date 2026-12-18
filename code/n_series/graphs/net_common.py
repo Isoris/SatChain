@@ -91,7 +91,61 @@ INV_FILES = ['E_copies.tsv.gz', 'E_entries.tsv', 'E_runs.tsv', 'E_loci.tsv', 'E_
              'eligible_opportunities_by_block.tsv.gz', 'eligible_opportunities_by_motif.tsv']
 
 
-def load_inventory(inv, need=('copies', 'entries', 'runs', 'chains', 'links', 'opp_block', 'opp_motif')):
+TOKEN_COLS = ('copy_id', 'token_id', 'token_state', 'token_reference_bp')
+
+
+def entry_set_label(inv, tokens=''):
+    """what the tokens (entry_id) of a run are: the library entries of the inventory, or the groups of a copy-to-token table"""
+    if tokens: return f'copy groups of {os.path.basename(tokens)}'
+    v = sorted({r['library_version'] for r in read_tsv(os.path.join(inv, 'E_entries.tsv'), keep=('library_version',))}); return 'library ' + ', '.join('v' + x.split()[-1] for x in v) + ' entries'
+
+
+def apply_tokens(out, path):
+    """replace the entry of every copy by the token of a copy-to-token table (columns TOKEN_COLS; one row per copy of the inventory).
+    An empty token_id = the copy is left out (for example a partial piece that does not exceed the background expectation). A copy without a row is an error.
+    A token lies in one haplotype x host motif; its state (element = above chance) is taken from the table, never inherited from the library entry.
+    Recomputed: entry table, E copies and entries per run, opportunity counts. A copy left out BREAKS its chain: its two neighbours are not counted as adjacent"""
+    rows = read_tsv(path); miss = [c for c in TOKEN_COLS if not rows or c not in rows[0]]
+    if miss: raise SystemExit(f'copy-to-token table {path}: columns missing {miss}')
+    tk = {r['copy_id']: r for r in rows}
+    if len(tk) != len(rows): raise SystemExit(f'copy-to-token table {path}: {len(rows) - len(tk)} repeated copy_id')
+    nrow = [c['copy_id'] for c in out['copies'] if c['copy_id'] not in tk]; unk = len(tk) - (len(out['copies']) - len(nrow))
+    if nrow or unk: raise SystemExit(f'copy-to-token table {path}: {len(nrow)} copies of the inventory without a row (first {nrow[:3]}), {unk} rows with an unknown copy_id')
+    ent = {}; kept = []
+    for c in out['copies']:
+        r = tk[c['copy_id']]
+        if not r['token_id']: continue
+        e = ent.setdefault(r['token_id'], dict(entry_id=r['token_id'], haplotype=c['haplotype'], host_motif=c['host_motif'], entry_state=r['token_state'], reference_bp=r['token_reference_bp'], copies_rows=0))
+        if (e['haplotype'], e['host_motif'], e['entry_state'], e['reference_bp']) != (c['haplotype'], c['host_motif'], r['token_state'], r['token_reference_bp']):
+            raise SystemExit(f'copy-to-token table {path}: token {r["token_id"]} has two strata, states or reference lengths')
+        e['copies_rows'] += 1; c['entry_id'] = r['token_id']; c['entry_state'] = r['token_state']; kept.append(c)
+    if not kept: raise SystemExit(f'copy-to-token table {path}: no copy has a token')
+    if len(kept) < len(out['copies']):
+        by = {}
+        for c in kept: by.setdefault(c['chain_id'], []).append(c)
+        for ch, cs in by.items():
+            cs.sort(key=lambda c: c['chain_pos']); k = 0; prev = None
+            for c in cs:
+                if prev is not None and c['chain_pos'] != prev + 1: k += 1
+                prev = c['chain_pos']
+                if k: c['chain_id'] = f'{ch}.s{k}'
+    out['copies'] = kept
+    if 'entries' in out: out['entries'] = list(ent.values())
+    n = {}; nm = {}
+    for c in kept:
+        x = n.setdefault(c['run_id'], [0, set()]); x[0] += 1; x[1].add(c['entry_id']); y = nm.setdefault((c['haplotype'], c['host_motif']), [0, 0, set()]); y[0] += 1; y[1] += c['entry_state'] == 'element'; y[2].add(c['run_id'])
+    if 'runs' in out:
+        out['runs'] = [r for r in out['runs'] if r['run_id'] in n]
+        for r in out['runs']: r['e_copies'] = n[r['run_id']][0]; r['entries'] = len(n[r['run_id']][1])
+    for r in out.get('opp_block', ()): r['e_copies'] = n[r['run_id']][0] if r['run_id'] in n else 0
+    for r in out.get('opp_motif', ()):
+        y = nm.get((r['haplotype'], r['host_motif']), [0, 0, ()]); s = int(r['eligible_slots'] or 0)
+        r.update(e_copies=y[0], e_copies_above_chance=y[1], blocks_with_E=len(y[2]), slot_fill_E=round(y[0] / s, 4) if s else '')
+    for k in ('chains', 'links', 'loci'):
+        if k in out: raise SystemExit(f'load_inventory: table {k} holds library entries and is not rebuilt for a copy-to-token table')
+
+
+def load_inventory(inv, need=('copies', 'entries', 'runs', 'chains', 'links', 'opp_block', 'opp_motif'), tokens=''):
     """the canonical E inventory (stage n00_inventory; WL139 WL01 products) as lists of dicts, integers typed.
     copies of one block are in ONE stratum (haplotype x host motif): entries are clustered per haplotype and per host motif"""
     f = {'copies': 'E_copies.tsv.gz', 'entries': 'E_entries.tsv', 'runs': 'E_runs.tsv', 'loci': 'E_loci.tsv', 'chains': 'E_chains.tsv',
@@ -105,7 +159,10 @@ def load_inventory(inv, need=('copies', 'entries', 'runs', 'chains', 'links', 'o
         for c in ints.get(k, ()):
             for r in rows: r[c] = int(r[c])
         out[k] = rows
+    if tokens:
+        if 'copies' not in out: raise SystemExit('load_inventory: a copy-to-token table needs the copy table')
+        apply_tokens(out, tokens)
     return out
 
 
-def inventory_paths(inv): return [os.path.join(inv, x) for x in INV_FILES]
+def inventory_paths(inv, tokens=''): return [os.path.join(inv, x) for x in INV_FILES] + ([tokens] if tokens else [])

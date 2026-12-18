@@ -160,6 +160,27 @@ def test_resume(inv):
           'real inventory, 4 small strata, B 99 / 49: half of the family checkpoints kept, one of them truncated', len(out) == 9 and not diff, f'{len(out)} files, different {diff}; {msg[-1].split(";")[0]}')
 
 
+def test_tokens(inv):
+    """--copy-tokens: an identity table changes nothing; a copy left out breaks its chain; a table that does not cover the inventory is refused"""
+    import n01_inference as I, n01_descriptors as DS
+    cs = [dict(copy_id=f'c{i}', haplotype='G', host_motif='AC', run_id='b', chain_id='ch', chain_pos=i + 1, entry_id='L', entry_state='element', strand='+', start0=20 * i, end=20 * i + 10, locus_id='l', chrom='1') for i in range(4)]
+    with tempfile.TemporaryDirectory() as d:
+        def table(rows, f): NC.write_tsv(f'{d}/{f}', rows, list(NC.TOKEN_COLS)); return f'{d}/{f}'
+        toy = {'copies': cs}; NC.apply_tokens(toy, table([dict(copy_id=f'c{i}', token_id='' if i == 2 else f'T{i % 2}', token_state='element', token_reference_bp=10) for i in range(4)], 'toy.tsv'))
+        _, lk = K.oriented_segments(toy['copies']); drop = [(l['from_copy'], l['to_copy']) for l in lk] == [('c0', 'c1')] and len(toy['copies']) == 3
+        try: NC.apply_tokens({'copies': list(cs)}, table([dict(copy_id='c0', token_id='T', token_state='element', token_reference_bp=10)], 'part.tsv')); refused = False
+        except SystemExit: refused = True
+        ref = {e['entry_id']: e['reference_bp'] for e in NC.read_tsv(os.path.join(inv, 'E_entries.tsv'))}
+        idt = table([dict(copy_id=r['copy_id'], token_id=r['entry_id'], token_state=r['entry_state'], token_reference_bp=ref[r['entry_id']]) for r in NC.read_tsv(os.path.join(inv, 'E_copies.tsv.gz'), keep=('copy_id', 'entry_id', 'entry_state'))], 'identity.tsv')
+        strata = {('Gar', 'ACC'), ('Mac', 'ACT')}; quiet = lambda *x: None; diff = []; n = 0
+        for nm, run in (('d', lambda o, t: DS.build(inv, o, log=quiet, tokens=t)), ('i', lambda o, t: I.build(inv, o, 99, 49, log=quiet, strata=strata, tokens=t))):
+            run(f'{d}/{nm}0', ''); run(f'{d}/{nm}1', idt)
+            for f in sorted(os.listdir(f'{d}/{nm}0')):
+                if f.endswith(('.tsv', '.gz')): n += 1; diff += [f] if NC.read_tsv(f'{d}/{nm}0/{f}') != NC.read_tsv(f'{d}/{nm}1/{f}') else []
+    claim('NET13', 'A copy-to-token table replaces the library entries: an identity table gives the same tables, a copy left out breaks its chain (its neighbours are not adjacent), a table that misses copies is refused',
+          'real inventory: all descriptors, inference on 2 small strata (B 99 / 49); toy chain of 4 copies', drop and refused and n == 21 and not diff, f'{n} tables, different {diff}; chain broken {drop}; partial table refused {refused}')
+
+
 def test_real(root):
     import networkx as nx
     g = os.path.join(root, 'n_series', 'graphs'); n1 = os.path.join(root, 'n_series', 'n01')
@@ -225,7 +246,8 @@ if __name__ == '__main__':
     A = ap.parse_args()
     for t in (test_mini, test_margins, test_euler_uniform, test_planted, test_null_uniform, test_fwer):
         if not A.only or t.__name__ in A.only.split(','): t()
-    if A.inv: test_resume(A.inv)
+    if A.inv and (not A.only or 'test_resume' in A.only.split(',')): test_resume(A.inv)
+    if A.inv and (not A.only or 'test_tokens' in A.only.split(',')): test_tokens(A.inv)
     if A.real: test_real(A.real)
     if not A.no_write: write_claims(os.path.join(ROOT, 'tests', 'CLAIMS_RESULTS.tsv'))
     sys.exit(1 if any(r['result'] == 'FAIL' for r in ROWS) else 0)

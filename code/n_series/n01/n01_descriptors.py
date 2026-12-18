@@ -21,15 +21,15 @@ import argparse, collections, itertools, os, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'graphs')]
 import numpy as np
 import n01_core as K
-from net_common import load_inventory, write_tsv, quantiles, fnum, manifest_hash, inventory_paths
+from net_common import load_inventory, write_tsv, quantiles, fnum, manifest_hash, inventory_paths, entry_set_label
 
 SUB = 'n_series/n01'
 TOP = 30          # counterexamples: objects per product and stratum
 
 
-def build(inv, out_dir, gap_k=4, log=print):
+def build(inv, out_dir, gap_k=4, log=print, tokens=''):
     from scipy.stats import hypergeom
-    D = load_inventory(inv, need=('copies', 'entries', 'runs', 'opp_block'))
+    D = load_inventory(inv, need=('copies', 'entries', 'runs', 'opp_block'), tokens=tokens)
     copies = D['copies']; ent = {e['entry_id']: e for e in D['entries']}; runs = {r['run_id']: r for r in D['runs']}
     blk = K.unit_incidence(copies, 'block'); loc = K.unit_incidence(copies, 'locus'); chn = K.unit_incidence(copies, 'chain')
     elig = collections.Counter((o['haplotype'], o['host_motif']) for o in D['opp_block'] if o['eligibility'] == 'eligible')
@@ -234,7 +234,7 @@ def build(inv, out_dir, gap_k=4, log=print):
                             counterexample=f'blocks with one copy only: {len(one)}', n_counter=len(one), examples=','.join(one[:3])))
 
     # ---------------------------------------------------------------- write
-    o = out_dir; h, _ = manifest_hash(inventory_paths(inv)); note = [f'stage n01_descriptors; exact counts; input manifest {h}']
+    o = out_dir; h, _ = manifest_hash(inventory_paths(inv, tokens)); note = [f'stage n01_descriptors; tokens = {entry_set_label(inv, tokens)}; exact counts; input manifest {h}']
     write_tsv(f'{o}/n01_singles.tsv', singles, list(singles[0]), note)
     write_tsv(f'{o}/n01_block_composition.tsv', comp_rows, list(comp_rows[0]), note)
     write_tsv(f'{o}/n01_pairs.tsv', pair_rows, list(pair_rows[0]), note)
@@ -259,5 +259,6 @@ def build(inv, out_dir, gap_k=4, log=print):
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--inv', required=True); ap.add_argument('--out', required=True); ap.add_argument('--out-dir', default='')
+    ap.add_argument('--copy-tokens', default='', help='TSV copy_id, token_id, token_state, token_reference_bp: groups used in place of the library entries (empty token_id = copy left out)')
     ap.add_argument('--gap-k', type=int, default=4); A = ap.parse_args(); t0 = time.time()
-    build(A.inv, A.out_dir or os.path.join(A.out, SUB), A.gap_k); print(f'done in {time.time() - t0:.0f} s')
+    build(A.inv, A.out_dir or os.path.join(A.out, SUB), A.gap_k, tokens=A.copy_tokens); print(f'done in {time.time() - t0:.0f} s')

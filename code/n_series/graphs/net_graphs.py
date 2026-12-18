@@ -19,7 +19,7 @@ WRITES <out>/n_series/graphs/ :
 usage: python -B -P -X utf8 code/n_series/graphs/net_graphs.py --inv <inventory> --run <run root> --out <root> [--genomes Gar Mac] [--seed 20261217] [--no-figures]"""
 import argparse, collections, hashlib, json, os, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HERE]
-from net_common import read_tsv, write_tsv, write_json, fnum, manifest_hash, inventory_paths
+from net_common import read_tsv, write_tsv, write_json, fnum, manifest_hash, inventory_paths, load_inventory, entry_set_label
 
 SUB = 'n_series/graphs'
 METHOD = 'net_graphs.py 2026-12-18 (branch n-series-net-2026-12-17)'
@@ -38,11 +38,11 @@ def lift(edges, defs):
 def sig_id(G, m, sig): return f'comp:{G}:{m}:' + hashlib.sha1(sig.encode()).hexdigest()[:12]
 
 
-def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
+def build(inv, run, out, genomes, seed=20261217, figures=True, log=print, tokens=''):
     n1 = f'{out}/n_series/n01'; n2 = f'{out}/n_series/n02'; o = f'{out}/{SUB}'
     ins = [f'{n1}/n01_singles.tsv', f'{n1}/n01_pairs.tsv', f'{n1}/n01_transitions.tsv', f'{n1}/n01_compositions.tsv', f'{n2}/n02_entry_context.tsv', f'{n2}/n02_copy_context.tsv.gz']
     ins += [x for x in (f'{n1}/inference/n01_pair_association.tsv.gz', f'{n1}/inference/n01_transition_tests.tsv') if os.path.exists(x)]
-    h, _ = manifest_hash(ins + inventory_paths(inv)); nodes = {}; inv_rows = []; defs = collections.defaultdict(dict)
+    h, _ = manifest_hash(ins + inventory_paths(inv, tokens)); eset = entry_set_label(inv, tokens); nodes = {}; inv_rows = []; defs = collections.defaultdict(dict)
 
     def node(nid, ntype, **kw):
         if nid not in nodes: nodes[nid] = dict(node_id=nid, node_type=ntype, **kw)
@@ -112,7 +112,8 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
                            null_id='', expected='', call='descriptive (composition recurrence test: n01_composition_recurrence.tsv, stratum level)', method_version=METHOD, input_hash=h))
     mods = collections.defaultdict(lambda: collections.Counter()); unit_of = {}
     up = f'{run}/epath/library/E_units.tsv'
-    if os.path.exists(up):
+    if tokens: log('  copy-to-token table: compound modules of the E library are units of library entries and are left out of L4')
+    elif os.path.exists(up):
         for r in read_tsv(up):
             if r['rank'] == 'compound_module' and r['scan_name'] in nodes: unit_of[r['parent']] = (r['original_id'], r['scan_name'], r['status'])
         for r in read_tsv(f'{run}/epath/library/E_modules_tested.tsv', keep=('E_library_id', 'block', 'motif', 'genome', 'module_recurrence_status', 'test_result', 'copies')):
@@ -159,7 +160,7 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
     write_tsv(f'{o}/nodes.tsv', sorted(nodes.values(), key=lambda x: (x['node_type'], x['node_id'])), ncols, [f'{METHOD}; node ids: entries bare, other types prefixed'])
     import networkx as nx
     for name, edges, directed in (('L2_cooccurrence', e2, False), ('L3_transition', e3, True), ('L4_composition', e4, True), ('L5_context', e5, True)):
-        g = nx.DiGraph() if directed else nx.Graph(); g.graph.update(layer=name)
+        g = nx.DiGraph() if directed else nx.Graph(); g.graph.update(layer=name, entry_set=eset)
         for k, v in defs.items():
             if k == name or (name[:2] in ('L4', 'L5') and k[:2] == name[:2]): g.graph.update({f'{k}.{a}': b for a, b in v.items()})
         used = {x for ed in edges for x in (ed['source'], ed['target'])}
@@ -174,8 +175,8 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
             inv_rows.append(dict(layer=name, haplotype=G, nodes=sub.number_of_nodes(), edges=sub.number_of_edges(), entry_nodes=sum(1 for k in sub if nodes[k]['node_type'] == 'entry'),
                                  isolated_nodes=sum(1 for k in sub if sub.degree(k) == 0), components=len(comps), largest_component=comps[0] if comps else 0,
                                  self_loops=nx.number_of_selfloops(sub), metric_status='descriptive only (no community / clustering test run)'))
-    write_tsv(f'{o}/graph_inventory.tsv', inv_rows, list(inv_rows[0]), [f'{METHOD}; input manifest {h}'])
-    man = dict(method=METHOD, input_manifest_hash=h, seed=seed, layout='networkx spring_layout, seed above, k = 1 / sqrt(n)',
+    write_tsv(f'{o}/graph_inventory.tsv', inv_rows, list(inv_rows[0]), [f'{METHOD}; entry nodes = {eset}; input manifest {h}'])
+    man = dict(method=METHOD, entry_set=eset, input_manifest_hash=h, seed=seed, layout='networkx spring_layout, seed above, k = 1 / sqrt(n)',
                display_filters={'L2': 'stratum AC of each genome; edges called associated (max-T P <= 0.05); if none, the 60 heaviest edges; nodes = their endpoints',
                                 'L3': 'stratum AC; non-self edges called enriched, else the 60 heaviest; self-transitions listed in the table only',
                                 'L4': 'the 25 most frequent compositions with >= 2 entries per genome (bar chart, not a network)',
@@ -183,7 +184,7 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
                                 'chromosome maps': 'every E-bearing block, coloured by its number of distinct entries; terminal tenths shaded'},
                analytical_eligibility='the tables hold every eligible edge; figures show filtered subsets only')
     write_json(f'{o}/layout_manifest.json', man)
-    if figures: draw(o, run, inv, genomes, e2, e3, nodes, seed, log)
+    if figures: draw(o, run, inv, genomes, e2, e3, nodes, seed, log, tokens)
     log(f'net_graphs: {len(nodes)} nodes; L2 {len(e2)}, L3 {len(e3)}, L4 {len(e4)} ({comp_n} compositions, {len(mm)} modules), L5 {len(e5)} edges')
 
 
@@ -191,11 +192,11 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
 COL = dict(blue='#257de0', orange='#f47230', aqua='#00b894', grey='#9c9c9c', text='#191919', text2='#666666', seq=['#cce3fd', '#84b9f3', '#257de0', '#0f4a96'])
 
 
-def draw(o, run, inv, genomes, e2, e3, nodes, seed, log):
+def draw(o, run, inv, genomes, e2, e3, nodes, seed, log, tokens=''):
     import matplotlib; matplotlib.use('Agg')
     import matplotlib.pyplot as plt, networkx as nx, numpy as np
     plt.rcParams.update({'font.size': 7, 'axes.edgecolor': COL['text2'], 'axes.labelcolor': COL['text'], 'xtick.color': COL['text2'], 'ytick.color': COL['text2']})
-    fd = f'{o}/figures'; os.makedirs(fd, exist_ok=True); prov = f'net_graphs.py 2026-12-18; inputs n_series/n01, n02; COMPUTED, not VERIFIED'
+    fd = f'{o}/figures'; os.makedirs(fd, exist_ok=True); prov = f'net_graphs.py 2026-12-18; inputs n_series/n01, n02; {entry_set_label(inv, tokens)}; COMPUTED, not VERIFIED'
 
     def netpanel(ax, edges, directed, title, called_word):
         sel = [e for e in edges if e['host_motif'] == 'AC' and e['source'] != e['target'] and called_word in e['call']]
@@ -248,7 +249,7 @@ def draw(o, run, inv, genomes, e2, e3, nodes, seed, log):
         fig.colorbar(im, ax=ax, fraction=0.02, pad=0.01, label='copy share')
     fig.text(0.01, 0.005, prov, fontsize=5, color=COL['text2']); fig.tight_layout(rect=(0, 0.02, 1, 1)); fig.savefig(f'{fd}/L5_context_chromosome_sharing.png', dpi=600); plt.close(fig)
     # chromosome maps
-    runs = read_tsv(f'{inv}/E_runs.tsv', keep=('haplotype', 'chrom', 'start0', 'end', 'entries'))
+    runs = load_inventory(inv, need=('copies', 'runs') if tokens else ('runs',), tokens=tokens)['runs']
     for G in genomes:
         size = {}
         for l in open(f'{run}/genome/{G}.sizes.tsv', encoding='utf-8'):
@@ -276,5 +277,6 @@ def draw(o, run, inv, genomes, e2, e3, nodes, seed, log):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--inv', required=True); ap.add_argument('--run', required=True); ap.add_argument('--out', required=True)
     ap.add_argument('--genomes', nargs='+', default=['Gar', 'Mac']); ap.add_argument('--seed', type=int, default=20261217); ap.add_argument('--no-figures', action='store_true')
+    ap.add_argument('--copy-tokens', default='', help='TSV copy_id, token_id, token_state, token_reference_bp: groups used in place of the library entries (empty token_id = copy left out)')
     A = ap.parse_args(); t0 = time.time()
-    build(A.inv, A.run.replace('\\', '/'), A.out.replace('\\', '/'), A.genomes, A.seed, not A.no_figures, log=lambda *a: print(*a, flush=True)); print(f'done in {time.time() - t0:.0f} s')
+    build(A.inv, A.run.replace('\\', '/'), A.out.replace('\\', '/'), A.genomes, A.seed, not A.no_figures, log=lambda *a: print(*a, flush=True), tokens=A.copy_tokens); print(f'done in {time.time() - t0:.0f} s')
