@@ -41,36 +41,58 @@ def collapse(X):
 
 
 def align(C, lo=1, hi=10 ** 6):
-    """(score, mask of tokens in same-label aligned pairs, same-label pairs) per row"""
-    B, n = C.shape; hi = min(hi, n - 1); score = np.zeros(B, np.int64); mark = np.zeros((B, n), bool); npair = np.zeros(B, np.int64)
-    if hi < lo: return score, mark, npair
-    P = np.zeros((B, n + 1, n + 1), np.int8); z = lambda: np.zeros((B, n + 2), np.int32)
-    h1, h2 = z(), z()                                                    # H of the two previous anti-diagonals, indexed by i
-    best = np.zeros(B, np.int64); key = np.full(B, 1 << 60, np.int64); rows = np.arange(B)
-    for s in range(3, 2 * n + 1):                                        # s = i + j, i < j
-        i0 = max(1, s - n, (s - hi + 1) // 2); i1 = min((s - 1) // 2, (s - lo) // 2); h0 = z()
+    """(score, mask of tokens in same-label aligned pairs, same-label pairs) per row of the padded code matrix C. Anti-diagonal sweep: row s of
+    H and P holds the cells i + j = s, indexed by i; D is C reversed, so that both operands of a comparison are contiguous slices"""
+    B, n = C.shape; hi = min(hi, n - 1); mark = np.zeros((B, n), bool); npair = np.zeros(B, np.int64); best = np.zeros(B, np.int32)
+    if hi < lo: return best, mark, npair
+    C = C.astype(np.int32, copy=False); D = C[:, ::-1]; half = n + 1; P = np.zeros((2 * n + 1, B, half), np.int8)
+    h1 = np.zeros((B, half + 1), np.int32); h2 = np.zeros((B, half + 1), np.int32); key = np.full(B, 1 << 60, np.int64); rows = np.arange(B)
+    for s in range(3, 2 * n + 1):
+        i0 = max(1, s - n, (s - hi + 1) // 2); i1 = min((s - 1) // 2, (s - lo) // 2); h0 = np.zeros((B, half + 1), np.int32)
         if i1 >= i0:
-            i = np.arange(i0, i1 + 1); j = s - i
-            d = h2[:, i - 1] + np.where(C[:, i - 1] == C[:, j - 1], MA, MI); u = h1[:, i - 1] + GP; l = h1[:, i] + GP
-            v = np.maximum(np.maximum(d, u), np.maximum(l, 0)); h0[:, i] = v
-            P[:, i, j] = np.where(v == 0, 0, np.where(v == d, 1, np.where(v == u, 2, 3)))
-            m = v.max(1); w = (v == m[:, None]).argmax(1); k = i[w] * (n + 2) + j[w]; up = (m > best) | ((m == best) & (m > 0) & (k < key))     # first maximum in row order, as np.argmax
-            best = np.where(up, m, best); key = np.where(up, k, key)
+            # token of column j = s - i is C[:, s - i - 1] = D[:, n - s + i]
+            d = h2[:, i0 - 1:i1] + np.where(C[:, i0 - 1:i1] == D[:, n - s + i0:n - s + i1 + 1], MA, MI).astype(np.int32); u = h1[:, i0 - 1:i1] + GP; l = h1[:, i0:i1 + 1] + GP
+            v = np.maximum(np.maximum(d, u), np.maximum(l, 0)); h0[:, i0:i1 + 1] = v
+            t = np.where(v == u, 2, 3).astype(np.int8); t[v == d] = 1; t[v == 0] = 0; P[s, :, i0:i1 + 1] = t
+            m = v.max(1); up = (m >= best) & (m > 0)
+            if up.any():
+                i = v.argmax(1) + i0; k = i * (n + 2) + (s - i); up &= (m > best) | (k < key); best = np.where(up, m, best); key = np.where(up, k, key)      # first maximum in row order, as np.argmax
         h2, h1 = h1, h0
-    act = best > 0; i = np.where(act, key // (n + 2), 0); j = np.where(act, key % (n + 2), 0)
-    while act.any():
-        r = rows[act]; a, b = i[r], j[r]; p = P[r, a, b]; go = p > 0; act[r[~go]] = False; r, a, b, p = r[go], a[go], b[go], p[go]
-        dg = p == 1; q, x, y = r[dg], a[dg] - 1, b[dg] - 1; same = C[q, x] == C[q, y]; mark[q[same], x[same]] = True; mark[q[same], y[same]] = True; npair[q[same]] += 1
-        i[r] = a - (p != 3); j[r] = b - (p != 2)
+    r = np.flatnonzero(best > 0); a = key[r] // (n + 2); b = key[r] % (n + 2)
+    while len(r):
+        p = P[a + b, r, a]; go = p > 0
+        if not go.all(): r, a, b, p = r[go], a[go], b[go], p[go]
+        dg = p == 1; q, x, y = r[dg], a[dg] - 1, b[dg] - 1; same = C[q, x] == C[q, y]; q, x, y = q[same], x[same], y[same]; mark[q, x] = True; mark[q, y] = True; npair[q] += 1
+        a = a - (p != 3); b = b - (p != 2)
     return best, mark, npair
 
 
-def coverage(X, lo=1, hi=10 ** 6, filters=False, cells=40_000_000):
-    """copies in same-label aligned pairs / copies of the unit, per row of the (replicates, copies) token matrix X"""
-    n = X.shape[1]; step = max(1, cells // ((n + 1) ** 2)); out = []
-    for a in range(0, len(X), step):
-        C, W, _ = collapse(X[a:a + step]); _, mk, npr = align(C, lo, hi); cov = (W * mk).sum(1) / n
-        if filters:
-            lab = sum(((C == k) & mk).any(1).astype(int) for k in np.unique(X[a:a + step])); cov = np.where((npr >= MIN_PAIRS) & (lab >= MIN_LABELS), cov, 0.0)
-        out.append(cov)
-    return np.concatenate(out)
+def coverage_many(XS, bands=((1, 10 ** 6, False),), cells=12_000_000):
+    """XS = list of (replicates, copies) token matrices, units of different size allowed; bands = (lo, hi, filters). -> per unit an array
+    (replicates, bands) of copies in same-label aligned pairs / copies of the unit. Units of similar token number share one alignment call"""
+    parts = []
+    for u, X in enumerate(XS):
+        C, W, _ = collapse(X); parts.append((C.shape[1], u, C, W))
+    out = [np.zeros((len(X), len(bands))) for X in XS]; parts.sort(key=lambda t: t[:2]); k = 0
+    while k < len(parts):
+        N = parts[k][0]; grp = []; rows = 0; e = k
+        while e < len(parts) and (not grp or ((rows + len(parts[e][2])) * 2 * (parts[e][0] + 1) ** 2 <= cells and parts[e][0] <= 1.25 * N + 2)): grp.append(parts[e]); rows += len(parts[e][2]); e += 1
+        M = grp[-1][0]; C = np.tile(-1 - np.arange(M), (rows, 1)); W = np.zeros((rows, M), np.int64); at = 0; where = []
+        for n, u, c, w in grp: C[at:at + len(c), :n] = c; W[at:at + len(c), :n] = w; where.append((u, at, at + len(c))); at += len(c)
+        # a padding code of one unit must not equal another padding code of the same row: -1 - column is unique in a row
+        step = max(1, cells // (2 * (M + 1) ** 2)); L = max(int(C.max()) + 1, 1)
+        for bi, (lo, hi, filt) in enumerate(bands):
+            cov = np.zeros(rows)
+            for q in range(0, rows, step):
+                c = C[q:q + step]; _, mk, npr = align(c, lo, hi); cc = (W[q:q + step] * mk).sum(1).astype(float)
+                if filt:
+                    rr, jj = np.nonzero(mk); seen = np.zeros((len(c), L), bool); seen[rr, c[rr, jj]] = True; cc[(npr < MIN_PAIRS) | (seen.sum(1) < MIN_LABELS)] = 0
+                cov[q:q + step] = cc
+            for u, a, b in where: out[u][:, bi] = cov[a:b] / XS[u].shape[1]
+        k = e
+    return out
+
+
+def coverage(X, lo=1, hi=10 ** 6, filters=False):
+    """coverage per row of one token matrix"""
+    return coverage_many([X], ((lo, hi, filters),))[0][:, 0]

@@ -70,11 +70,16 @@ C = {
   calibration=f'{SIM_REPS} synthetic abundance sets on the real properties: independent; truncated at a threshold per length bin; growing with length. Same failure rule as N04', cannot_show='selection, function or retention: an association can come from recruitment by the 80 % rule or from repeated origin of host-like sequences'),
 }
 
+ADDENDUM = [dict(number=1, date='2026-12-18', when='before any real score', reason='author directive WL139_E_LENGTH_CONSTRAINT: the nested merge (length ratio 0.5) puts copies of very different length into one entry',
+ changes=['the copy -> token table is an input (copy_groups.py); every table names its annotation; the current one is "library v1.1.0 entries"',
+          'N06c: copy number and reference length both depend on the nested merge. Second sensitivity beside loci: abundance = copies whose length is >= 0.8 of the reference or the reverse. Effect only, no extra P value. An association whose sign or size depends on it is not reported as a property of the entries',
+          'N06b: the expectation and the observed loci refer to ONE exact reading, so the nested merge does not enter the comparison'])]
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('--to', required=True); a = ap.parse_args(argv)
     os.makedirs(a.to, exist_ok=True)
-    with open(f'{a.to}/CONTRACTS.json', 'w', encoding='utf-8', newline='\n') as fh: json.dump(dict(version=VERSION, seed=SEED, alpha=ALPHA, contracts=C), fh, indent=1)
+    with open(f'{a.to}/CONTRACTS.json', 'w', encoding='utf-8', newline='\n') as fh: json.dump(dict(version=VERSION, seed=SEED, alpha=ALPHA, contracts=C, addendum=ADDENDUM), fh, indent=1)
     print(f'{len(C)} contracts -> {a.to}/CONTRACTS.json')
 
 

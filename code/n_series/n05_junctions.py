@@ -7,7 +7,7 @@ import edlib, numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from satutils.io import Fasta
 from satutils.seq import rc
-from n_series import n04_n06_contract as K
+from n_series import copy_groups as CG, n04_n06_contract as K
 from n_series.common import CHECK_COLUMNS, check_row, log_to, read_tsv, write_tsv
 from n_series.n04_order import p_upper, rng_of
 from n_series.n06a_specificity import linguistic_complexity
@@ -64,10 +64,11 @@ def calibration(reps=4000):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--run', required=True); ap.add_argument('--inventory', required=True); ap.add_argument('--out-dir', required=True); ap.add_argument('--fasta', nargs='+', required=True); ap.add_argument('--focal', default='Mac_AC:39649')
-    a = ap.parse_args(argv); o = a.out_dir.replace('\\', '/'); os.makedirs(o, exist_ok=True); log = log_to(time.time())
+    CG.add_args(ap); a = ap.parse_args(argv); lab = CG.label_of(a); o = a.out_dir.replace('\\', '/'); os.makedirs(o, exist_ok=True); log = log_to(time.time())
     fa = {k: Fasta(v) for k, v in (x.split('=', 1) for x in a.fasta)}
     by = collections.defaultdict(list)
-    for r in read_tsv(f'{a.inventory}/E_copies.tsv.gz'): by[r['run_id']].append((int(r['start0']), int(r['end']), r['entry_id']))
+    for r in CG.load_copies(a.inventory, a.copy_groups):
+        if r['token']: by[r['run_id']].append((r['start0'], r['end'], r['token']))
     for v in by.values(): v.sort()
     sets = collections.defaultdict(list); nj = bad = 0
     for G in fa:
@@ -79,7 +80,7 @@ def main(argv=None):
     for (G, m, g), js in sorted(sets.items()):
         js.sort(key=lambda j: (j['chrom'], j['s']))
         if len(js) < 2: single += 1; continue        # the other members of the group were rejected by the module guard
-        S.append(dict(set_id=g, haplotype=G, host_motif=m, chrom=js[0]['chrom'], start0=js[0]['s'], end=js[-1]['e'], runs=';'.join(sorted({j['run'] for j in js})), js=js, focal=int(any(j['run'] == a.focal for j in js)), **covariates(js)))
+        S.append(dict(annotation=lab, set_id=g, haplotype=G, host_motif=m, chrom=js[0]['chrom'], start0=js[0]['s'], end=js[-1]['e'], runs=';'.join(sorted({j['run'] for j in js})), js=js, focal=int(any(j['run'] == a.focal for j in js)), **covariates(js)))
     foc = [s for s in S if s['focal']]
     if len(foc) != 1: sys.exit(f'!! one focal set expected, found {len(foc)}')
     F = foc[0]
@@ -108,7 +109,7 @@ def main(argv=None):
                  ('any host, >= 5 junctions', [s for s in nat if s['junctions'] >= 5]), ('any host, >= 2 junctions', nat)):
         DES.append(dict(pool=n, sets=len(v), fully_identical=sum(s['min_pairwise_identity'] == 100 for s in v), median_min_identity=round(float(np.median([s['min_pairwise_identity'] for s in v])), 2) if v else '',
                         identical_interval_at_least_focal=sum(s['identical_interval_bp'] != '' and F['identical_interval_bp'] != '' and s['identical_interval_bp'] >= F['identical_interval_bp'] for s in v)))
-    cols = ['set_id', 'haplotype', 'host_motif', 'chrom', 'start0', 'end', 'runs', 'focal'] + cov + ['failed_calipers', 'min_pairwise_identity', 'min_pairwise_identity_first5', 'inverted_members', 'identical_left_bp', 'identical_right_bp', 'identical_interval_bp']
+    cols = ['annotation', 'set_id', 'haplotype', 'host_motif', 'chrom', 'start0', 'end', 'runs', 'focal'] + cov + ['failed_calipers', 'min_pairwise_identity', 'min_pairwise_identity_first5', 'inverted_members', 'identical_left_bp', 'identical_right_bp', 'identical_interval_bp']
     CALB = calibration(); J = [dict(chrom=j['chrom'], start0=j['s'], end=j['e'], sequence=j['seq'], entry_left=j['left'], entry_right=j['right']) for j in F['js']]
     T = [('N05_junction_sets.tsv', S, cols), ('N05_matched_controls.tsv', matched, cols), ('N05_caliper_counts.tsv', LAD, list(LAD[0])), ('N05_balance.tsv', BAL, list(BAL[0])), ('N05_calibration.tsv', CALB, list(CALB[0])), ('N05_description.tsv', DES, list(DES[0])), ('N05_focal_junctions.tsv', J, list(J[0]))]
     for n, rows, c in T: write_tsv(f'{o}/{n}', rows, c)
@@ -117,7 +118,7 @@ def main(argv=None):
           check_row('files_reopened_row_counts', 'all', len(T), wrong, ''), check_row('focal_five_junctions_47bp', 'Mac', 1, int((F['junctions'], F['length_median']) != (5, 47.0)), '')]
     write_tsv(f'{o}/CHECKS.tsv', CK, CHECK_COLUMNS)
     with open(f'{o}/N05_SUMMARY.json', 'w', encoding='utf-8', newline='\n') as fh:
-        json.dump(dict(version=VERSION, natural_sets=len(nat), matched_sets=len(matched), state='INFERENCE (N05-A)' if inference else f'DESCRIPTIVE (N05-C): fewer than {K.N05_MIN_SETS} matched sets', P=P, focal={k: F[k] for k in cols}), fh, indent=1)
+        json.dump(dict(version=VERSION, **CG.provenance(a), natural_sets=len(nat), matched_sets=len(matched), state='INFERENCE (N05-A)' if inference else f'DESCRIPTIVE (N05-C): fewer than {K.N05_MIN_SETS} matched sets', P=P, focal={k: F[k] for k in cols}), fh, indent=1)
     for c in CK: print(c['check'], c['n_tested'], c['n_fail'], c['result'])
     log('done'); return int(any(c['result'] == 'FAIL' for c in CK))
 

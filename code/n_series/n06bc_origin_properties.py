@@ -3,16 +3,17 @@ copy abundance, neutral background). Contracts and assumptions: n04_n06_contract
   n06b             E = (tract bp / p) x phases x (e/3)^d x (1-e)^(L-d) per entry; observed loci and chromosomes of the same exact reading; calibration
   n06c-calibrate   synthetic abundances on the real properties (no real abundance is used) -> N06c_calibration.tsv, N06C_GATE.json
   n06c             the tests, only for the properties that passed the gate
-usage: python -B -P -X utf8 code/n_series/n06bc_origin_properties.py <command> --nseries <{nout}/n_series> --seqres <SR_entries.tsv> --out-dir <dir>"""
+usage: python -B -P -X utf8 code/n_series/n06bc_origin_properties.py <command> --nseries <{nout}/n_series> --out-dir <dir>"""
 import argparse, collections, json, math, os, sys, time
 import numpy as np
 from scipy import stats
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from n_series import n04_n06_contract as K
+from n_series import copy_groups as CG, n04_n06_contract as K
 from n_series.common import CHECK_COLUMNS, check_row, log_to, read_tsv, write_tsv
 from n_series.n04_order import rng_of
-from n_series.n06a_specificity import motif_distance
+from n_series.n06a_specificity import length_class, linguistic_complexity, motif_distance
 VERSION = 'N06BC_v1 (2026-12-18)'
+BINS = (5, 9, 13, 21, 41)      # length bins of the scan (e_compound_scan LBINS; equality is tested)
 CLASSES = ['no edit to the host motif', 'reached on the rate grid', 'reached only above the grid', 'not reached at any rate']
 
 
@@ -69,20 +70,16 @@ def n06b(a, log):
     o = a.out_dir; hc = collections.defaultdict(collections.Counter)
     for r in read_tsv(f'{a.nseries}/n00_inventory/eligible_opportunities_by_block.tsv.gz'): hc[(r['haplotype'], r['host_motif'])][r['chrom']] += int(float(r['host_tract_bp_est'] or 0))
     host = {k: sum(c.values()) for k, c in hc.items()}
-    modal = {r['entry_id']: r['modal_reading'] for r in read_tsv(a.seqres)}; allc = collections.defaultdict(set); exact = collections.defaultdict(set); ne = collections.Counter()
-    for r in read_tsv(f'{a.nseries}/n00_inventory/E_copies.tsv.gz'):
-        k = r['entry_id']; allc[k].add((r['locus_id'], r['chrom']))
-        if r['sequence_reading'] == modal[k]: exact[k].add((r['locus_id'], r['chrom'])); ne[k] += 1
-    R = []
-    for e in read_tsv(f'{a.nseries}/n00_inventory/E_entries.tsv'):
-        k = e['entry_id']; m = e['host_motif']; q = modal[k]; L = len(q); key = (e['haplotype'], m); H = host[key]
-        row = dict(entry_id=k, haplotype=e['haplotype'], host_motif=m, entry_state=e['entry_state'], copies=int(e['copies_rows']), reading=q, reading_bp=L, host_tract_bp=H)
-        if int(e['copies_rows']) < 3: row['model_class'] = 'not eligible: fewer than 3 copies'; R.append(row); continue
-        d, ph = nearest(q, m); N = H / len(m) * ph; n = len({l for l, _ in exact[k]}); ch = len({c for _, c in exact[k]}); cl, g, A = classify(N, d, L, n)
-        row.update(edits_to_host=d, phases=ph, opportunity_windows=round(N, 1), copies_of_reading=ne[k], loci_observed=n, chromosomes_observed=ch, loci_entry=len({l for l, _ in allc[k]}), chromosomes_entry=len({c for _, c in allc[k]}),
+    R = []; lab = CG.label_of(a)
+    for e in CG.group_table(CG.load_copies(f'{a.nseries}/n00_inventory', a.copy_groups)):
+        m = e['host_motif']; q = e['modal']; L = len(q); key = (e['haplotype'], m); H = host[key]
+        row = dict(annotation=lab, entry_id=e['token'], haplotype=e['haplotype'], host_motif=m, entry_state=e['state'], copies=e['copies'], copies_length_ok=e['copies_length_ok'], reading=q, reading_bp=L, host_tract_bp=H)
+        if e['copies'] < 3: row['model_class'] = 'not eligible: fewer than 3 copies'; R.append(row); continue
+        d, ph = nearest(q, m); N = H / len(m) * ph; n = e['modal_loci']; cl, g, A = classify(N, d, L, n)
+        row.update(edits_to_host=d, phases=ph, opportunity_windows=round(N, 1), copies_of_reading=e['modal_copies'], loci_observed=n, chromosomes_observed=e['modal_chromosomes'], loci_entry=e['loci'], chromosomes_entry=e['chromosomes'],
                    expected_max=f'{expected(N, d, L, d / L):.4g}', log10_adjusted_max=round(A, 2) if A != '' else '', smallest_grid_rate=g, model_class=cl, chromosomes_expected_by_opportunity=round(chrom_expected(n, [v / H for v in hc[key].values()]), 2),
                    **{f'expected_e{x}': f'{expected(N, d, L, x):.4g}' for x in K.EPS_GRID}); R.append(row)
-    cols = (['entry_id', 'haplotype', 'host_motif', 'entry_state', 'copies', 'reading', 'reading_bp', 'edits_to_host', 'phases', 'host_tract_bp', 'opportunity_windows'] + [f'expected_e{x}' for x in K.EPS_GRID]
+    cols = (['annotation', 'entry_id', 'haplotype', 'host_motif', 'entry_state', 'copies', 'copies_length_ok', 'reading', 'reading_bp', 'edits_to_host', 'phases', 'host_tract_bp', 'opportunity_windows'] + [f'expected_e{x}' for x in K.EPS_GRID]
             + ['expected_max', 'log10_adjusted_max', 'smallest_grid_rate', 'model_class', 'copies_of_reading', 'loci_observed', 'chromosomes_observed', 'chromosomes_expected_by_opportunity', 'loci_entry', 'chromosomes_entry'])
     write_tsv(f'{o}/N06b_emergence.tsv', R, cols); SM = []; dc = lambda d: '0' if d == 0 else '1-2' if d <= 2 else '3-5' if d <= 5 else '6-9' if d <= 9 else '>=10'
     for G in sorted({r['haplotype'] for r in R}) + ['all']:
@@ -90,7 +87,7 @@ def n06b(a, log):
             v = [r for r in R if 'loci_observed' in r and G in ('all', r['haplotype']) and st in ('all entries', r['entry_state'])]
             for D in ('all', '0', '1-2', '3-5', '6-9', '>=10'):
                 w = [r for r in v if D in ('all', dc(r['edits_to_host']))]; c = collections.Counter(r['model_class'] for r in w); s = [r for r in w if r['loci_observed'] >= 3]
-                SM.append(dict(haplotype=G, entries_used=st, edits_to_host=D, entries=len(w), **{x: c[x] for x in CLASSES}, median_loci=float(np.median([r['loci_observed'] for r in w])) if w else '', entries_one_locus=sum(r['loci_observed'] == 1 for r in w),
+                SM.append(dict(annotation=lab, haplotype=G, entries_used=st, edits_to_host=D, entries=len(w), **{x: c[x] for x in CLASSES}, median_loci=float(np.median([r['loci_observed'] for r in w])) if w else '', entries_one_locus=sum(r['loci_observed'] == 1 for r in w),
                                entries_with_3_loci=len(s), fewer_chromosomes_than_expected=sum(r['chromosomes_observed'] < r['chromosomes_expected_by_opportunity'] - 0.5 for r in s)))
     write_tsv(f'{o}/N06b_summary.tsv', SM, list(SM[0])); CAL = calibrate_n06b(); write_tsv(f'{o}/N06b_calibration.tsv', CAL, list(CAL[0]))
     CK = [check_row('entries_all_present_once', 'all', len(R), len(R) - len({r['entry_id'] for r in R}), ''), check_row('observed_reading_found', 'all', len(R), sum(r.get('copies_of_reading') == 0 for r in R), 'every eligible reading has a copy'),
@@ -114,13 +111,13 @@ def dyad(s, loop=10):
 
 
 def entry_table(a):
-    loci = {r['entry_id']: int(r['loci']) for r in read_tsv(f'{a.nseries}/n00_inventory/E_entries.tsv')}; T = []
-    for r in read_tsv(f'{a.nseries}/n06a/N06a_entry_specificity.tsv'):
-        if r['entry_state'] != 'element': continue
-        s = r['reference_sequence']; m = r['host_motif']
-        T.append(dict(id=r['entry_id'], hap=r['haplotype'], stratum=f"{m}|{r['length_class']}", p=len(m), bin=r['length_class'], length=len(s), gc=sum(c in 'GC' for c in s) / len(s), dyad=dyad(s), complexity=float(r['linguistic_complexity']),
-                      host_register=int(len(s) % len(m) == 0), copies=int(r['copies']), loci=loci[r['entry_id']]))
-    return T
+    T = []
+    for e in CG.group_table(CG.load_copies(f'{a.nseries}/n00_inventory', a.copy_groups)):
+        if e['state'] != 'element': continue
+        s = e['ref']; m = e['host_motif']; b = length_class(len(s), BINS)
+        T.append(dict(id=e['token'], hap=e['haplotype'], stratum=f'{m}|{b}', p=len(m), bin=b, length=len(s), gc=round(sum(c in 'GC' for c in s) / len(s), 9), dyad=round(dyad(s), 9), complexity=round(linguistic_complexity(s), 9),
+                      host_register=int(len(s) % len(m) == 0), copies=e['copies'], loci=e['loci'], copies_length_ok=e['copies_length_ok']))
+    return sorted(T, key=lambda t: t['id'])
 
 
 class Design:
@@ -185,7 +182,7 @@ def n06c_calibrate(a, log):
                 R.append(dict(haplotype=hap, property=prop, kind='null' if isn else 'power', cell=cell, entries=D.n, strata=D.strata, simulations=n, calls=k, rate=k / n, lower_bound_rule=round(lo, 4) if isn else '', clearly_above_alpha=int(fl) if isn else '', power_label='' if isn else 'power >= 0.8' if k / n >= 0.8 else 'insufficient power'))
             gate[f'{hap}|{prop}'] = dict(state='NOT_ELIGIBLE' if bad else 'ELIGIBLE', failing_null_cells=bad); log(hap, prop, D.n, 'entries', gate[f'{hap}|{prop}']['state'], [x['rate'] for x in R[-6:]])
     write_tsv(f'{a.out_dir}/N06c_calibration.tsv', R, list(R[0]))
-    with open(f'{a.out_dir}/N06C_GATE.json', 'w', encoding='utf-8', newline='\n') as fh: json.dump(dict(contract=K.VERSION, gate=gate), fh, indent=1)
+    with open(f'{a.out_dir}/N06C_GATE.json', 'w', encoding='utf-8', newline='\n') as fh: json.dump(dict(contract=K.VERSION, **CG.provenance(a), gate=gate), fh, indent=1)
     return 0
 
 
@@ -194,23 +191,23 @@ def bh(p):
 
 
 def n06c(a, log):
-    T = entry_table(a); gate = json.load(open(f'{a.out_dir}/N06C_GATE.json', encoding='utf-8'))['gate']; R = []
+    T = entry_table(a); gate = json.load(open(f'{a.out_dir}/N06C_GATE.json', encoding='utf-8'))['gate']; R = []; lab = CG.label_of(a)
     pw = {(r['haplotype'], r['property']): r for r in read_tsv(f'{a.out_dir}/N06c_calibration.tsv') if r['cell'] == f'effect {K.N06C_EFFECT}'}
     for hap in sorted({t['hap'] for t in T}):
         for prop in K.N06C_PROPS:
             D = Design(T, hap, prop); g = gate[f'{hap}|{prop}']; y = np.array([t['copies'] for t in D.rows], float); r = rng_of('n06c-real', hap, prop)
-            d = dict(haplotype=hap, property=prop, state=g['state'], entries_above_chance=D.total, entries_small_strata=D.small, entries_no_variation=D.flat, entries_tested=D.n, strata=D.strata, power_at_effect=pw[(hap, prop)]['rate'], effect_for_power=K.N06C_EFFECT, power_label=pw[(hap, prop)]['power_label'])
+            d = dict(annotation=lab, haplotype=hap, property=prop, state=g['state'], entries_above_chance=D.total, entries_small_strata=D.small, entries_no_variation=D.flat, entries_tested=D.n, strata=D.strata, power_at_effect=pw[(hap, prop)]['rate'], effect_for_power=K.N06C_EFFECT, power_label=pw[(hap, prop)]['power_label'])
             if g['state'] == 'ELIGIBLE':
-                e, p = D.p(y, K.N06C_B, r); lo, hi = D.boot(y, K.N06C_BOOT, r); d.update(effect=round(e, 4), ci95_low=round(lo, 4), ci95_high=round(hi, 4), P=p, effect_loci_sensitivity=round(D.stat(np.array([t['loci'] for t in D.rows], float))[0], 4))
+                e, p = D.p(y, K.N06C_B, r); lo, hi = D.boot(y, K.N06C_BOOT, r); d.update(effect=round(e, 4), ci95_low=round(lo, 4), ci95_high=round(hi, 4), P=p, effect_loci_sensitivity=round(D.stat(np.array([t['loci'] for t in D.rows], float))[0], 4), effect_length_ok_sensitivity=round(D.stat(np.array([t['copies_length_ok'] for t in D.rows], float))[0], 4))
             R.append(d); log(hap, prop, d.get('effect'), d.get('P'))
     el = [d for d in R if 'P' in d]
     for d, q in zip(el, bh([d['P'] for d in el]) if el else []):
         d['q'] = round(float(q), 5); d['reading'] = 'association' if q <= K.ALPHA else 'no association detected' if d['power_label'] == 'power >= 0.8' else 'insufficient power'
-    write_tsv(f'{a.out_dir}/N06c_properties.tsv', R, ['haplotype', 'property', 'state', 'entries_above_chance', 'entries_small_strata', 'entries_no_variation', 'entries_tested', 'strata', 'effect', 'ci95_low', 'ci95_high', 'P', 'q', 'reading', 'effect_loci_sensitivity', 'effect_for_power', 'power_at_effect', 'power_label']); LN = []
+    write_tsv(f'{a.out_dir}/N06c_properties.tsv', R, ['annotation', 'haplotype', 'property', 'state', 'entries_above_chance', 'entries_small_strata', 'entries_no_variation', 'entries_tested', 'strata', 'effect', 'ci95_low', 'ci95_high', 'P', 'q', 'reading', 'effect_loci_sensitivity', 'effect_length_ok_sensitivity', 'effect_for_power', 'power_at_effect', 'power_label']); LN = []
     for hap in sorted({t['hap'] for t in T}):
         for b in sorted({t['bin'] for t in T}):
-            v = [t['copies'] for t in T if t['hap'] == hap and t['bin'] == b]
-            if v: LN.append(dict(haplotype=hap, length_class=b, entries=len(v), fewest_copies=min(v), median_copies=float(np.median(v)), most_copies=max(v), state='CONFOUNDED: description only'))
+            z = [t for t in T if t['hap'] == hap and t['bin'] == b]; v = [t['copies'] for t in z]
+            if v: LN.append(dict(annotation=lab, haplotype=hap, length_class=b, entries=len(v), copies=sum(v), copies_length_ok=sum(t['copies_length_ok'] for t in z), fewest_copies=min(v), median_copies=float(np.median(v)), most_copies=max(v), state='CONFOUNDED: description only'))
     write_tsv(f'{a.out_dir}/N06c_length_confounded.tsv', LN, list(LN[0])); ok = len(read_tsv(f'{a.out_dir}/N06c_properties.tsv')) == len(R) and len(read_tsv(f'{a.out_dir}/N06c_length_confounded.tsv')) == len(LN)
     CK = [check_row('entries_close', 'all', len(R), sum(d['entries_above_chance'] != d['entries_small_strata'] + d['entries_no_variation'] + d['entries_tested'] for d in R), 'above chance = small strata + no variation + tested'), check_row('files_reopened_row_counts', 'all', 2, int(not ok), '')]
     write_tsv(f'{a.out_dir}/CHECKS_n06c.tsv', CK, CHECK_COLUMNS)
@@ -219,8 +216,8 @@ def n06c(a, log):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('cmd', choices=['n06b', 'n06c-calibrate', 'n06c']); ap.add_argument('--nseries', required=True); ap.add_argument('--seqres', required=True); ap.add_argument('--out-dir', required=True)
-    a = ap.parse_args(argv); os.makedirs(a.out_dir, exist_ok=True); return {'n06b': n06b, 'n06c-calibrate': n06c_calibrate, 'n06c': n06c}[a.cmd](a, log_to(time.time()))
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('cmd', choices=['n06b', 'n06c-calibrate', 'n06c']); ap.add_argument('--nseries', required=True); ap.add_argument('--out-dir', required=True)
+    CG.add_args(ap); a = ap.parse_args(argv); CG.label_of(a); os.makedirs(a.out_dir, exist_ok=True); return {'n06b': n06b, 'n06c-calibrate': n06c_calibrate, 'n06c': n06c}[a.cmd](a, log_to(time.time()))
 
 
 if __name__ == '__main__':

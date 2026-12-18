@@ -1,5 +1,5 @@
 """test_n04_n06.py (2026-12-18): stages n04, n05, n06bc on SYNTHETIC data with PLANTED TRUTH. No genome of the project is read.
-sections (--only n04,n05,n06b,n06c; default all)
+sections (--only n04,groups,n05,n06b,n06c; default all)
 usage: python -B -P -X utf8 tests/test_n04_n06.py [--only n04]"""
 import argparse, collections, math, os, random, sys, time
 import numpy as np
@@ -47,6 +47,23 @@ if want('n04'):
     mod = [(0, 1), (2,), (3, 4), (5,)]; t = N4.test_unit(mod * 4, 'x', 199); t2 = N4.test_unit(mod * 4, 'x', 199); check('n04: planted module of 4 blocks x 4 copies is called by both tests', t['p'] <= .05 and t['p_search'] <= .05, (t['p'], t['p_search']))
     check('n04: same key, same result', t['p'] == t2['p'] and (t['cov_null'] == t2['cov_null']).all() and (t['max_null'] == t2['max_null']).all())
     check('n04: P floor and ties', N4.p_upper(1.0, np.array([1.0, .5, .5])) == 0.5 and N4.p_upper(1.0, np.zeros(999)) == 0.001)
+
+if want('groups'):
+    import tempfile
+    from n_series import copy_groups as CG, n06bc_origin_properties as N6
+    from n_series.common import scan_namespace, write_tsv
+    H = ['copy_id', 'haplotype', 'chrom', 'start0', 'end', 'strand', 'sequence_reading', 'host_motif', 'run_id', 'chain_id', 'locus_id', 'entry_id', 'entry_state', 'reference_sequence']; LONG = 'GATTCGGATTCGGATT'
+    Q = [LONG, LONG[:8], 'TTGGA', LONG]; rows = []; at = 100
+    for k, q in enumerate(Q): rows.append(dict(zip(H, [f'c{k}', 'H', 'chr1', at, at + len(q), '+', q, 'AC', 'H_AC:1', 'H_AC:1.M0', 'L1', 'E1' if k != 2 else 'E2', 'element', LONG if k != 2 else 'TTGGA']))); at += len(q) + 30
+    with tempfile.TemporaryDirectory() as d:
+        write_tsv(f'{d}/E_copies.tsv.gz', rows, H, gz=True); C = CG.load_copies(d); c = CG.chains(C)[0]; T = {x['token']: x for x in CG.group_table(C)}
+        check('groups: default = the entries of the inventory', c['tok'] == ['E1+', 'E1+', 'E2+', 'E1+'] and c['gaps'] == [30, 30, 30] and (T['E1']['copies'], T['E1']['copies_length_ok']) == (3, 2), (c, T['E1']))
+        write_tsv(f'{d}/g.tsv', [dict(copy_id=f'c{k}', group_id=g) for k, g in enumerate(('A', '', 'B', 'A'))], ['copy_id', 'group_id']); C = CG.load_copies(d, f'{d}/g.tsv'); c = CG.chains(C)[0]; T = {x['token']: x for x in CG.group_table(C)}
+        check('groups: a copy without annotation is no token and the gap spans it', c['tok'] == ['A+', 'B+', 'A+'] and c['gaps'] == [30 + 8 + 30, 30] and T['A']['copies'] == 2 and T['A']['ref'] == LONG, c)
+        write_tsv(f'{d}/bad.tsv', [dict(copy_id='c0', group_id='A')], ['copy_id', 'group_id'])
+        try: CG.load_copies(d, f'{d}/bad.tsv'); ok = False
+        except SystemExit: ok = True
+        check('groups: a table that misses copies is refused', ok); check('groups: length bins are those of the scan', tuple(scan_namespace()['LBINS']) == N6.BINS)
 
 if want('n05'):
     from n_series import n05_junctions as N5
