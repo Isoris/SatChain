@@ -2772,7 +2772,7 @@ outputs = ["{run}/n_series/n02/n02_reused_terminal.tsv", "{run}/n_series/n02/n02
            "{run}/n_series/n02/n02_pair_context.tsv", "{run}/n_series/n02/n02_composition_context.tsv", "{run}/n_series/n02/n02_chromosome_sharing.tsv", "{run}/n_series/n02/n02_chromosome_sharing_summary.tsv",
            "{run}/n_series/n02/n02_chromosome_pair_sharing.tsv", "{run}/n_series/n02/n02_te_context_summary.tsv", "{run}/n_series/n02/n02_checks.tsv", "{run}/n_series/n02/n02_null_contracts.json"]
 cmds = [["{py}", "{code}/n_series/n02/n02_context.py", "--inv", "{run}/n_series/n00_inventory", "--run", "{run}", "--out", "{run}", "--genomes", "@each:{g}",
-         "--te", "@each:{g}={s.te_joint_library}/JOINT_RUN_2026-11-28/rm_out/{g}", "--B", "999", "--seed", "20261217"]]
+         "--te", "@each:{g}={s.te_joint_library}/JOINT_RUN_2026-11-28/rm_out/{g}", "--B", "19999", "--seed", "20261217"]]
 memcap = 3000
 source = "NEW 2026-12-18 (lane WL139). TE = the joint TE library run (settings te_joint_library), context layer only; names and lengths checked against the run genome (n02_checks.tsv)"
 
@@ -2786,7 +2786,7 @@ after = ["n02_context"]
 inputs = ["{run}/n_series/n01/n01_pairs.tsv", "{run}/n_series/n01/n01_transitions.tsv", "{run}/n_series/n01/n01_compositions.tsv", "{run}/n_series/n02/n02_entry_context.tsv", "{run}/n_series/n02/n02_copy_context.tsv.gz",
           "?{run}/n_series/n01/inference/n01_pair_association.tsv.gz", "?{run}/n_series/n01/inference/n01_transition_tests.tsv", "?{run}/epath/library/E_units.tsv", "?{run}/epath/library/E_modules_tested.tsv"]
 outputs = ["{run}/n_series/graphs/nodes.tsv", "{run}/n_series/graphs/edges_cooccurrence.tsv", "{run}/n_series/graphs/edges_transition.tsv", "{run}/n_series/graphs/composition_incidence.tsv",
-           "{run}/n_series/graphs/edges_context.tsv", "{run}/n_series/graphs/graph_inventory.tsv", "{run}/n_series/graphs/L2_cooccurrence.graphml", "{run}/n_series/graphs/L3_transition.graphml",
+           "{run}/n_series/graphs/edges_context.tsv", "{run}/n_series/graphs/edge_definitions.tsv", "{run}/n_series/graphs/graph_inventory.tsv", "{run}/n_series/graphs/L2_cooccurrence.graphml", "{run}/n_series/graphs/L3_transition.graphml",
            "{run}/n_series/graphs/L4_composition.graphml", "{run}/n_series/graphs/L5_context.graphml", "{run}/n_series/graphs/layout_manifest.json"]
 cmds = [["{py}", "{code}/n_series/graphs/net_graphs.py", "--inv", "{run}/n_series/n00_inventory", "--run", "{run}", "--out", "{run}", "--genomes", "@each:{g}"]]
 memcap = 2500

@@ -87,7 +87,7 @@ def test_planted():
     q = NC.bh(R['p_upper'].tolist()); others = sum(1 for j, x in enumerate(q) if x <= 0.05 and j != k)
     claim('NET04', 'A planted association is recovered: entries 0 and 1 together in 25 extra blocks of a 300 x 25 independent table are called by the max-T rule (FWER 0.05, search replayed over all pairs)',
           'unit: pair_association (curveball, serial Besag-Clifford), B 999', R['p_maxT'][k] <= 0.05 and int((R['p_maxT'] <= 0.05).sum()) - 1 <= 1,
-          f'planted pair: obs {R["obs"][k]}, null mean {R["null_mean"][k]:.1f}, P {R["p_upper"][k]:.4f}, q {q[k]:.4f}, max-T P {R["p_maxT"][k]:.4f}; other pairs called by max-T {int((R["p_maxT"] <= 0.05).sum()) - 1} of {len(q) - 1}; BH on the MC P called {others + (q[k] <= 0.05)} (floor 1/(B+1) above alpha/m: why max-T is the call rule)')
+          f'planted pair: obs {R["obs"][k]}, null mean {R["null_mean"][k]:.1f}, P {R["p_upper"][k]:.4f}, q {q[k]:.4f}, max-T P {R["p_maxT"][k]:.4f}; other pairs called by max-T {int((R["p_maxT"] <= 0.05).sum()) - 1} of {len(q) - 1}; BH on the MC P called {others + (q[k] <= 0.05)} (floor 1/(B+1) above alpha/m: why max-T is the call rule); with the first pass criterion (BH q <= 0.05) this claim FAILED; call rule and criterion were both changed to max-T on 2026-12-18, before any real-data result')
     # planted transition
     rng = random.Random(9); segs = []
     for _ in range(150):
@@ -98,7 +98,7 @@ def test_planted():
     p = K.mc_p(obs, null); q = NC.bh(p.tolist()); j = codes.index(2 * 8 + 5)
     lam = K.expected_transitions(segs, 8)[[c // 8 for c in codes], [c % 8 for c in codes]]; pm = K.maxT_p(K.poisson_T(obs, lam), K.poisson_T(null, lam[None, :]))
     claim('NET05', 'A planted directed transition 2 -> 5 (40 % of 150 segments) is recovered against the segment-multiset permutation null',
-          'unit: segment_perm_null, B 999, max-T over the 56 directed pairs', pm[j] <= 0.05 and int((pm <= 0.05).sum()) - 1 <= 1, f'obs {obs[j]}, null mean {null[:, j].mean():.1f}, P {p[j]:.4f}, max-T P {pm[j]:.4f}, BH q {q[j]:.4f}; other max-T calls {int((pm <= 0.05).sum()) - 1}')
+          'unit: segment_perm_null, B 999, max-T over the 56 directed pairs', pm[j] <= 0.05 and int((pm <= 0.05).sum()) - 1 <= 1, f'obs {obs[j]}, null mean {null[:, j].mean():.1f}, P {p[j]:.4f}, max-T P {pm[j]:.4f}, BH q {q[j]:.4f}; other max-T calls {int((pm <= 0.05).sum()) - 1}; with the first pass criterion (BH q <= 0.05) this claim FAILED, criterion changed with the call rule on 2026-12-18')
 
 
 def test_null_uniform():
@@ -126,7 +126,40 @@ def test_null_uniform():
           f'transition {{{", ".join(f"{a}: {v:.3f}" for a, v in rt.items())}}} (n {len(pt)})')
 
 
+def test_fwer():
+    """family-wise error of the CALL RULE on null-only tables, upper and lower tail, pairs and transitions"""
+    rng = random.Random(77); up = lo = bh = tu = tl = tb = 0; n = 100
+    for r in range(n):
+        cur = synthetic_table(1000 + r, units=80, ents=10); K.curveball_trades(cur, 4000, rng)
+        occ = collections.Counter(i for x in cur for i in x); el = sorted(i for i in occ if occ[i] >= 5); R = K.pair_association(cur, 10, el, B=199, seed=r)
+        up += bool((R['p_maxT'] <= 0.05).any()); lo += bool((R['p_maxT_lower'] <= 0.05).any()); bh += min(NC.bh(R['p_upper'].tolist())) <= 0.05
+        segs = [np.array(rng.choices(range(6), k=rng.randint(2, 8))) for _ in range(60)]; codes = [a * 6 + b for a in range(6) for b in range(6) if a != b]
+        obs, null = K.segment_perm_null(segs, 6, codes, B=199, seed=r); lam = K.expected_transitions(segs, 6)[[c // 6 for c in codes], [c % 6 for c in codes]]
+        tu += bool((K.maxT_p(K.poisson_T(obs, lam), K.null_max(null, lam, K.poisson_T)) <= 0.05).any())
+        tl += bool((K.maxT_p(K.poisson_Tlow(obs, lam), K.null_max(null, lam, K.poisson_Tlow)) <= 0.05).any()); tb += min(NC.bh(K.mc_p(obs, null).tolist())) <= 0.05
+        if r == 0: same = np.array_equal(K.null_max(null, lam, K.poisson_T, 7)[:, 0], K.poisson_T(null, lam[None, :]).max(axis=1))
+    lim = 0.05 + 3 * np.sqrt(0.05 * 0.95 / n)
+    claim('NET11', 'The max-T call rule keeps the family-wise error: null-only families with >= 1 call are at most 0.05 + 3 SE, each tail, pairs and transitions',
+          f'unit: {n} tables drawn from the curveball null (80 x 10) and {n} segment sets, B 199', same and all(x / n <= lim for x in (up, lo, tu, tl)),
+          f'families with a call of {n}: pairs upper {up}, lower {lo} (BH on the same P, upper: {bh}); transitions upper {tu}, lower {tl} (BH upper: {tb}); limit {lim:.3f}')
+
+
 # ------------------------------------------------------------------------------------------------------------ real outputs
+def test_resume(inv):
+    """n01_inference: uninterrupted run against a run with half of its checkpoints removed and one damaged (small strata of the real inventory, B 99)"""
+    import n01_inference as I
+    strata = {('Gar', 'ACACT'), ('Gar', 'ACC'), ('Mac', 'ACT'), ('Mac', 'AACCCT')}; msg = []
+    with tempfile.TemporaryDirectory() as d:
+        a, b = f'{d}/a', f'{d}/b'; I.build(inv, a, 99, 49, log=lambda *x: None, strata=strata)
+        os.makedirs(b + '/_checkpoint'); fs = sorted(os.listdir(a + '/_checkpoint'))
+        for f in fs[::2]: open(f'{b}/_checkpoint/{f}', 'wb').write(open(f'{a}/_checkpoint/{f}', 'rb').read())
+        bad = f'{b}/_checkpoint/{fs[0]}'; x = open(bad, 'rb').read(); open(bad, 'wb').write(x[:len(x) // 2])
+        I.build(inv, b, 99, 49, log=msg.append, strata=strata)
+        out = sorted(f for f in os.listdir(a) if f.endswith(('.tsv', '.gz', '.json'))); diff = [f for f in out if open(f'{a}/{f}', 'rb').read() != open(f'{b}/{f}', 'rb').read()]
+    claim('NET12', 'A resumed inference run equals an uninterrupted one: every output file is byte-identical; a damaged checkpoint is recomputed, not used',
+          'real inventory, 4 small strata, B 99 / 49: half of the family checkpoints kept, one of them truncated', len(out) == 9 and not diff, f'{len(out)} files, different {diff}; {msg[-1].split(";")[0]}')
+
+
 def test_real(root):
     import networkx as nx
     g = os.path.join(root, 'n_series', 'graphs'); n1 = os.path.join(root, 'n_series', 'n01')
@@ -188,10 +221,11 @@ def write_claims(path):
 
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('--real', default=''); ap.add_argument('--no-write', action='store_true'); ap.add_argument('--only', default='')
+    ap = argparse.ArgumentParser(); ap.add_argument('--real', default=''); ap.add_argument('--inv', default='', help='canonical inventory folder: adds the resume check'); ap.add_argument('--no-write', action='store_true'); ap.add_argument('--only', default='')
     A = ap.parse_args()
-    for t in (test_mini, test_margins, test_euler_uniform, test_planted, test_null_uniform):
+    for t in (test_mini, test_margins, test_euler_uniform, test_planted, test_null_uniform, test_fwer):
         if not A.only or t.__name__ in A.only.split(','): t()
+    if A.inv: test_resume(A.inv)
     if A.real: test_real(A.real)
     if not A.no_write: write_claims(os.path.join(ROOT, 'tests', 'CLAIMS_RESULTS.tsv'))
     sys.exit(1 if any(r['result'] == 'FAIL' for r in ROWS) else 0)

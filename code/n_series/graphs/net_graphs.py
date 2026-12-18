@@ -23,8 +23,16 @@ from net_common import read_tsv, write_tsv, write_json, fnum, manifest_hash, inv
 
 SUB = 'n_series/graphs'
 METHOD = 'net_graphs.py 2026-12-18 (branch n-series-net-2026-12-17)'
-EDGE_COLS = ['layer', 'edge_id', 'source', 'target', 'directed', 'haplotype', 'host_motif', 'weight', 'weight_definition', 'denominator_id', 'denominator_value',
-             'expected', 'expected_definition', 'null_id', 'p', 'q', 'test_family', 'call', 'method_version', 'input_hash']
+EDGE_COLS = ['layer', 'edge_id', 'source', 'target', 'haplotype', 'host_motif', 'weight', 'denominator_value', 'expected', 'null_id', 'p', 'q', 'test_family', 'call']
+CONST = ('directed', 'weight_definition', 'denominator_id', 'expected_definition', 'method_version', 'input_hash')     # one value per layer: edge_definitions.tsv + GraphML graph attributes
+
+
+def lift(edges, defs):
+    """take the attributes that are constant in a layer off its edges (file size) and keep them once in defs[layer]"""
+    for e in edges:
+        for c in CONST:
+            v = e.pop(c, '')
+            if v != '': assert defs[e['layer']].setdefault(c, v) == v, (e['layer'], c)
 
 
 def sig_id(G, m, sig): return f'comp:{G}:{m}:' + hashlib.sha1(sig.encode()).hexdigest()[:12]
@@ -33,7 +41,8 @@ def sig_id(G, m, sig): return f'comp:{G}:{m}:' + hashlib.sha1(sig.encode()).hexd
 def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
     n1 = f'{out}/n_series/n01'; n2 = f'{out}/n_series/n02'; o = f'{out}/{SUB}'
     ins = [f'{n1}/n01_singles.tsv', f'{n1}/n01_pairs.tsv', f'{n1}/n01_transitions.tsv', f'{n1}/n01_compositions.tsv', f'{n2}/n02_entry_context.tsv', f'{n2}/n02_copy_context.tsv.gz']
-    h, _ = manifest_hash(ins + inventory_paths(inv)); nodes = {}; inv_rows = []
+    ins += [x for x in (f'{n1}/inference/n01_pair_association.tsv.gz', f'{n1}/inference/n01_transition_tests.tsv') if os.path.exists(x)]
+    h, _ = manifest_hash(ins + inventory_paths(inv)); nodes = {}; inv_rows = []; defs = collections.defaultdict(dict)
 
     def node(nid, ntype, **kw):
         if nid not in nodes: nodes[nid] = dict(node_id=nid, node_type=ntype, **kw)
@@ -58,14 +67,14 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
         e2.append(dict(layer='L2_cooccurrence', edge_id=f'L2|{a}|{b}', source=a, target=b, directed='no', haplotype=r['haplotype'], host_motif=r['host_motif'],
                        weight=int(r['blocks_both']), weight_definition='blocks holding both entries (binary presence per block; copy multiplicity separate)',
                        denominator_id='D_blocks_E (blocks of the stratum with >= 1 E copy)', denominator_value=r['denominator_blocks'],
-                       expected=t.get('expected_null', ''), expected_definition='mean of the curveball null (N01A_CURVEBALL_v1, fixed block sizes and occupancies)' if t else '',
+                       expected=t.get('expected_null', ''), expected_definition='mean of the curveball null (N01A_CURVEBALL_v1, fixed block sizes and occupancies); empty = pair not tested',
                        null_id='N01A_CURVEBALL_v1' if t else '', p=t.get('p_upper', ''), q=t.get('q_upper', ''), test_family=f'{r["haplotype"]}|{r["host_motif"]}|block|pair' if t else '',
                        call=t.get('call', 'not in a test family (rare or below-chance entry)'), method_version=METHOD, input_hash=h,
                        blocks_a=r['blocks_a'], blocks_b=r['blocks_b'], expected_hg_marginal=r['expected_hg'], obs_over_exp_hg=r['obs_over_exp'], hg_p_upper_unadjusted=r['hg_p_upper'],
                        p_lower=t.get('p_lower', ''), q_lower=t.get('q_lower', ''), p_maxT_search_replay=t.get('p_maxT_search_replay', ''), power_half_shared=t.get('power_half_shared', ''),
                        jaccard=r['jaccard'], loci_both=r['loci_both'], denominator_loci=r['denominator_loci'], chains_both=r['chains_both'],
                        copy_pairs_multiplicity=r['copy_pairs_multiplicity'], example_blocks=r['example_blocks']))
-    e2.sort(key=lambda x: x['edge_id'])
+    e2.sort(key=lambda x: x['edge_id']); lift(e2, defs)
     write_tsv(f'{o}/edges_cooccurrence.tsv', e2, list(e2[0]), [f'{METHOD}; L2; input manifest {h}; one row per unordered pair with >= 1 shared block; pairs never together are counted in n01_denominators (D_pairs_zero), not listed'])
 
     # ------------------------------------------------------------------ L3 transitions
@@ -86,7 +95,7 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
                        obs_over_exp=r['obs_over_exp'], chains=r['chains'], blocks=r['blocks'], loci=r['loci'], gap_bp_median=r['gap_bp_median'], gap_bp_q1=r['gap_bp_q1'],
                        gap_bp_q3=r['gap_bp_q3'], gap_bp_min=r['gap_bp_min'], gap_bp_max=r['gap_bp_max'], strand_plus=r['strand_plus'], strand_minus=r['strand_minus'],
                        p_lower=t.get('p_lower', ''), q_lower=t.get('q_lower', ''), p_maxT_search_replay=t.get('p_maxT_search_replay', '')))
-    e3.sort(key=lambda x: x['edge_id'])
+    e3.sort(key=lambda x: x['edge_id']); lift(e3, defs)
     write_tsv(f'{o}/edges_transition.tsv', e3, list(e3[0]), [f'{METHOD}; L3; mixed-orientation copies and strand switches are not transitions (n01_transition_links.tsv)'])
 
     # ------------------------------------------------------------------ L4 compositions + modules
@@ -121,7 +130,7 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
                        call=f'module recurrence SUPPORTED in {k["rec_SUPPORTED"]} blocks (e_measures E_MODREC_v1, as written by the run; not retested here)', method_version=METHOD, input_hash=h))
     mcols = sorted({c for r in mm for c in r}, key=lambda c: (c not in ('module_unit', 'entry_id', 'E_library_id', 'haplotype', 'host_motif', 'library_status', 'blocks_listed'), c))
     if mm: write_tsv(f'{o}/module_membership.tsv', mm, mcols, [f'{METHOD}; source {up}; statuses copied from the run (e_library / e_measures), not recomputed'])
-    e4.sort(key=lambda x: (x['layer'], x['edge_id']))
+    e4.sort(key=lambda x: (x['layer'], x['edge_id'])); lift(e4, defs)
     write_tsv(f'{o}/composition_incidence.tsv', e4, EDGE_COLS, [f'{METHOD}; L4; bipartite incidence (hyperedges): a composition node is NOT a physical module; projected cliques are not drawn'])
 
     # ------------------------------------------------------------------ L5 context
@@ -141,6 +150,8 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
                            denominator_id='copies of the entry', denominator_value=tot[e], null_id='', expected='',
                            call='context only (TE: joint TE run, never used to call a copy)' if lay == 'L5_te' else 'descriptive (placement tests: n02_entry_context.tsv)',
                            method_version=METHOD, input_hash=h, **ex))
+    lift(e5, defs)
+    write_tsv(f'{o}/edge_definitions.tsv', [dict(layer=k, **v) for k, v in sorted(defs.items())], ['layer'] + list(CONST), ['attributes that hold for every edge of a layer'])
     write_tsv(f'{o}/edges_context.tsv', e5, EDGE_COLS + ['blocks'], [f'{METHOD}; L5; no bp distance across chromosomes; label and position redraws are in n02_entry_context.tsv'])
 
     # ------------------------------------------------------------------ nodes, GraphML, inventory
@@ -148,12 +159,14 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
     write_tsv(f'{o}/nodes.tsv', sorted(nodes.values(), key=lambda x: (x['node_type'], x['node_id'])), ncols, [f'{METHOD}; node ids: entries bare, other types prefixed'])
     import networkx as nx
     for name, edges, directed in (('L2_cooccurrence', e2, False), ('L3_transition', e3, True), ('L4_composition', e4, True), ('L5_context', e5, True)):
-        g = nx.DiGraph() if directed else nx.Graph(); g.graph.update(layer=name, method=METHOD, input_hash=h)
+        g = nx.DiGraph() if directed else nx.Graph(); g.graph.update(layer=name)
+        for k, v in defs.items():
+            if k == name or (name[:2] in ('L4', 'L5') and k[:2] == name[:2]): g.graph.update({f'{k}.{a}': b for a, b in v.items()})
         used = {x for ed in edges for x in (ed['source'], ed['target'])}
         if name in ('L2_cooccurrence', 'L3_transition'): used |= {k for k, v in nodes.items() if v['node_type'] == 'entry'}     # isolates stay explicit
         for k in sorted(used): g.add_node(k, **{a: str(v) for a, v in nodes[k].items() if a != 'node_id'})
         for ed in edges:
-            g.add_edge(ed['source'], ed['target'], **{a: (float(v) if a == 'weight' else str(v)) for a, v in ed.items() if a not in ('source', 'target')})
+            g.add_edge(ed['source'], ed['target'], **{a: (float(v) if a == 'weight' else str(v)) for a, v in ed.items() if a not in ('source', 'target', 'edge_id')})
         nx.write_graphml(g, f'{o}/{name}.graphml')
         for G in genomes:
             sub = g.subgraph([k for k in g.nodes if nodes[k].get('haplotype') == G]); und = sub.to_undirected() if directed else sub
@@ -163,7 +176,7 @@ def build(inv, run, out, genomes, seed=20261217, figures=True, log=print):
                                  self_loops=nx.number_of_selfloops(sub), metric_status='descriptive only (no community / clustering test run)'))
     write_tsv(f'{o}/graph_inventory.tsv', inv_rows, list(inv_rows[0]), [f'{METHOD}; input manifest {h}'])
     man = dict(method=METHOD, input_manifest_hash=h, seed=seed, layout='networkx spring_layout, seed above, k = 1 / sqrt(n)',
-               display_filters={'L2': 'stratum AC of each genome; edges called associated (q_upper <= 0.05); if none, the 60 heaviest edges; nodes = their endpoints',
+               display_filters={'L2': 'stratum AC of each genome; edges called associated (max-T P <= 0.05); if none, the 60 heaviest edges; nodes = their endpoints',
                                 'L3': 'stratum AC; non-self edges called enriched, else the 60 heaviest; self-transitions listed in the table only',
                                 'L4': 'the 25 most frequent compositions with >= 2 entries per genome (bar chart, not a network)',
                                 'L5': 'the 40 entries with most copies per genome x chromosomes (copy share), the chromosome-sharing map',
@@ -189,17 +202,18 @@ def draw(o, run, inv, genomes, e2, e3, nodes, seed, log):
         how = f'{len(sel)} edges called {called_word.split(" ")[0]}'
         if not sel:
             sel = sorted([e for e in edges if e['host_motif'] == 'AC' and e['source'] != e['target']], key=lambda e: -e['weight'])[:60]; how = 'none called: the 60 heaviest edges (counts, no test)'
-        sel = sorted(sel, key=lambda e: -e['weight'])[:120]
+        nall = len(sel); sel = sorted(sel, key=lambda e: (-e['weight'], e['edge_id']))[:120]
+        if nall > 120: how += ', the 120 heaviest drawn'
         g = nx.DiGraph() if directed else nx.Graph()
         for e in sel: g.add_edge(e['source'], e['target'], w=e['weight'])
         if not g.number_of_nodes(): ax.set_axis_off(); ax.set_title(title + '\n(no edge)'); return
         pos = nx.spring_layout(g, seed=seed, k=1 / np.sqrt(g.number_of_nodes()))
         sz = [12 + 3 * np.sqrt(float(nodes[n]['copies'])) for n in g.nodes]; ws = np.array([g.edges[e]['w'] for e in g.edges], dtype=float)
-        nx.draw_networkx_edges(g, pos, ax=ax, width=0.3 + 1.7 * ws / ws.max(), edge_color=COL['grey'], alpha=0.8, arrows=directed, arrowsize=4, node_size=sz)
+        nx.draw_networkx_edges(g, pos, ax=ax, width=0.3 + 1.7 * ws / ws.max(), edge_color=COL['grey'], alpha=0.8, node_size=sz, **(dict(arrows=True, arrowsize=4) if directed else {}))
         nx.draw_networkx_nodes(g, pos, ax=ax, node_size=sz, node_color=COL['blue'], edgecolors='white', linewidths=0.4)
         top = sorted(g.nodes, key=lambda n: -float(nodes[n]['copies']))[:8]
         nx.draw_networkx_labels(g, pos, {n: n.split('_')[-1] for n in top}, ax=ax, font_size=5, font_color=COL['text'])
-        ax.set_title(f'{title}\n{how}; node area = copies, width = count', fontsize=7); ax.set_axis_off()
+        ax.set_title(f'{title}\n{how}\nnode area = copies, edge width = count; labels = 8 entries with most copies', fontsize=6); ax.set_axis_off()
 
     for lay, edges, directed, word, title in (('L2', e2, False, 'associated (called)', 'co-occurrence in blocks'), ('L3', e3, True, 'enriched (called)', 'directed transitions')):
         fig, axs = plt.subplots(1, len(genomes), figsize=(7.2, 3.8))

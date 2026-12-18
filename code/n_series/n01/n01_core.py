@@ -294,6 +294,13 @@ def poisson_Tlow(c, lam):
     return -poisson.logcdf(c, np.maximum(np.broadcast_to(lam, c.shape), 1e-9)) / math.log(10)
 
 
+def null_max(null, lam, score, chunk=100):
+    """largest score of every null table over its tests, as a (B, 1) array for maxT_p / maxT_crit; by chunks of tables (RAM: the full
+    B x family score matrix of the largest strata is several hundred MB per copy). The values equal score(null, lam).max(axis=1)"""
+    if not null.shape[1]: return np.zeros((null.shape[0], 0))
+    return np.concatenate([score(null[i:i + chunk], lam[None, :]).max(axis=1) for i in range(0, null.shape[0], chunk)])[:, None]
+
+
 def maxT_crit(Tnull, alpha=0.05):
     """critical score of the single-step max-T rule: the (1 - alpha) quantile of the largest null score per table"""
     return float(np.quantile(Tnull.max(axis=1), 1 - alpha, method='higher')) if Tnull.size else np.inf
