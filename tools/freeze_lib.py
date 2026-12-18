@@ -474,7 +474,11 @@ def find_freeze(run_root, explicit=None):
 
 # ------------------------------------------------------------------------------------------------------------------ run receipt
 RECEIPT_COLS = ['run_id', 'stage', 'unit', 'runner', 'gate', 'exit_state', 'exit_code', 'started', 'wall_seconds', 'n_inputs', 'inputs_bytes', 'inputs_sha256',
-                'n_outputs', 'outputs_bytes', 'outputs_sha256', 'seconds_per_input_mb', 'evidence_status_counts', 'fingerprint', 'freeze_id', 'note']
+                'n_outputs', 'outputs_bytes', 'outputs_sha256', 'seconds_per_input_mb', 'evidence_status_counts', 'fingerprint', 'freeze_id', 'note', 'command_seconds', 'cpu_seconds', 'cores_used', 'peak_rss_mb']
+SCRIPTS_COLS = ['run_id', 'stage', 'unit', 'command_no', 'script', 'role', 'processes', 'wall_seconds', 'cpu_seconds', 'cpu_user_seconds', 'cpu_system_seconds', 'cores_used', 'peak_rss_mb', 'read_mb', 'write_mb',
+                'exit_code', 'samples', 'cpu_source', 'script_path', 'script_sha256']      # rows of code/proc_profile.py
+PIN_COLS = ['path', 'sha256_lf', 'lines', 'kind']
+PIN_DIRS = ('code', 'tools', 'tests', 'benchmarks', 'dag', 'docs', 'figures'); PIN_EXT = {'.py': 'python', '.sh': 'shell', '.bash': 'shell', '.ps1': 'shell', '.r': 'R', '.pl': 'perl', '.awk': 'awk', '.toml': 'stage list'}
 FILES_COLS = ['run_id', 'stage', 'unit', 'role', 'path', 'state', 'size', 'sha256']
 HASHED_STATES = ('DONE', 'FAILED', 'OUTPUT_ABSENT')
 
@@ -496,18 +500,74 @@ def evidence_counts(paths, max_bytes=50 << 20):
     return ';'.join(f'{k}={c[k]}' for k in EVIDENCE_VOCAB if k in c)
 
 
+def unit_totals(rows):
+    """totals of the commands of one unit (rows of code/proc_profile.py); a value that was not measured for every command is blank"""
+    c = [r for r in rows if r['role'] == 'total']
+    if not c: return {}
+    add = lambda k: round(sum(float(r[k]) for r in c), 2) if all(r[k] != '' for r in c) else ''
+    w, u = add('wall_seconds'), add('cpu_seconds'); m = [r['peak_rss_mb'] for r in c]
+    return dict(command_seconds=w, cpu_seconds=u, cores_used=round(u / w, 2) if u != '' and w else '', peak_rss_mb=max(map(float, m)) if '' not in m else '')
+
+
+def package_versions(names=('numpy', 'pandas', 'scipy', 'edlib', 'psutil', 'matplotlib', 'networkx', 'scikit-learn')):
+    from importlib import metadata
+    out = dict(python=platform.python_version())
+    for n in names:
+        try: out[n] = metadata.version(n)
+        except metadata.PackageNotFoundError: out[n] = 'absent'
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------ script pins
+def sha_lf(p):
+    """(sha256, lines) of a text file with LF line ends: the same for a Windows and a Linux checkout"""
+    with open(p, 'rb') as fh: b = fh.read().replace(b'\r\n', b'\n')
+    return hashlib.sha256(b).hexdigest(), b.count(b'\n')
+
+
+def pin_rows(root):
+    """path -> (sha256, lines, kind) of every script of the tree"""
+    out = {}
+    for d in PIN_DIRS:
+        for dp, dn, fn in os.walk(os.path.join(root, d)):
+            dn[:] = sorted(x for x in dn if x not in SKIP_DIRS)
+            for f in fn:
+                k = PIN_EXT.get(os.path.splitext(f)[1].lower())
+                if k: p = os.path.join(dp, f); out[os.path.relpath(p, root).replace('\\', '/')] = (*sha_lf(p), k)
+    return out
+
+
+def pins_path(root): return os.path.join(root, 'docs', 'SCRIPT_PINS.tsv')
+
+
+def pins_write(root):
+    r = pin_rows(root)
+    with open(pins_path(root), 'w', encoding='utf-8', newline='\n') as fh: fh.write('\t'.join(PIN_COLS) + '\n' + ''.join(f'{k}\t{h}\t{n}\t{c}\n' for k, (h, n, c) in sorted(r.items())))
+    return len(r)
+
+
+def pins_check(root):
+    """-> dict(state EQUAL | DIFFERENT | NO_PIN_FILE, n, sha256 of the pin file, differences [(CHANGED | ADDED | REMOVED, path)])"""
+    p = pins_path(root)
+    if not os.path.isfile(p): return dict(state='NO_PIN_FILE', n=0, pin_file_sha256='', differences=[])
+    with open(p, encoding='utf-8', newline='') as fh: old = {r['path']: r['sha256_lf'] for r in csv.DictReader(fh, delimiter='\t')}
+    new = {k: v[0] for k, v in pin_rows(root).items()}
+    d = [('CHANGED', k) for k in sorted(old) if k in new and old[k] != new[k]] + [('ADDED', k) for k in sorted(new) if k not in old] + [('REMOVED', k) for k in sorted(old) if k not in new]
+    return dict(state='DIFFERENT' if d else 'EQUAL', n=len(old), pin_file_sha256=sha_lf(p)[0], differences=d)
+
+
 class Receipt:
     """the receipt of one `run` call, written as the run goes (a stopped run keeps its rows)"""
     def __init__(self, run_root, argv, freeze_id='', hash_files=True, root=None, genomes_toml=''):
         self.dir = os.path.join(run_root, 'logs', 'receipts'); os.makedirs(self.dir, exist_ok=True)
         rid = datetime.datetime.now().strftime('%Y%m%d_%H%M%S'); k = 1; self.run_id = rid
         while os.path.exists(os.path.join(self.dir, f'RUN_RECEIPT_{self.run_id}.tsv')): k += 1; self.run_id = f'{rid}_{k}'
-        self.path = os.path.join(self.dir, f'RUN_RECEIPT_{self.run_id}.tsv'); self.files = self.path[:-4] + '_files.tsv'
+        self.path = os.path.join(self.dir, f'RUN_RECEIPT_{self.run_id}.tsv'); self.files = self.path[:-4] + '_files.tsv'; self.scripts = self.path[:-4] + '_scripts.tsv'
         self.freeze_id = freeze_id; self.hash = hash_files; self.rows = []; self.lock = threading.Lock(); self.t0 = time.time()
         self.cache = HashCache(os.path.join(self.dir, 'hash_cache.json'))
         self.meta = dict(run_id=self.run_id, started=now(), command=' '.join(argv), run_root=run_root.replace('\\', '/'), genomes_toml=str(genomes_toml).replace('\\', '/'),
                          freeze_id=freeze_id or 'NOT_FROZEN', files_hashed=bool(hash_files), git_head=git_head(root) if root else '')
-        for p, cols in ((self.path, RECEIPT_COLS), (self.files, FILES_COLS)):
+        for p, cols in ((self.path, RECEIPT_COLS), (self.files, FILES_COLS), (self.scripts, SCRIPTS_COLS)):
             with open(p, 'w', encoding='utf-8', newline='\n') as fh: fh.write('\t'.join(cols) + '\n')
 
     def _entry(self, p):
@@ -522,10 +582,14 @@ class Receipt:
         dig = hashlib.sha256(canon([[e[0], e[1], e[3] or e[2]] for e in ent]).encode()).hexdigest() if ent else ''
         return ent, nb, dig
 
-    def unit(self, s, u, state, rc, t0, ins=(), outs=(), fp='', note=''):
+    def unit(self, s, u, state, rc, t0, ins=(), outs=(), fp='', note='', scripts=()):
         wall = time.time() - t0; r = dict.fromkeys(RECEIPT_COLS, '')
         r.update(run_id=self.run_id, stage=s['id'], unit=u, runner=s['runner'], gate='yes' if s['gate'] else '', exit_state=state, exit_code=rc,
                  started=datetime.datetime.fromtimestamp(t0).strftime('%Y-%m-%d %H:%M:%S'), wall_seconds=round(wall, 2), fingerprint=fp, freeze_id=self.freeze_id or 'NOT_FROZEN', note=note)
+        r.update(unit_totals(scripts)); srows = []
+        for x in scripts:      # one row per command and per script of it, with the hash of the script that ran
+            p = x['script_path']; m = re.match(r'^/mnt/([a-z])/(.*)$', p); p = f'{m.group(1)}:/{m.group(2)}' if m else p
+            y = dict(x, run_id=self.run_id, stage=s['id'], unit=u, script_sha256=sha_lf(p)[0] if p and os.path.isfile(p) else ''); srows.append([y[c] for c in SCRIPTS_COLS])
         lines = []
         if state in HASHED_STATES:
             ei, bi, di = self._side(ins); eo, bo, do = self._side(outs)
@@ -535,6 +599,9 @@ class Receipt:
         with self.lock:
             self.rows.append(r)
             with open(self.path, 'a', encoding='utf-8', newline='\n') as fh: fh.write('\t'.join(str(r[c]) for c in RECEIPT_COLS) + '\n')
+            if srows:
+                with open(self.scripts, 'a', encoding='utf-8', newline='\n') as fh:
+                    for l in srows: fh.write('\t'.join(str(v) for v in l) + '\n')
             if lines:
                 with open(self.files, 'a', encoding='utf-8', newline='\n') as fh:
                     for l in lines: fh.write('\t'.join(str(x) for x in l) + '\n')
@@ -550,11 +617,17 @@ class Receipt:
         self.meta['not_run_tsv'] = p.replace('\\', '/'); self.meta['not_run'] = len(rows)
         return p
 
+    def _cpu(self, rs):
+        """CPU seconds, cores used and peak memory of a stage; CPU is blank when one of its units was not measured"""
+        m = [r for r in rs if r['exit_state'] in HASHED_STATES]; pk = [r['peak_rss_mb'] for r in m if r['peak_rss_mb'] != '']
+        if not m or any(r['cpu_seconds'] == '' for r in m): return '', '', max(pk, default='')
+        c, w = sum(r['cpu_seconds'] for r in m), sum(r['command_seconds'] for r in m); return round(c, 2), round(c / w, 2) if w else '', max(pk, default='')
+
     def close(self, rc):
         by = {}
         for r in self.rows: by.setdefault(r['stage'], []).append(r)
         with open(self.path[:-4] + '_stages.tsv', 'w', encoding='utf-8', newline='\n') as fh:
-            fh.write('run_id\tstage\tn_units\texit_states\twall_seconds_total\tseconds_per_unit_mean\tseconds_per_unit_min\tseconds_per_unit_max\tevidence_status_counts\n')
+            fh.write('run_id\tstage\tn_units\texit_states\twall_seconds_total\tseconds_per_unit_mean\tseconds_per_unit_min\tseconds_per_unit_max\tevidence_status_counts\tcpu_seconds_total\tcores_used\tpeak_rss_mb\n')
             for sid, rs in by.items():
                 done = [float(r['wall_seconds']) for r in rs if r['exit_state'] == 'DONE']
                 st = {}
@@ -565,7 +638,7 @@ class Receipt:
                         k, v = kv.split('='); ev[k] = ev.get(k, 0) + int(v)
                 fh.write('\t'.join(map(str, [self.run_id, sid, len(rs), ';'.join(f'{k}={v}' for k, v in sorted(st.items())), round(sum(float(r['wall_seconds']) for r in rs), 2),
                                              round(sum(done) / len(done), 2) if done else '', round(min(done), 2) if done else '', round(max(done), 2) if done else '',
-                                             ';'.join(f'{k}={ev[k]}' for k in EVIDENCE_VOCAB if k in ev)])) + '\n')
+                                             ';'.join(f'{k}={ev[k]}' for k in EVIDENCE_VOCAB if k in ev), *self._cpu(rs)])) + '\n')
         st = {}
         for r in self.rows: st[r['exit_state']] = st.get(r['exit_state'], 0) + 1
         self.meta.update(finished=now(), exit_code=rc, wall_seconds=round(time.time() - self.t0, 1), units=len(self.rows), exit_states=st,

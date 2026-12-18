@@ -389,6 +389,14 @@ ANC = {}          # stage id -> ids of its upstream stages
 _FREEZE = []
 
 
+def proc_profile():
+    """code/proc_profile.py, or None when the tree has none (a toy tree of a test): the stage then runs unmeasured"""
+    if not os.path.isfile(os.path.join(HERE, 'proc_profile.py')): return None
+    if HERE not in sys.path: sys.path.insert(0, HERE)
+    import proc_profile as PP
+    return PP
+
+
 def freeze_lib():
     """tools/freeze_lib.py (fingerprint v2, freeze manifest, guard, run receipt, readiness), loaded on first use without touching sys.path"""
     if not _FREEZE:
@@ -514,6 +522,9 @@ def cmd_run(ctx, stages, args):
             'run root: it writes <run root>/freeze/FREEZE_CURRENT.json; or give --freeze FILE). Nothing was created. For a test tree or a temporary run root: --no-freeze.', 8)
     else:
         print('-- NOT FROZEN: no freeze manifest for this run root; code and config are not held against a freeze', flush=True)
+    pins = F.pins_check(ROOT); dif = pins['differences']      # [2026-12-18] every script against docs/SCRIPT_PINS.tsv
+    print(f'== script pins: {pins["state"]}, {pins["n"]} pinned, {len(dif)} differences' + (': ' + ', '.join(f'{k} {f}' for k, f in dif[:8]) + (' ...' if len(dif) > 8 else '') if dif else ''), flush=True)
+    if getattr(args, 'require_pins', False) and pins['state'] != 'EQUAL': die('--require-pins: the scripts are not those of docs/SCRIPT_PINS.tsv. Look at the changes, then write new pins with tools/pin_scripts.py write. Nothing was run.', 8)
     os.makedirs(os.path.join(ctx.run, 'logs', 'done'), exist_ok=True)
     ANC.update(ancestors(stages))
     for s_, u_, kw_, ins_, outs_, ups_, cmds_ in plan(ctx, stages):
@@ -532,11 +543,28 @@ def cmd_run(ctx, stages, args):
 
     rec = F.Receipt(ctx.run, sys.argv, guard.id if guard else '', hash_files=not getattr(args, 'no_receipt_hash', False), root=ROOT, genomes_toml=GENOMES_TOML)
     rec.meta['selected_configuration'] = {k: sel[k] for k in ('name', 'fingerprint', 'check') if k in sel} if sel else {}
+    rec.meta['script_pins'] = dict(pins, differences=pins['differences'][:200], n_differences=len(pins['differences'])); rec.meta['packages'] = F.package_versions()
     print(f'== run receipt: {rec.path}', flush=True)
+
+    MEASURED = {}                                 # (stage id, unit) -> rows of code/proc_profile.py: CPU, memory and clock time per command and script
+    def start(c2, k, s, u, lf, e):
+        """one command of a stage, measured; the command, its log and its exit code are the same as with subprocess.call"""
+        PP = proc_profile() if not getattr(args, 'no_profile', False) else None
+        if PP is None: return subprocess.call(c2, stdout=lf, stderr=subprocess.STDOUT, env=e, cwd=ctx.run)
+        inside = ''
+        if s['runner'] == 'wsl' and c2[:2] == ['wsl.exe', '-e']:
+            inside = os.path.abspath(os.path.join(ctx.run, 'logs', 'receipts', f'WSL_PROFILE_{rec.run_id}_{s["id"]}.{u}.{k}.json'))      # one file per run and command, never reused
+            c2 = c2[:2] + PP.wsl_command(c2[2:], wslpath(os.path.join(HERE, 'proc_profile.py')), wslpath(inside))
+        rc, rows_ = PP.call(c2, command_no=k, stdout=lf, stderr=subprocess.STDOUT, env=e, cwd=ctx.run)
+        if inside:      # the Windows side sees only wsl.exe: take the rows written inside WSL, or say that there are none
+            try:
+                with open(inside, encoding='utf-8') as fh: rows_ = [dict(r, command_no=k, cpu_source='wsl_' + r['cpu_source']) for r in json.load(fh)]
+            except (OSError, ValueError): rows_ = [dict(r, cpu_seconds='', cpu_user_seconds='', cpu_system_seconds='', cores_used='', peak_rss_mb='', read_mb='', write_mb='', cpu_source='NOT_MEASURED_IN_WSL') for r in rows_[:1]]
+        MEASURED.setdefault((s['id'], u), []).extend(rows_); return rc
 
     def run_unit(row):
         t_unit = time.time(); rc, state, fp, note = run_core(row)
-        rec.unit(row[0], row[1], state, rc, t_unit, row[3], row[4], fp, note)      # one receipt row per unit, written at once
+        rec.unit(row[0], row[1], state, rc, t_unit, row[3], row[4], fp, note, scripts=MEASURED.get((row[0]['id'], row[1]), []))      # one receipt row per unit, written at once
         return rc, state
 
     def run_core(row):
@@ -583,15 +611,19 @@ def cmd_run(ctx, stages, args):
         if os.path.exists(log): os.replace(log, log + '.prev')     # the log holds THIS attempt only (gates read it); the attempt before is kept as .prev
         review = False
         with open(log, 'w', encoding='utf-8') as lf:
-            for c in cmds:
+            for k_, c in enumerate(cmds, 1):
                 c2 = c
                 if s['runner'] == 'wsl': c2 = ['wsl.exe', '-e'] + [wslpath(t) for t in c]; e['MSYS_NO_PATHCONV'] = '1'
-                elif c[0] == ctx.py: c2 = ctx.py.split() + c[1:]
+                elif c[0] == ctx.py:
+                    c2 = ctx.py.split() + c[1:]
+                    if getattr(args, 'profile_functions', False) and len(c) > 1 and c[1].endswith('.py'):
+                        fd = os.path.join(ctx.run, 'logs', 'functions'); os.makedirs(fd, exist_ok=True)
+                        c2 = ctx.py.split() + [os.path.join(HERE, 'func_profile.py'), os.path.join(fd, f'{s["id"]}.{u}.{k_}.{os.path.basename(c[1])[:-3]}.tsv')] + c[1:]
                 cap = s.get('memcap', ctx.settings.get('python', {}).get('memcap_mb', 0))
                 if cap and s['runner'] == 'python' and c[0] == ctx.py:
                     c2 = ctx.py.split() + [os.path.join(HERE, 'memguard.py'), str(cap), f'{s["id"]}_{u}', '--'] + c2
                 lf.write(f'\n$ {" ".join(c2)}   ({datetime.datetime.now():%F %T})\n'); lf.flush()
-                rc = subprocess.call(c2, stdout=lf, stderr=subprocess.STDOUT, env=e, cwd=ctx.run)
+                rc = start(c2, k_, s, u, lf, e)
                 if rc != 0 and rc == s.get('acceptance_exit') and c is cmds[0]:      # [2026-12-01] the FIRST command (the start gate) says: not started, the acceptance this stage waits for is absent (stage key acceptance_exit)
                     print(f'== {s["id"]} [{u}] NOT STARTED (exit {rc}: the acceptance this stage waits for is absent; reason in {log}). '
                           'Stages that do not depend on it still run; its downstream stages are listed in the summary.', flush=True)
@@ -608,7 +640,8 @@ def cmd_run(ctx, stages, args):
         absent = [p for p in outs if not os.path.exists(p)]
         if absent: print(f'!! {s["id"]} [{u}] ended without error but declared outputs are absent: ' + '; '.join(absent)); return 7, 'OUTPUT_ABSENT', fp, '; '.join(absent[:4])
         with open(dp, 'w') as fh:
-            json.dump(dict(stage=s['id'], unit=u, finished=f'{datetime.datetime.now():%F %T}', minutes=round((time.time() - t0) / 60, 1),
+            json.dump(dict(stage=s['id'], unit=u, finished=f'{datetime.datetime.now():%F %T}', minutes=round((time.time() - t0) / 60, 1), seconds=round(time.time() - t0, 2), measured=F.unit_totals(MEASURED.get((s['id'], u), [])),
+                           functions_profiled=bool(getattr(args, 'profile_functions', False)),
                            fingerprint=fp, fp_version=2, freeze_id=guard.id if guard else '', run_id=rec.run_id, env=env, cmds=cmds, fp_parts=parts), fh, indent=1)
         print(f'== {s["id"]} [{u}] done in {(time.time() - t0) / 60:.0f} min', flush=True)
         return 0, 'DONE', fp, ''
@@ -880,6 +913,9 @@ def main():
     ap.add_argument('--freeze-deep', action='store_true'); ap.add_argument('--no-freeze', action='store_true'); ap.add_argument('--accept-prefreeze', action='store_true')
     ap.add_argument('--development', action='store_true', help='development run root only: the selected configuration of step 03 is not enforced')
     ap.add_argument('--from-run', help='adopt: the run root whose finished units are examined (read only)'); ap.add_argument('--apply', action='store_true', help='adopt: copy and write done files')
+    ap.add_argument('--no-profile', action='store_true', help='run: do not measure CPU and memory per script (they are measured by default; results are the same)')
+    ap.add_argument('--profile-functions', action='store_true', help='run: also write the time of every function of each python stage script (logs/functions/); SLOWER, for tests, not for a run of record')
+    ap.add_argument('--require-pins', action='store_true', help='run: refuse when a script differs from docs/SCRIPT_PINS.tsv (default: say it and write it in the receipt)')
     ap.add_argument('--no-receipt-hash', action='store_true'); ap.add_argument('--out-dir'); ap.add_argument('--min-free-gb', type=float)
     ap.add_argument('--benchmark', nargs='+'); ap.add_argument('--checklists', help='readiness: folder of the RUN1 / RUN2 checklist files')
     ap.add_argument('--work-control', help='readiness: folder with AUTHOR_DECISIONS.tsv and ITEMS.tsv (read only)')

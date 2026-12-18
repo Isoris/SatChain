@@ -3063,3 +3063,16 @@ inputs = ["{run}/logs/gate_gannot.json"]
 outputs = ["{run}/release/RELEASE_LAYERS.tsv", "{run}/release/RELEASE_COMPLETENESS.tsv", "{run}/release/RELEASE_MANIFEST.json"]
 cmds = [["{py}", "{code}/release_manifest.py", "--run", "{run}", "--out", "{run}/release", "--genomes", "@each:{g}"]]
 source = "NEW 2026-12-02 (lane L23). Last in the file, so it runs after the layers of the same call; it describes the run folder AT THE TIME IT RUNS (column as_of): after a later layer, run the command again by hand"
+
+[[stage]]
+id = "results_folder"
+memcap = 1000      # 2026-12-18: streams files; no table is held in memory
+group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"
+title = "RESULTS FOLDER: the final files in one EDTA-style folder with a README, a manifest with checksums and the time per step and script; no new result"
+scope = "joint"
+state = "wired"
+after = ["release_manifest", "satdna_report", "satlib_labels"]
+inputs = ["{run}/satdna_report/DONE.json", "{run}/satlib_labels/satDNA_library.fa", "{run}/satlib_labels/satDNA_library.tsv", "{run}/release/RELEASE_LAYERS.tsv"]
+outputs = ["{run}/RESULTS/README.md", "{run}/RESULTS/MANIFEST.tsv"]
+cmds = [["{py}", "{code}/results_folder.py", "--run", "{run}", "--out", "{run}/RESULTS", "--genomes", "@each:{g}", "--archive-old"]]
+source = "NEW 2026-12-18 (lane WL143; author: one EDTA-style results folder with a short guide). Links when the drive can make them, else copies after a check of the free space. tests/test_results_folder.py"

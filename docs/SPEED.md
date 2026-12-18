@@ -1,5 +1,8 @@
 # Where the time goes, and what can be faster
 
+**Newer: [SPEED_AUDIT_2026-12-18.md](SPEED_AUDIT_2026-12-18.md).** It replaces the order of gains below. Two points here did not hold in the final run: most of the 53b time is the clustering at the
+end, not the loop over runs (item 1), and famcirc still took 26 min.
+
 Date 2026-11-26. Times are from the logs of the last full runs (v4.9 chain of 2026-11-20, v4.9b step 03 of 2026-11-22) and from
 the v5.0 test tree. Machine: 20 logical cores, 15.6 GB RAM. Nothing below changes a result unless it says so.
 

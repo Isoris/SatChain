@@ -3,6 +3,7 @@ flowchart TD
   subgraph G0["0 genome inputs"]
     prep_genome["prep_genome<br/>A genome enters: FASTA with safe sequence names, index, asse"]:::wired
     genome["genome<br/>Genome inputs present; chromosome sizes"]:::wired
+    genome_denominators["genome_denominators<br/>Assembly denominators of the genome: assembly bp, non-N bp ("]:::wired
     annotation["annotation<br/>Annotation layers the catalogue reads are present (TE, TRF, "]:::wired
     detector["detector<br/>Independent tandem detector (k-mer lag recurrence)"]:::wired
   end
@@ -17,18 +18,26 @@ flowchart TD
     new58b["new58b<br/>58b new candidates outside the main arrays (3-copy test)"]:::wired
     new58c["new58c<br/>58c new candidates as a 02-format table: new array set"]:::wired
     pin_arrays_new["pin_arrays_new<br/>02 new array set: input of record (pinned, md5)"]:::wired
+    seeds_rekey["seeds_rekey<br/>Step-03 seed units of an earlier run, attached to the arrays"]:::wired
+    seeds_build["seeds_build<br/>Step-03 seed units built from the detector scan of THIS run:"]:::wired
   end
   subgraph G2["2 step 03: monomer copies (frozen)"]
     s03_sat["s03_sat<br/>03 monomer copies + 03c, main set (WSL; frozen code, md5-che"]:::wired
     s03_new["s03_new<br/>03 monomer copies + 03c, new set (WSL)"]:::wired
+    g03cf["g03cf<br/>Counterfactual tables of gate g03: 58 > 58b > 58c again on t"]:::wired
+    s03_patch_plan["s03_patch_plan<br/>STEP-03 PATCH, plan: fresh seed table of the run; arrays who"]:::wired
+    s03_patch_run["s03_patch_run<br/>STEP-03 PATCH, recomputation (WSL; frozen code, md5-checked)"]:::wired
+    s03_patch["s03_patch<br/>STEP-03 PATCH, splice: s03_patched = pristine rows of the un"]:::wired
+    g03patch["g03patch<br/>GATE g03patch: splice checks; control sample of unaffected a"]:::wired
     g03["g03<br/>GATE g03: step 03 complete, switches, confinement against th"]:::wired
     g03all[["g03all<br/>GATE g03all: copies and confident bp against the older and p"]]:::wired
   end
   subgraph G3["3 THE FORK (after step 03, before any family)"]
-    fork["fork<br/>FORK: route every stretch of copies to satDNA / small repeat"]:::wired
-    gfork[["gfork<br/>GATE gfork: no copy and no array lost by the routing; every "]]:::wired
-    fork_split["fork_split<br/>SPLIT: the step-03 tables of each lane (satDNA lane = out/, "]:::wired
-    gsplit[["gsplit<br/>GATE gsplit: every copy is in exactly one lane; the lanes ad"]]:::wired
+    fork["fork<br/>FORK, size bins: unit size of every stretch of copies under "]:::wired
+    fork_evidence["fork_evidence<br/>FORK, evidence labels: motif_tract / compound_module / monom"]:::wired
+    gfork[["gfork<br/>GATE gfork: no copy and no array lost in the size-bin table;"]]:::wired
+    fork_split["fork_split<br/>PATH TABLES: every copy stays on the satDNA path (out/, new0"]:::wired
+    gsplit[["gsplit<br/>GATE gsplit: path tables identical to step 03 (md5); one evi"]]:::wired
   end
   subgraph G4["4 definitions (per genome: family > subfamily > letter)"]
     fam_export["fam_export<br/>Class consensus FASTA of each set"]:::wired
@@ -45,20 +54,37 @@ flowchart TD
     gdefs[["gdefs<br/>GATE gdefs: counts, names kept, family ids, hand review of t"]]:::wired
     defs_variants["defs_variants<br/>Copy-level variants per family (copy_variants.py)<br/>(decision, off)"]:::decision
     mono_graph["mono_graph<br/>Monomer transition graph at letter level (needs only copies "]:::wired
+    satlib_labels[["satlib_labels<br/>satDNA LIBRARY: the family library with evidence label and s"]]:::wired
+    sat_profiles_controls("sat_profiles_controls<br/>PROFILES: planted POS- / NEG- families and pairs (conserved "):::wired
+    profile_anchors_controls("profile_anchors_controls<br/>PROFILE ANCHORS, planted controls (decision PR3 item 8): uni"):::wired
+    profile_anchors["profile_anchors<br/>PROFILE ANCHORS (decision PR3): junction anchors of short-un"]:::wired
+    sat_profiles["sat_profiles<br/>PROFILES: per-position variability, insertion hotspots and p"]:::wired
+    sat_profiles_pairs[["sat_profiles_pairs<br/>PROFILE COMPARISONS of the core: subfamily vs subfamily, let"]]:::wired
+    gprof[["gprof<br/>GATE gprof: controls pass; every unit profiled or NOT_TESTED"]]:::wired
+    sat_profiles_robust["sat_profiles_robust<br/>PROFILES, sampling sensitivity (decision PR2): two disjoint "]:::optional
+    sat_profiles_scoring("sat_profiles_scoring<br/>PROFILES, alignment scoring calibration (decision PR4): comp"):::optional
   end
   subgraph G5["5 CROSS-SPECIES: joint library and crosswalks (after the per-genome definitions)"]
     xsp_export["xsp_export<br/>Comparable units of one genome (families, subfamilies, lette"]:::wired
-    xsp_update[["xsp_update<br/>JOINT LIBRARY, incremental: add each new genome; edges by ev"]]:::wired
-    gxsp[["gxsp<br/>GATE gxsp: every local family has one global id; local names"]]:::wired
-    xsp_te_link[["xsp_te_link<br/>TE library link: satellite families against the joint TE lib<br/>(decision, off)"]]:::decision
+    combined_library[["combined_library<br/>COMBINED LIBRARY: every unit of every genome under its local"]]:::wired
   end
-  subgraph G6["6 SMALL-REPEAT / E PATH (from the fork table)"]
+  subgraph G6["6 E WAY: the second library builder, parallel to the definitions (full step-03 input)"]
+    e_seeds["e_seeds<br/>E seeds and tracts: every exact (motif)n tract of every arra"]:::wired
     e_scan["e_scan<br/>Compound (motif)n scan: tracts, interruptions, elements, com"]:::wired
+    cmc_run[["cmc_run<br/>Compound-module conservation: composition, order, adjacency,"]]:::wired
+    cmc_validate[["cmc_validate<br/>Compound-module conservation: POS- / NEG- controls, sensitiv"]]:::wired
+    cmc_terminal[["cmc_terminal<br/>Compound modules: terminal enrichment against the callable g"]]:::wired
+    gseeds[["gseeds<br/>GATE gseeds: every motif-tract segment and every tract insid"]]:::wired
     e_guided[["e_guided<br/>Guided reconstruction of priority and held-out loci"]]:::wired
     e_sweep[["e_sweep<br/>Setting sweep and block stability"]]:::wired
     e_calibrate["e_calibrate<br/>Calibration: NEG- full pipeline on base-shuffled interruptio"]:::wired
     e_calibrate_pos[["e_calibrate_pos<br/>Calibration, POS- controls: planted modules (once, not per g"]]:::wired
     e_catalogue[["e_catalogue<br/>Calibrated compound catalogue: CONFIRMED / CANDIDATE / UNRES"]]:::wired
+    e_library[["e_library<br/>E LIBRARY: primitive motifs, E elements, compound modules (F"]]:::wired
+    e_measures[["e_measures<br/>E MEASUREMENTS kept apart: E-element recurrence, module recu"]]:::wired
+    gmeasures[["gmeasures<br/>GATE gmeasures: three statuses per unit; no module or period"]]:::wired
+    e_ext79_controls[["e_ext79_controls<br/>OPTIONAL: planted control cells of the separately controlled<br/>(optional, off)"]]:::optional
+    gpromote[["gpromote<br/>GATE gpromote: nothing that is not SUPPORTED by a method VAL"]]:::wired
     e_hosts[["e_hosts<br/>Element catalogue joined to its host runs BY COORDINATE (aft"]]:::wired
     e_step03_both["e_step03_both<br/>Step-03 consensus and copy tables of both array sets in one "]:::wired
     e_modules[["e_modules<br/>Period-aware module and nested-periodicity tests"]]:::wired
@@ -85,27 +111,68 @@ flowchart TD
     H_plots[["H_plots<br/>H: benchmark figures > ideograms"]]:::wired
     P_pair[/"P_pair<br/>P: sequence and architecture check of homolog family pairs ("/]:::wired
     gprod[["gprod<br/>GATE gprod: products present; topologies; no run with 0 copi"]]:::wired
+    hor_controls("hor_controls<br/>HOR: planted POS- / NEG- controls of the lag test (power per"):::wired
+    hor["hor<br/>Higher-order repeats on the copy chain of every run: order b"]:::wired
+    hor_strand_controls("hor_strand_controls<br/>HOR strand reading: planted orientation units, single invers"):::wired
+    hor_strand["hor_strand<br/>HOR strand reading per run: single strand / two domains (bre"]:::wired
+    hor_units_controls("hor_units_controls<br/>HOR whole-unit comparison: planted forward, rotated and reve"):::wired
+    hor_units["hor_units<br/>HOR whole-unit comparison: complete units in the observed an"]:::wired
+    hor_e_reconcile["hor_e_reconcile<br/>HOR calls against the E layers: same structure / contained i"]:::wired
+    ghor[["ghor<br/>GATE ghor: controls stored and recomputed; one row and one s"]]:::wired
   end
   subgraph G8["8 architecture layer"]
     arch_tables[["arch_tables<br/>Loci, features, classes P C V I S R G, sweep > profiles > le"]]:::wired
     arch_axes[["arch_axes<br/>Higher-order unit axis > axes A-D, membership, eligibility >"]]:::wired
     family_gallery["family_gallery<br/>Family gallery (one page per family)<br/>(optional, off)"]:::optional
     galleries[["galleries<br/>Architecture summary and per-locus gallery; levels gallery<br/>(optional, off)"]]:::optional
+    abh_controls("abh_controls<br/>Adjacent block homology: planted control grid of the composi"):::wired
+    runpair[["runpair<br/>Run-pair concordance: are two runs of one family in one locu"]]:::wired
+    arch_evidence[["arch_evidence<br/>Architecture evidence: planted POS- / NEG- controls and an e"]]:::wired
+    arch_cp_class[["arch_cp_class<br/>Manuscript class of an array locus: gene array / P (composit"]]:::wired
+    garch[["garch<br/>GATE garch: controls inside limits or the method is FAILED_V"]]:::wired
+    arch_layers[["arch_layers<br/>Architecture loci and features joined to the feature layers "]]:::wired
   end
-  subgraph G9["9 MERGE of the two paths, matrices, numbers"]
-    merge[["merge<br/>MERGE: one coordinate-linked locus table (runs, routed segme"]]:::wired
+  subgraph G9["9 REJOIN of the two ways, matrices, numbers"]
+    rejoin[["rejoin<br/>REJOIN: the two libraries + one coordinate table of feature "]]:::wired
+    grejoin[["grejoin<br/>GATE grejoin: feature rows = rows of their sources; source m"]]:::wired
+    merge[["merge<br/>LOCUS TABLE: loci from the rejoin layers (runs, class segmen"]]:::wired
+    report_views[["report_views<br/>Optional filtered copies of the final tables (setting report"]]:::wired
+    satdna_report[["satdna_report<br/>FINAL satDNA composition, counts first: primary non-exclusiv"]]:::wired
+    greport[["greport<br/>GATE greport: exclusive lines = union of all features; no ba"]]:::wired
+    run_family[["run_family<br/>RUN x satDNA crosswalk, both directions: family across runs,"]]:::wired
+    grunfam[["grunfam<br/>GATE grunfam: links recomputed from the class segments; fami"]]:::wired
+    run_family_loci[["run_family_loci<br/>LOCUS IDS in the run x satDNA and E tables: the locus of the"]]:::wired
     numbers[["numbers<br/>Numbers file of the run"]]:::wired
     compare[["compare<br/>Comparison with the older (v4.8) and previous (v4.9) runs of"]]:::wired
+    gannot[["gannot<br/>GATE gannot: ANNOTATION COMPLETENESS: every local family, su"]]:::wired
+    rec_tokens[["rec_tokens<br/>RECURRENCE 1: token table of THIS run (md5) > token indices "]]:::wired
+    rec_profile[["rec_profile<br/>RECURRENCE 2: profile per locus: LOCAL (own-shuffle null), G"]]:::wired
+    rec_controls[["rec_controls<br/>RECURRENCE 3: planted POS- / NEG- cases of the profile (loca"]]:::wired
+    rec_sequence[["rec_sequence<br/>RECURRENCE 4: sequence indices between loci (SSI, BSI): per-"]]:::wired
+    rec_long_global[["rec_long_global<br/>RECURRENCE 6 (RC2): long-unit GLOBAL per locus: tandem arran"]]:::wired
+    rec_units[["rec_units<br/>RECURRENCE 7, units of the within-locus stratum (RC5): the c"]]:::wired
+    rec_order_groups[["rec_order_groups<br/>RECURRENCE 7 (RC5): pooled order test of short structures (3"]]:::wired
+    rec_assemble[["rec_assemble<br/>RECURRENCE 5: evidence status of every locus x level and pai"]]:::wired
+    grec[["grec<br/>GATE grec: controls inside the limits per measure (5 profile"]]:::wired
     gfinal[["gfinal<br/>GATE gfinal: numbers written; candidate-region verdicts and "]]:::wired
+    rec_loci_B[["rec_loci_B<br/>RECURRENCE phase B, locus table: loci and features of EVERY <br/>(optional, off)"]]:::optional
+    rec_tokens_B[["rec_tokens_B<br/>RECURRENCE phase B (REQUIRED by RC4; GATED by the author's a<br/>(optional, off)"]]:::optional
+    rec_crosswalk_C[/"rec_crosswalk_C<br/>RECURRENCE phase C, crosswalk: local family -> global family<br/>(optional, off)"/]:::optional
+    rec_tokens_C[/"rec_tokens_C<br/>RECURRENCE phase C (REQUIRED by RC4; GATED by the author's a<br/>(optional, off)"/]:::optional
+    rec_assemble_B[["rec_assemble_B<br/>RECURRENCE phase B, evidence: status of every pair x index o<br/>(optional, off)"]]:::optional
+    grec_B[["grec_B<br/>GATE grec, phase B: token controls recomputed per size cell;<br/>(optional, off)"]]:::optional
+    rec_assemble_C[/"rec_assemble_C<br/>RECURRENCE phase C, evidence: status of every cross-genome p<br/>(optional, off)"/]:::optional
+    grec_C[/"grec_C<br/>GATE grec, phase C: cross-genome control cells recomputed; d<br/>(optional, off)"/]:::optional
   end
   subgraph G10["10 optional stages, decisions, layers outside the chain"]
+    figure_library[["figure_library<br/>Figure library (decisions DG2, DG3): exploratory real-data f<br/>(optional, off)"]]:::optional
+    export_package[["export_package<br/>Export package of the report lane: every result table whole <br/>(optional, off)"]]:::optional
     satout[["satout<br/>satchain.out export (libraries, gff3 / bed, summary, tree se<br/>(optional, off)"]]:::optional
-    hor["hor<br/>Higher-order repeats: 62 decides (lag identity vs shuffled o<br/>(decision, off)"]:::decision
     chains["chains<br/>STEP_METHOD steps 7-8: chains, junctions, composite units (6<br/>(decision, off)"]:::decision
     rearrangement[/"rearrangement<br/>Final chromosome test: satellite sequence and architecture i<br/>(decision, off)"/]:::decision
     supermatrix[["supermatrix<br/>Locus x feature supermatrix with validation states (sm01-sm0<br/>(optional, off)"]]:::optional
-    recurrence[["recurrence<br/>Multiscale recurrence and similarity (mssp, mp01-mp07)<br/>(external, off)"]]:::external
     v48_layers[["v48_layers<br/>Hand-run v4.8 layers: patterns P1 P3 P4 P5 P8 P9, versions, <br/>(decision, off)"]]:::decision
+    rdna5s_classify[["rdna5s_classify<br/>5S: class of every 5S-bearing family, array and 5S segment (<br/>(decision, off)"]]:::decision
     step54[["step54<br/>Step 54: insertion discovery and family classification (tabl<br/>(external, off)"]]:::external
     manuscript_reports[["manuscript_reports<br/>Manuscript tables and figures (200 statements)<br/>(external, off)"]]:::external
     amb_selftest("amb_selftest<br/>Ambiguity rule: self-test with NEG- (shuffled / random label<br/>(optional, off)"):::optional
@@ -115,12 +182,48 @@ flowchart TD
     abl_evidence_state[["abl_evidence_state<br/>Architecture classes: evidence state per locus (supported / <br/>(optional, off)"]]:::optional
     abl_ablation[["abl_ablation<br/>Structural ablation: a feature hidden from the analysis (wit<br/>(optional, off)"]]:::optional
   end
-  subgraph G11["11 retired (kept in the tree or the retired zip, never run)"]
+  subgraph G11["9b NON-B lane (F6): predicted sequence motifs of E elements, modules and junctions (downstream only)"]
+    nonb_scan[["nonb_scan<br/>NON-B FAST tier: representatives of E elements, modules and "]]:::wired
+    nonb_variants[["nonb_variants<br/>NON-B VARIANT tier: reproducible stratified sample of real c"]]:::wired
+    nonb_compose[["nonb_compose<br/>NON-B composition per satellite locus and per satDNA family,"]]:::wired
+    nonb_ends[["nonb_ends<br/>NON-B chromosome-end comparison: every analysed copy positio"]]:::wired
+    gnonb[["gnonb<br/>Check gnonb of the non-B lane: schema, coverage rows, no bas"]]:::wired
+    nonb_deep[["nonb_deep<br/>OPTIONAL NON-B DEEP tier: ViennaRNA MFE with DNA parameters <br/>(optional, off)"]]:::optional
+    nonb_examples[["nonb_examples<br/>OPTIONAL NON-B example figures for selected junction windows<br/>(optional, off)"]]:::optional
+  end
+  subgraph G12["12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"]
+    xsp_update[["xsp_update<br/>JOINT LIBRARY, incremental: add each new genome; edges by ev"]]:::wired
+    gxsp[["gxsp<br/>GATE gxsp: CROSS-SPECIES COMPLETENESS: every local family ha"]]:::wired
+    xsp_evidence[["xsp_evidence<br/>Evidence beside the library: copy-consensus comparison of ev"]]:::wired
+    xsp_te_link[["xsp_te_link<br/>TE library link: satellite families against the joint TE lib<br/>(optional, off)"]]:::optional
+    xsp_profile_pairs[["xsp_profile_pairs<br/>PROFILE COMPARISONS of the pairs linked by the cross-species"]]:::wired
+    xsp_annotate[["xsp_annotate<br/>Cross-species state and provisional id of every local family"]]:::wired
+    release_manifest[["release_manifest<br/>RELEASE MANIFEST: every layer RUN / NOT_RUN / FAILED / PARTI"]]:::wired
+    results_folder[["results_folder<br/>RESULTS FOLDER: the final files in one EDTA-style folder wit"]]:::wired
+  end
+  subgraph G13["11 retired (kept in the tree or the retired zip, never run)"]
     retired_famnew_blast[["retired_famnew_blast<br/>famnew BLAST families (wsl_famnew.sh, famnew.py assign / app<br/>(retired, off)"]]:::retired
     retired_drivers("retired_drivers<br/>Shell drivers: run_all.sh (v4.5), run_fresh_v48.sh, wsl_03*.<br/>(retired, off)"):::retired
     retired_v45_steps("retired_v45_steps<br/>v4.5 steps: 03 (old), 04-07, 09, 11-13, 15-19, 21, 23, 25, 2<br/>(retired, off)"):::retired
   end
+  subgraph G14["7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"]
+    n00_inventory[["n00_inventory<br/>N00 CANONICAL E INVENTORY: one row per E copy, entry, exact <br/>(optional, off)"]]:::optional
+    e_joint_library[["e_joint_library<br/>JOINT E LIBRARY: joint E entries of all genomes (rule of the<br/>(optional, off)"]]:::optional
+    n01[["n01<br/>N01 HIERARCHICAL ASSOCIATIONS: pair co-occurrence, directed <br/>(optional, off)"]]:::optional
+    n02[["n02<br/>N02 SPATIAL ORGANISATION: placement of entries, pairs, archi<br/>(optional, off)"]]:::optional
+    n_net_graphs[["n_net_graphs<br/>E-ELEMENT NETWORK LAYERS L2 (co-occurrence), L3 (transition <br/>(optional, off)"]]:::optional
+    n03[["n03<br/>N03 A-C CHARACTERISATION (descriptive): diversity within and<br/>(optional, off)"]]:::optional
+    n03_seqres[["n03_seqres<br/>N03 SEQUENCE RESOLUTION (descriptive): absolute base counts,<br/>(optional, off)"]]:::optional
+    n04[["n04<br/>N04 HIGHER-ORDER RECURRENCE: block permutation (N04-A) and c<br/>(optional, off)"]]:::optional
+    n05[["n05<br/>N05 JUNCTION SETS: five 47-bp junctions of Mac_AC block 3964<br/>(optional, off)"]]:::optional
+    n06a[["n06a<br/>N06a ANALYTIC SPECIFICITY of every E entry: exact-match prob<br/>(optional, off)"]]:::optional
+    n06bc[["n06bc<br/>N06b ORIGINS (opportunity model, descriptive) and N06c PROPE<br/>(optional, off)"]]:::optional
+    n07[["n07<br/>N07 COMPARATIVE ARCHITECTURE: corresponding loci of the two <br/>(specified, off)"]]:::specified
+    n08[["n08<br/>N08 DETECTION LOSS under truth-controlled perturbation (subs<br/>(specified, off)"]]:::specified
+    n09[["n09<br/>N09 FALSE DETECTION under realistic negatives: held-out end-<br/>(specified, off)"]]:::specified
+  end
   prep_genome --> genome
+  genome --> genome_denominators
   genome --> annotation
   genome --> detector
   genome --> up01_trf
@@ -138,18 +241,47 @@ flowchart TD
   cal58 --> new58b
   new58b --> new58c
   genome --> pin_arrays_new
+  up02_arrays --> seeds_rekey
+  pin_arrays_sat --> seeds_rekey
+  new58c --> seeds_rekey
+  pin_arrays_new --> seeds_rekey
+  detector --> seeds_build
+  up02_arrays --> seeds_build
+  pin_arrays_sat --> seeds_build
+  new58c --> seeds_build
+  pin_arrays_new --> seeds_build
   up02_arrays --> s03_sat
   pin_arrays_sat --> s03_sat
+  seeds_rekey --> s03_sat
+  seeds_build --> s03_sat
   new58c --> s03_new
   pin_arrays_new --> s03_new
   s03_sat --> s03_new
+  seeds_rekey --> s03_new
+  seeds_build --> s03_new
+  scan57 --> g03cf
+  new58c --> g03cf
+  up02_arrays --> g03cf
+  s03_new --> g03cf
+  s03_sat --> s03_patch_plan
+  s03_new --> s03_patch_plan
+  detector --> s03_patch_plan
+  seeds_rekey --> s03_patch_plan
+  seeds_build --> s03_patch_plan
+  s03_patch_plan --> s03_patch_run
+  s03_patch_run --> s03_patch
+  s03_patch --> g03patch
   s03_sat --> g03
   s03_new --> g03
+  g03cf --> g03
+  g03patch --> g03
   g03 --> g03all
   g03all --> fork
+  fork --> fork_evidence
   fork --> gfork
   gfork --> fork_split
   fork_split --> gsplit
+  fork_evidence --> gsplit
   gsplit --> fam_export
   pin_inputs --> satlib
   fam_export --> famcirc
@@ -168,10 +300,14 @@ flowchart TD
   gdefs --> defs_variants
   gdefs --> mono_graph
   gdefs --> xsp_export
-  xsp_export --> xsp_update
-  xsp_update --> gxsp
-  xsp_update --> xsp_te_link
-  gfork --> e_scan
+  xsp_export --> combined_library
+  gfork --> e_seeds
+  fork_evidence --> e_seeds
+  e_seeds --> e_scan
+  e_scan --> cmc_run
+  cmc_run --> cmc_validate
+  cmc_run --> cmc_terminal
+  e_scan --> gseeds
   e_scan --> e_guided
   e_scan --> e_sweep
   e_scan --> e_calibrate
@@ -180,6 +316,15 @@ flowchart TD
   e_calibrate_pos --> e_catalogue
   e_sweep --> e_catalogue
   e_guided --> e_catalogue
+  e_catalogue --> e_library
+  gseeds --> e_library
+  e_library --> e_measures
+  e_measures --> gmeasures
+  defs5_apply --> satlib_labels
+  gfork --> satlib_labels
+  fork_evidence --> satlib_labels
+  gmeasures --> gpromote
+  satlib_labels --> gpromote
   gdefs --> A_runs
   pin_scan57 --> A_runs
   scan57 --> A_runs
@@ -195,6 +340,7 @@ flowchart TD
   D_clusters --> D_apply
   e_catalogue --> e_hosts
   D_apply --> e_hosts
+  gpromote --> e_hosts
   defs5_apply --> e_step03_both
   D_apply --> E_runs
   e_hosts --> e_modules
@@ -225,29 +371,174 @@ flowchart TD
   gdefs --> family_gallery
   arch_axes --> galleries
   mono_graph --> galleries
+  gprod --> abh_controls
+  arch_axes --> runpair
+  arch_axes --> arch_evidence
+  runpair --> arch_evidence
+  arch_evidence --> arch_cp_class
+  abh_controls --> arch_cp_class
+  arch_evidence --> garch
+  e_seeds --> profile_anchors
+  defs5_apply --> profile_anchors
+  profile_anchors_controls --> profile_anchors
+  defs5_apply --> sat_profiles
+  fork_evidence --> sat_profiles
+  sat_profiles_controls --> sat_profiles
+  genome_denominators --> sat_profiles
+  profile_anchors --> sat_profiles
+  sat_profiles --> sat_profiles_pairs
+  sat_profiles_pairs --> gprof
+  sat_profiles --> sat_profiles_robust
+  e_library --> rejoin
+  gmeasures --> rejoin
+  satlib_labels --> rejoin
+  D_apply --> rejoin
+  gpromote --> rejoin
+  rejoin --> grejoin
+  arch_tables --> arch_layers
+  grejoin --> arch_layers
   arch_tables --> merge
-  e_catalogue --> merge
-  gxsp --> merge
+  grejoin --> merge
+  merge --> report_views
+  satlib_labels --> report_views
+  merge --> satdna_report
+  satlib_labels --> satdna_report
+  grejoin --> satdna_report
+  satdna_report --> greport
+  grejoin --> run_family
+  run_family --> grunfam
+  grunfam --> run_family_loci
+  merge --> run_family_loci
+  greport --> figure_library
+  grunfam --> figure_library
+  greport --> export_package
+  grunfam --> export_package
   gprod --> numbers
   numbers --> compare
   arch_axes --> compare
+  combined_library --> gannot
+  satlib_labels --> gannot
+  merge --> gannot
+  F_o2 --> hor
+  arch_axes --> hor
+  hor_controls --> hor
+  hor --> hor_strand
+  hor_strand_controls --> hor_strand
+  hor --> hor_units
+  hor_strand --> hor_units
+  hor_units_controls --> hor_units
+  hor --> hor_e_reconcile
+  rejoin --> hor_e_reconcile
+  hor --> ghor
+  hor_strand --> ghor
+  hor_units --> ghor
+  hor_e_reconcile --> ghor
+  arch_tables --> rec_tokens
+  grejoin --> rec_tokens
+  arch_tables --> rec_profile
+  grejoin --> rec_profile
+  arch_tables --> rec_controls
+  arch_tables --> rec_sequence
+  grejoin --> rec_sequence
+  arch_tables --> rec_long_global
+  grejoin --> rec_long_global
+  arch_tables --> rec_units
+  rec_tokens --> rec_order_groups
+  rec_units --> rec_order_groups
+  rec_tokens --> rec_assemble
+  rec_profile --> rec_assemble
+  rec_controls --> rec_assemble
+  rec_sequence --> rec_assemble
+  rec_long_global --> rec_assemble
+  rec_order_groups --> rec_assemble
+  rec_assemble --> grec
   compare --> gfinal
   merge --> gfinal
+  ghor --> gfinal
+  garch --> gfinal
+  grec --> gfinal
+  greport --> gfinal
+  gprof --> gfinal
+  grunfam --> gfinal
+  gpromote --> gfinal
+  grejoin --> gfinal
+  gannot --> gfinal
   gfinal --> satout
-  F_o2 --> hor
   F_o2 --> chains
   merge --> rearrangement
   merge --> supermatrix
-  merge --> recurrence
+  e_measures --> nonb_scan
+  cmc_run --> nonb_scan
+  nonb_scan --> nonb_variants
+  nonb_variants --> nonb_compose
+  run_family --> nonb_compose
+  nonb_compose --> nonb_ends
+  nonb_ends --> gnonb
+  nonb_scan --> nonb_deep
+  nonb_scan --> nonb_examples
+  arch_tables --> rec_loci_B
+  grec --> rec_loci_B
+  rec_loci_B --> rec_tokens_B
+  rec_tokens --> rec_tokens_B
+  merge --> rec_tokens_B
+  gannot --> xsp_update
+  gfinal --> xsp_update
+  xsp_update --> gxsp
+  gxsp --> rec_crosswalk_C
+  grec --> rec_crosswalk_C
+  rec_crosswalk_C --> rec_tokens_C
+  rec_tokens --> rec_tokens_C
+  rec_tokens_B --> rec_assemble_B
+  rec_assemble_B --> grec_B
+  rec_tokens_C --> rec_assemble_C
+  rec_assemble_C --> grec_C
   arch_axes --> v48_layers
+  gdefs --> rdna5s_classify
   gfinal --> manuscript_reports
   defs3b_names --> amb_subfamily
   defs3b_names --> amb_levels
   D_clusters --> amb_clusters
   arch_axes --> abl_evidence_state
   arch_axes --> abl_ablation
+  xsp_update --> xsp_evidence
+  sat_profiles --> xsp_evidence
+  xsp_update --> xsp_te_link
+  gxsp --> xsp_profile_pairs
+  sat_profiles_pairs --> xsp_profile_pairs
+  gxsp --> xsp_annotate
+  merge --> xsp_annotate
+  e_measures --> n00_inventory
+  e_modules --> n00_inventory
+  e_measures --> e_joint_library
+  xsp_update --> e_joint_library
+  n00_inventory --> n01
+  e_measures --> n01
+  n01 --> n02
+  cmc_terminal --> n02
+  arch_tables --> n02
+  combined_library --> n02
+  n02 --> n_net_graphs
+  n00_inventory --> n03
+  e_joint_library --> n03
+  n00_inventory --> n03_seqres
+  n03 --> n03_seqres
+  n00_inventory --> n04
+  n00_inventory --> n05
+  n00_inventory --> n06a
+  e_joint_library --> n06a
+  n00_inventory --> n06bc
+  n00_inventory --> n07
+  e_joint_library --> n07
+  cmc_run --> n07
+  n00_inventory --> n08
+  n00_inventory --> n09
+  gfinal --> release_manifest
+  release_manifest --> results_folder
+  satdna_report --> results_folder
+  satlib_labels --> results_folder
   classDef wired fill:#2f6f4f,color:#fff,stroke:#222
   classDef optional fill:#8a6d1f,color:#fff,stroke:#222,stroke-dasharray: 4 3
   classDef decision fill:#8a3b2f,color:#fff,stroke:#222,stroke-dasharray: 4 3
   classDef retired fill:#777777,color:#fff,stroke:#222,stroke-dasharray: 4 3
   classDef external fill:#3b5b8a,color:#fff,stroke:#222,stroke-dasharray: 4 3
+  classDef specified fill:#5b3b8a,color:#fff,stroke:#222,stroke-dasharray: 4 3

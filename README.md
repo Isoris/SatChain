@@ -78,7 +78,20 @@ python -B -P -X utf8 code/satchain_v5.py run                      every wired st
 python -B -P -X utf8 code/satchain_v5.py run A_runs gA            only these stages
 python -B -P -X utf8 code/satchain_v5.py run --jobs 2             the genomes of one stage side by side (python stages)
 python -B -P -X utf8 code/satchain_v5.py dag                      regenerate docs/DAG.*
+python -B -P -X utf8 code/results_folder.py --run RUN [--mask soft]  the final files in one folder, with a guide
+python -B -P -X utf8 code/timing_report.py --run RUN              time per step and per script
+python -B -P -X utf8 tools/pin_scripts.py verify                  is every script the pinned one?
+python -B -P -X utf8 tools/speed_scan.py --run RUN --out DIR      slow patterns in all scripts
 ```
+
+**Results.** The last step of a run writes `<run>/RESULTS/`. Open its `README.md` first: it shows the main numbers and says which file answers which question (summary, GFF3, RepeatMasker `.out`, libraries,
+tables), laid out like an EDTA output. `--mask soft` also writes the genome with satellite DNA in lower case.
+
+**Time, CPU and memory.** Every command is measured: `<run>/logs/receipts/RUN_RECEIPT_*_scripts.tsv` has clock time, CPU time, cores used, peak memory and the sha256 of the script, for each script of each
+step. `--profile-functions` adds the time of every function (slower; for tests). `--no-profile` turns the measurement off.
+
+**Script pins.** `docs/SCRIPT_PINS.tsv` holds the sha256 of every script. Each run compares the tree with it and writes the result in the receipt; `--require-pins` refuses a run when a script differs.
+After a tested change: `tools/pin_scripts.py write`, and commit both.
 
 Stages that run in WSL (`up01_trf`, `s03_sat`, `s03_new`) stop and print their command unless `--wsl-go` is given: that is the
 author's go. A finished stage is skipped; if its scripts, commands, switches or inputs changed since, the driver stops and says so.
