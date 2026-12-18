@@ -94,17 +94,21 @@ INV_FILES = ['E_copies.tsv.gz', 'E_entries.tsv', 'E_runs.tsv', 'E_loci.tsv', 'E_
 TOKEN_COLS = ('copy_id', 'token_id', 'token_state', 'token_reference_bp')
 
 
+TOKEN_LABEL = ''          # set by --token-label: the name of the copy groups in every output
+
+
 def entry_set_label(inv, tokens=''):
     """what the tokens (entry_id) of a run are: the library entries of the inventory, or the groups of a copy-to-token table"""
-    if tokens: return f'copy groups of {os.path.basename(tokens)}'
+    if tokens: return TOKEN_LABEL or f'copy groups of {os.path.basename(tokens)}'
     v = sorted({r['library_version'] for r in read_tsv(os.path.join(inv, 'E_entries.tsv'), keep=('library_version',))}); return 'library ' + ', '.join('v' + x.split()[-1] for x in v) + ' entries'
 
 
-def apply_tokens(out, path):
+def apply_tokens(out, path, neutral=False):
     """replace the entry of every copy by the token of a copy-to-token table (columns TOKEN_COLS; one row per copy of the inventory).
     An empty token_id = the copy is left out (for example a partial piece that does not exceed the background expectation). A copy without a row is an error.
     A token lies in one haplotype x host motif; its state (element = above chance) is taken from the table, never inherited from the library entry.
-    Recomputed: entry table, E copies and entries per run, opportunity counts. A copy left out BREAKS its chain: its two neighbours are not counted as adjacent"""
+    Recomputed: entry table, E copies and entries per run, opportunity counts. A copy left out BREAKS its chain: its two neighbours are not counted as adjacent.
+    neutral=True (sensitivity of the order tests only): a copy without a token stays in its chain as <haplotype>_<motif>_unassigned, state 'unassigned': it keeps its place in the segment and is never in a test family"""
     rows = read_tsv(path); miss = [c for c in TOKEN_COLS if not rows or c not in rows[0]]
     if miss: raise SystemExit(f'copy-to-token table {path}: columns missing {miss}')
     tk = {r['copy_id']: r for r in rows}
@@ -114,7 +118,9 @@ def apply_tokens(out, path):
     ent = {}; kept = []
     for c in out['copies']:
         r = tk[c['copy_id']]
-        if not r['token_id']: continue
+        if not r['token_id']:
+            if not neutral: continue
+            r = dict(token_id=f'{c["haplotype"]}_{c["host_motif"]}_unassigned', token_state='unassigned', token_reference_bp='')
         e = ent.setdefault(r['token_id'], dict(entry_id=r['token_id'], haplotype=c['haplotype'], host_motif=c['host_motif'], entry_state=r['token_state'], reference_bp=r['token_reference_bp'], copies_rows=0))
         if (e['haplotype'], e['host_motif'], e['entry_state'], e['reference_bp']) != (c['haplotype'], c['host_motif'], r['token_state'], r['token_reference_bp']):
             raise SystemExit(f'copy-to-token table {path}: token {r["token_id"]} has two strata, states or reference lengths')
@@ -145,7 +151,7 @@ def apply_tokens(out, path):
         if k in out: raise SystemExit(f'load_inventory: table {k} holds library entries and is not rebuilt for a copy-to-token table')
 
 
-def load_inventory(inv, need=('copies', 'entries', 'runs', 'chains', 'links', 'opp_block', 'opp_motif'), tokens=''):
+def load_inventory(inv, need=('copies', 'entries', 'runs', 'chains', 'links', 'opp_block', 'opp_motif'), tokens='', neutral=False):
     """the canonical E inventory (stage n00_inventory; WL139 WL01 products) as lists of dicts, integers typed.
     copies of one block are in ONE stratum (haplotype x host motif): entries are clustered per haplotype and per host motif"""
     f = {'copies': 'E_copies.tsv.gz', 'entries': 'E_entries.tsv', 'runs': 'E_runs.tsv', 'loci': 'E_loci.tsv', 'chains': 'E_chains.tsv',
@@ -161,7 +167,7 @@ def load_inventory(inv, need=('copies', 'entries', 'runs', 'chains', 'links', 'o
         out[k] = rows
     if tokens:
         if 'copies' not in out: raise SystemExit('load_inventory: a copy-to-token table needs the copy table')
-        apply_tokens(out, tokens)
+        apply_tokens(out, tokens, neutral)
     return out
 
 

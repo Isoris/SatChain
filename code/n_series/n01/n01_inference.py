@@ -250,12 +250,13 @@ def transition_family(si, s, segs, ent, B, Bt, seed, min_occ, log):
     return trows, drows, prow, sup
 
 
-def build(inv, out_dir, B=1999, Bt=999, seed=20261217, min_occ=5, log=print, strata=None, tokens=''):
-    D = load_inventory(inv, need=('copies', 'entries'), tokens=tokens); copies = D['copies']; ent = {e['entry_id']: e for e in D['entries']}
-    h, _ = manifest_hash(inventory_paths(inv, tokens)); note = [f'stage n01_inference; tokens = {entry_set_label(inv, tokens)}; input manifest {h}; B {B} (triplets {Bt}); seed {seed}; alpha {ALPHA}; BH inside one family of one stratum']
+def build(inv, out_dir, B=1999, Bt=999, seed=20261217, min_occ=5, log=print, strata=None, tokens='', neutral=False):
+    """neutral: copies without a token stay in their chain as one neutral token (apply_tokens); only the order tests are run"""
+    D = load_inventory(inv, need=('copies', 'entries'), tokens=tokens, neutral=neutral); copies = D['copies']; ent = {e['entry_id']: e for e in D['entries']}
+    h, _ = manifest_hash(inventory_paths(inv, tokens)); note = [f'stage n01_inference; tokens = {entry_set_label(inv, tokens)}; input manifest {h}; B {B} (triplets {Bt}); seed {seed}; alpha {ALPHA}; BH inside one family of one stratum'] + (['SENSITIVITY (order tests only): copies without a token kept in their chain as one neutral token, never tested'] if neutral else [])
     code = ''.join(open(os.path.join(HERE, f), encoding='utf-8').read().replace('\r\n', '\n') for f in ('n01_core.py', 'n01_inference.py'))
-    ck = Ckpt(os.path.join(out_dir, '_checkpoint'), hashlib.sha256(f'{h}|{B}|{Bt}|{seed}|{min_occ}|{ALPHA}|{code}'.encode()).hexdigest(), log)
-    uB, uL = K.unit_incidence(copies, 'block'), K.unit_incidence(copies, 'locus'); segs, _ = K.oriented_segments(copies)
+    ck = Ckpt(os.path.join(out_dir, '_checkpoint'), hashlib.sha256(f'{h}|{B}|{Bt}|{seed}|{min_occ}|{ALPHA}|{neutral}|{code}'.encode()).hexdigest(), log)
+    uB, uL = ({}, {}) if neutral else (K.unit_incidence(copies, 'block'), K.unit_incidence(copies, 'locus')); segs, _ = K.oriented_segments(copies)
     for g in segs: del g['copies']
     del copies, D, _; gc.collect()                                            # the copy table is not needed any more (RAM)
     rb, sb, rec_b = pair_tables(uB, ent, 'block', B, seed, min_occ, log, ck, strata)
@@ -292,6 +293,9 @@ def build(inv, out_dir, B=1999, Bt=999, seed=20261217, min_occ=5, log=print, str
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--inv', required=True); ap.add_argument('--out', required=True); ap.add_argument('--out-dir', default='')
     ap.add_argument('--B', type=int, default=1999); ap.add_argument('--B-triplet', type=int, default=999); ap.add_argument('--seed', type=int, default=20261217)
+    ap.add_argument('--neutral-unassigned', action='store_true', help='sensitivity of the order tests: copies without a token stay in the chain as one neutral token; no pair test')
+    ap.add_argument('--token-label', default='', help='name of the copy groups, written in the outputs')
     ap.add_argument('--copy-tokens', default='', help='TSV copy_id, token_id, token_state, token_reference_bp: groups used in place of the library entries (empty token_id = copy left out)')
     ap.add_argument('--min-occ', type=int, default=5); A = ap.parse_args(); t0 = time.time()
-    build(A.inv, A.out_dir or os.path.join(A.out, SUB), A.B, A.B_triplet, A.seed, A.min_occ, log=lambda *a: print(*a, flush=True), tokens=A.copy_tokens); print(f'done in {time.time() - t0:.0f} s')
+    import net_common; net_common.TOKEN_LABEL = A.token_label
+    build(A.inv, A.out_dir or os.path.join(A.out, SUB), A.B, A.B_triplet, A.seed, A.min_occ, log=lambda *a: print(*a, flush=True), tokens=A.copy_tokens, neutral=A.neutral_unassigned); print(f'done in {time.time() - t0:.0f} s')

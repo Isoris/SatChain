@@ -28,16 +28,16 @@ def call_rules(inf, path):
     return out
 
 
-def build(root, path, commit, label=''):
+def build(root, path, commit, label='', prefix='WL139.NET'):
     n1 = f'{root}/n_series/n01'; inf = f'{n1}/inference'; n2 = f'{root}/n_series/n02'; g = f'{root}/n_series/graphs'
     call_rules(inf, f'{inf}/n01_call_rule_comparison.tsv')
     nc = json.load(open(f'{inf}/n01_null_contracts.json', encoding='utf-8')); nulls = nc['nulls']; h = nc['input_manifest_hash']
     nc2 = json.load(open(f'{n2}/n02_null_contracts.json', encoding='utf-8')); rows = []; k = [0]
-    eset = nc.get('entry_set') or label            # what an entry id is: the library entries, or the groups of a copy-to-token table
+    eset = label or nc.get('entry_set')            # what an entry id is: the library entries, or the groups of a copy-to-token table
     if not eset: raise SystemExit('the inference contract names no entry set: give --entry-set')
 
     def add(**kw):
-        k[0] += 1; r = dict(result_id=f'WL139.NET.R{k[0]:04d}', method_version=f'SatChain branch n-series-net-2026-12-17 @ {commit}', input_manifest_hash=h,
+        k[0] += 1; r = dict(result_id=f'{prefix}.R{k[0]:04d}', method_version=f'SatChain branch n-series-net-2026-12-17 @ {commit}', input_manifest_hash=h,
                             status='COMPUTED', checker_status='NOT_CHECKED'); r.update(kw); r['limitations'] = f'{eset}; ' + r.get('limitations', ''); rows.append(r)
 
     def nullf(nid):
@@ -109,7 +109,7 @@ def build(root, path, commit, label=''):
                 null_id=nid, null_version=n['version'], preserved_features='; '.join(n['preserves']), destroyed_features='; '.join(n['destroys']), exchangeability_unit=n['exchangeability_unit'],
                 score='terminal blocks (midpoint in the first or last tenth)', tail='two-sided', observed=f'called {len(calls)}; insufficient power {ip}', exact_support_or_B=n['support'], seed=nc2['seed'],
                 test_family=f'eligible entries of {G}, {word}', selection_replay='none (every eligible entry tested)', power_calibration=f'declared effect {nc2["declared_effect"]}',
-                limitations='BH inside the family; label and position redraws are separate families, never combined' + ('; blocks of one locus share their position: read beside the locus-grain row' if key == 'label_call' else ''),
+                limitations='BH inside the family; label and position redraws are separate families, never combined' + ('; PRIMARY (locus grain)' if key.startswith('locus') else '; secondary: blocks of one locus share their position, read the locus-grain row'),
                 evidence_path=f'{n2}/n02_entry_context.tsv' + (f'; called: {", ".join(r["entry_id"] for r in calls[:8])}' if calls else ''))
     sh = read_tsv(f'{n2}/n02_chromosome_sharing_summary.tsv')
     for G in sorted({r['haplotype'] for r in sh}):
@@ -138,5 +138,5 @@ def build(root, path, commit, label=''):
 
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('--out', required=True); ap.add_argument('--results', required=True); ap.add_argument('--commit', default=''); ap.add_argument('--entry-set', default='', help='label of the entry ids when the outputs do not carry it')
-    A = ap.parse_args(); build(A.out.replace('\\', '/'), A.results, A.commit, A.entry_set)
+    ap = argparse.ArgumentParser(); ap.add_argument('--out', required=True); ap.add_argument('--results', required=True); ap.add_argument('--commit', default=''); ap.add_argument('--entry-set', default='', help='label of the entry ids (default: the one the outputs carry)'); ap.add_argument('--id-prefix', default='WL139.NET')
+    A = ap.parse_args(); build(A.out.replace('\\', '/'), A.results, A.commit, A.entry_set, A.id_prefix)

@@ -277,6 +277,8 @@ def draw(o, run, inv, genomes, e2, e3, nodes, seed, log, tokens=''):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--inv', required=True); ap.add_argument('--run', required=True); ap.add_argument('--out', required=True)
     ap.add_argument('--genomes', nargs='+', default=['Gar', 'Mac']); ap.add_argument('--seed', type=int, default=20261217); ap.add_argument('--no-figures', action='store_true')
+    ap.add_argument('--token-label', default='', help='name of the copy groups, written in the outputs')
     ap.add_argument('--copy-tokens', default='', help='TSV copy_id, token_id, token_state, token_reference_bp: groups used in place of the library entries (empty token_id = copy left out)')
     A = ap.parse_args(); t0 = time.time()
+    import net_common; net_common.TOKEN_LABEL = A.token_label
     build(A.inv, A.run.replace('\\', '/'), A.out.replace('\\', '/'), A.genomes, A.seed, not A.no_figures, log=lambda *a: print(*a, flush=True), tokens=A.copy_tokens); print(f'done in {time.time() - t0:.0f} s')

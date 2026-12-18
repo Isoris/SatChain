@@ -165,9 +165,13 @@ def test_tokens(inv):
     import n01_inference as I, n01_descriptors as DS
     cs = [dict(copy_id=f'c{i}', haplotype='G', host_motif='AC', run_id='b', chain_id='ch', chain_pos=i + 1, entry_id='L', entry_state='element', strand='+', start0=20 * i, end=20 * i + 10, locus_id='l', chrom='1') for i in range(4)]
     with tempfile.TemporaryDirectory() as d:
+        import copy
+        raw = copy.deepcopy(cs)
+
         def table(rows, f): NC.write_tsv(f'{d}/{f}', rows, list(NC.TOKEN_COLS)); return f'{d}/{f}'
         toy = {'copies': cs}; NC.apply_tokens(toy, table([dict(copy_id=f'c{i}', token_id='' if i == 2 else f'T{i % 2}', token_state='element', token_reference_bp=10) for i in range(4)], 'toy.tsv'))
         _, lk = K.oriented_segments(toy['copies']); drop = [(l['from_copy'], l['to_copy']) for l in lk] == [('c0', 'c1')] and len(toy['copies']) == 3
+        NC.apply_tokens(neu := {'copies': raw}, f'{d}/toy.tsv', neutral=True); sg, _ = K.oriented_segments(neu['copies']); neutral = [g['toks'] for g in sg] == [['T0', 'T1', 'G_AC_unassigned', 'T1']] and raw[2]['entry_state'] == 'unassigned'
         try: NC.apply_tokens({'copies': list(cs)}, table([dict(copy_id='c0', token_id='T', token_state='element', token_reference_bp=10)], 'part.tsv')); refused = False
         except SystemExit: refused = True
         ref = {e['entry_id']: e['reference_bp'] for e in NC.read_tsv(os.path.join(inv, 'E_entries.tsv'))}
@@ -178,10 +182,11 @@ def test_tokens(inv):
             for f in sorted(os.listdir(f'{d}/{nm}0')):
                 if f.endswith(('.tsv', '.gz')): n += 1; diff += [f] if NC.read_tsv(f'{d}/{nm}0/{f}') != NC.read_tsv(f'{d}/{nm}1/{f}') else []
     claim('NET13', 'A copy-to-token table replaces the library entries: an identity table gives the same tables, a copy left out breaks its chain (its neighbours are not adjacent), a table that misses copies is refused',
-          'real inventory: all descriptors, inference on 2 small strata (B 99 / 49); toy chain of 4 copies', drop and refused and n == 21 and not diff, f'{n} tables, different {diff}; chain broken {drop}; partial table refused {refused}')
+          'real inventory: all descriptors, inference on 2 small strata (B 99 / 49); toy chain of 4 copies', drop and neutral and refused and n == 21 and not diff, f'{n} tables, different {diff}; chain broken {drop}; neutral token keeps the place {neutral}; partial table refused {refused}')
 
 
-def test_real(root):
+def test_real(root, inv='', tokens='', tag=''):
+    n0 = len(ROWS); want = sum(1 for r in NC.read_tsv(tokens) if r['token_id']) if tokens else 99872
     import networkx as nx
     g = os.path.join(root, 'n_series', 'graphs'); n1 = os.path.join(root, 'n_series', 'n01')
     dup = {}; tot = 0
@@ -213,7 +218,7 @@ def test_real(root):
     cp = sum(int(r['value']) for r in NC.read_tsv(os.path.join(n1, 'n01_pooled.tsv')) if r['scope'].startswith('pooled') and r['quantity'] == 'copies')
     claim('NET08', 'Denominator closure: observed + zero pairs = possible pairs; oriented + excluded links = links; copies in segments + mixed = copies; '
           'pair rows, triplet windows, L2 edges and L3 edge weights equal their denominators', f'real: n01_denominators.tsv against the tables and graph edges, {len(den)} strata',
-          not bad and cp == 99872, f'{len(bad)} failures {bad[:6]}; pooled copies {cp} (inventory 99,872)')
+          not bad and cp == want, f'{len(bad)} failures {bad[:6]}; pooled copies {cp} (expected {want})')
     rt = []
     for f in sorted(os.listdir(g)):
         if not f.endswith('.graphml'): continue
@@ -232,6 +237,9 @@ def test_real(root):
         claim('NET10', 'Every eligible test family names its null, family id and smallest attainable P; ineligible strata carry a reason',
               'real: n01_strata_support.tsv', okp and all(r['reason'] for r in sup if r['eligibility'] == 'INELIGIBLE'), f'{len(sup)} family rows, {len(el)} eligible')
 
+    for r in ROWS[n0:]:
+        if tag: r['id'] += tag; r['how_tested'] += f' [{os.path.basename(root.rstrip("/"))}]'
+
 
 def write_claims(path):
     """replace or append the rows of this test; every other line keeps its bytes (no re-quoting)"""
@@ -245,11 +253,12 @@ def write_claims(path):
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--real', default=''); ap.add_argument('--inv', default='', help='canonical inventory folder: adds the resume check'); ap.add_argument('--no-write', action='store_true'); ap.add_argument('--only', default='')
+    ap.add_argument('--copy-tokens', default='', help='the table the --real outputs were made with'); ap.add_argument('--tag', default='', help='suffix of the claim ids of --real (a second set of outputs)')
     A = ap.parse_args()
     for t in (test_mini, test_margins, test_euler_uniform, test_planted, test_null_uniform, test_fwer):
         if not A.only or t.__name__ in A.only.split(','): t()
     if A.inv and (not A.only or 'test_resume' in A.only.split(',')): test_resume(A.inv)
     if A.inv and (not A.only or 'test_tokens' in A.only.split(',')): test_tokens(A.inv)
-    if A.real: test_real(A.real)
+    if A.real: test_real(A.real, A.inv, A.copy_tokens, A.tag)
     if not A.no_write: write_claims(os.path.join(ROOT, 'tests', 'CLAIMS_RESULTS.tsv'))
     sys.exit(1 if any(r['result'] == 'FAIL' for r in ROWS) else 0)
