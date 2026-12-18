@@ -6,7 +6,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 st = tomllib.load(open(os.path.join(ROOT, 'dag', 'stages.toml'), 'rb'))['stage']; by = {s['id']: s for s in st}
 SET = tomllib.load(open(os.path.join(ROOT, 'config', 'settings.toml'), 'rb')); SW = SET.get('switches', {})
 e = html.escape
-LAB = dict(wired='wired', optional='optional', decision='your decision', external='outside the chain', retired='retired')
+LAB = dict(wired='wired', optional='optional', specified='specified, no code yet', decision='your decision', external='outside the chain', retired='retired')
 LANES = [('small', 'E way', 'every short-motif tract in every array: E elements, compound modules, E library'),
          ('trunk', 'Trunk', 'genome, candidate arrays, step 03, the fork; then the rejoin'),
          ('sat', 'Monomer way', 'every copy of every unit size: families, satDNA library, runs, catalogue, architecture'),
@@ -103,7 +103,7 @@ p { margin:0; max-width:70ch }
 .counts { display:flex; flex-wrap:wrap; gap:10px 22px; font-variant-numeric:tabular-nums }
 .counts b { font-family:var(--display); font-size:22px; font-weight:600; margin-right:6px }
 .chip { display:inline-block; font-size:12px; font-weight:600; letter-spacing:.02em; padding:1px 8px; border-radius:10px; color:#fff; white-space:nowrap }
-.wired{background:var(--wired)} .optional{background:var(--optional)} .decision{background:var(--decision)} .external{background:var(--external)} .retired{background:var(--retired)}
+.wired{background:var(--wired)} .optional{background:var(--optional)} .decision{background:var(--decision)} .external{background:var(--external)} .retired{background:var(--retired)} .specified{background:var(--retired)}
 .graph { background:var(--panel); border:1px solid var(--line); border-radius:6px; overflow:auto; max-height:82vh }
 .graph svg { display:block; font-family:var(--body) }
 .band { stroke:none } .b-trunk{fill:var(--band-trunk)} .b-sat{fill:var(--band-sat)} .b-small{fill:var(--band-small)} .b-xsp{fill:var(--band-xsp)}

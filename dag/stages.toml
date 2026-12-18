@@ -3052,6 +3052,61 @@ spec = "N-series spec v0.7: null_models/N09/02_ACTIVE_false_detection.md"
 reason = "specified 2026-12-17: the lane code exists and runs (code/wl04 of lane WL139, another agent); ported when its results are in. The cut of e_calibrate was chosen on the same NEG- tests (in-sample)"
 
 [[stage]]
+id = "n10"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N10 COPIED SPACING: stretches of an array that return inside the array, found from the distances between the interruptions alone; calibration first"
+scope = "joint"
+state = "optional"
+after = ["e_scan"]
+inputs = ["@each:{run}/epath/compounds/{g}_interruptions.tsv"]
+outputs = ["{nout}/n_series/n10/N10_calibration.tsv", "{nout}/n_series/n10/N10_GATE.json", "{nout}/n_series/n10/N10_arrays.tsv", "{nout}/n_series/n10/N10_summary.tsv", "{nout}/n_series/n10/CHECKS.tsv"]
+cmds = [["{py}", "{code}/n_series/n10_spacing.py", "calibrate", "--run", "{run}", "--out-dir", "{nout}/n_series/n10", "--genomes", "@each:{g}"],
+        ["{py}", "{code}/n_series/n10_spacing.py", "run", "--run", "{run}", "--out-dir", "{nout}/n_series/n10", "--genomes", "@each:{g}"]]
+memcap = 2500
+n_line = "N10"
+unit = "array: interruptions of one host motif at most 200 bp apart, one strand, >= 12 spacers"
+estimands = ["N10 | best local alignment of the spacer series with itself at any shift >= 5; the element sequences at the paired places are an independent check"]
+null_contract = "both needed: spacers randomised inside windows of 8; random order with the same neighbouring pairs. Which copy came first, mechanism and date are not tested"
+controls = "three negative controls (gate) and planted copies of 8, 15 and 30 spacers, 0 or 20 % changed; tests/test_n10_n12.py"
+source = "NEW 2026-12-18 (lane WL143; idea of the author)"
+
+[[stage]]
+id = "n11"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N11 MODULES ACROSS CHROMOSOMES: the same ordered series of elements on two chromosomes of one genome, against the same copies in a shuffled order"
+scope = "joint"
+state = "optional"
+after = ["n00_inventory"]
+inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/E_loci.tsv"]
+outputs = ["{nout}/n_series/n11/N11_summary.tsv", "{nout}/n_series/n11/N11_series.tsv", "{nout}/n_series/n11/CHECKS_chromosomes.tsv"]
+cmds = [["{py}", "{code}/n_series/n11_module_sharing.py", "chromosomes", "--inventory", "{nout}/n_series/n00_inventory", "--out-dir", "{nout}/n_series/n11", "--genomes", "@each:{g}", "--copy-groups={s.n_copy_groups}", "--annotation-label={s.n_annotation_label}"]]
+memcap = 2500
+n_line = "N11"
+unit = "locus; series of 2 to 5 steps (repeats of one element in a row are one step)"
+estimands = ["N11 | loci that share a series with a locus on another chromosome, with >= 2 and with >= 3 different elements"]
+null_contract = "main: steps shuffled inside each block, content and number of steps kept (no step beside an equal one); secondary: copies shuffled inside each block. Two elements in turn can arise on each chromosome alone: read the >= 3 rows for a module"
+controls = "planted module on synthetic loci, series search against exhaustive search: tests/test_n10_n12.py"
+source = "NEW 2026-12-18 (lane WL143; question of the author)"
+
+[[stage]]
+id = "n12"
+group = "7 N-SERIES: E inventory, joint E library, N01-N09 (lane WL139; optional or specified, never in the default chain)"
+title = "N12 MODULES BETWEEN SPECIES: what corresponding loci share at growing scales (one element, two, three, main element of the compound, two and three in order)"
+scope = "joint"
+state = "optional"
+after = ["n00_inventory"]
+inputs = ["{nout}/n_series/n00_inventory/E_copies.tsv.gz", "{nout}/n_series/n00_inventory/E_loci.tsv"]
+outputs = ["{nout}/n_series/n12/N12_summary.tsv", "{nout}/n_series/n12/N12_locus_pairs.tsv", "{nout}/n_series/n12/N12_correspondence.tsv", "{nout}/n_series/n12/CHECKS_species.tsv"]
+cmds = [["{py}", "{code}/n_series/n11_module_sharing.py", "species", "--inventory", "{nout}/n_series/n00_inventory", "--out-dir", "{nout}/n_series/n12", "--genomes", "@each:{g}", "--paf={s.n_species_paf}", "--fasta", "@each:{g}={g.fasta}", "--copy-groups={s.n_copy_groups}", "--annotation-label={s.n_annotation_label}"]]
+memcap = 2500
+n_line = "N12"
+unit = "pair of corresponding loci (found from the flanks, never from the elements)"
+estimands = ["N12 | share of pairs per scale against loci on other chromosomes with the same host motif and element number; order beyond content"]
+null_contract = "descriptive: one haplotype per species; exact mean over the reference loci, bootstrap over chromosomes. No age, gain or loss"
+controls = "a locus against itself with 30 % of its copies lost; planted module on synthetic loci: tests/test_n10_n12.py. Needs settings n_species_paf"
+source = "NEW 2026-12-18 (lane WL143; question of the author: one shared element is too easy)"
+
+[[stage]]
 id = "release_manifest"
 memcap = 5000      # 2026-12-05 author: default guard cap 5 GB for stages without their own cap (not in any fingerprint)
 group = "12 CROSS-SPECIES LAYER (downstream of the annotation core, provisional)"

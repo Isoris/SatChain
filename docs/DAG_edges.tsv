@@ -309,6 +309,9 @@ e_joint_library	n07
 cmc_run	n07
 n00_inventory	n08
 n00_inventory	n09
+e_scan	n10
+n00_inventory	n11
+n00_inventory	n12
 gfinal	release_manifest
 release_manifest	results_folder
 satdna_report	results_folder

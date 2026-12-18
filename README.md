@@ -128,6 +128,23 @@ Monomer analyses are placed by what they read: copies only (the fork, the detect
 letters (the monomer transition graph, the cross-species library) after the definitions; runs and transitions after the catalogue;
 loci after the architecture. The four-level hierarchy of the slides presents results; it is not this order.
 
+## Elements and modules: three optional tests (2026-12-18)
+
+Never part of the default chain; run them on an overlay, the run of record stays read only:
+
+```
+python -B -P -X utf8 code/n_series/run_overlay.py --run RUN --overlay OUT --genomes-toml config/genomes_v102.toml --stages n00_inventory n10 n11 n12 --set n_species_paf=A_vs_B.paf [--plan]
+```
+
+- **n10, copied spacing**: finds a stretch that returns inside an array from the distances between the elements alone, up- or downstream;
+  the element sequences are the independent check. Arrays with both strands are counted, not tested.
+- **n11, modules across chromosomes**: the same ordered series on two chromosomes, against the same steps in another order inside each block.
+  For a module read the rows with three or more different elements: two elements in turn (A B A B) can arise on each chromosome alone.
+- **n12, modules between species**: what corresponding loci share at growing scales, from one element to three in order, against loci on
+  other chromosomes with the same host repeat. Needs an alignment of the two genomes.
+
+Tests with planted truth: `tests/test_n10_n12.py`.
+
 ## What changed against v4.9b, in short
 
 - **One driver, DAG as data**, genomes and paths from one configuration; dry-run per genome.

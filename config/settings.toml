@@ -129,6 +129,8 @@ n00_expected_copies = ""
 # ADDED 2026-12-18 (N-series, author directive WL139_E_LENGTH_CONSTRAINT): copy -> token table of stages n04, n05, n06bc ("" = the entries of the E library v1.1.0) and its name in every output table.
 n_copy_groups = ""
 n_annotation_label = ""
+# ADDED 2026-12-18 (lane WL143): alignment of the two genomes (PAF, first genome = query, second = target) that stage n12 uses to find corresponding loci; "" = n12 stops and says so.
+n_species_paf = ""
 # ---- the size rule of the fork (code/sizerule.py): "legacy_v49" = the limits the code had; "design" = the author's limits. DECISION D1.
 size_rule = "legacy_v49"
 # ---- the fork is NON-EXCLUSIVE and has no mode: the chain always runs on every unit size (docs/SPEC_fork_evidence_layers_v5.0.md).

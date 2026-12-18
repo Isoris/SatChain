@@ -390,10 +390,10 @@ def _lines(p):
     import gzip
     with (gzip.open(p, 'rt', encoding='utf-8') if p.endswith('.gz') else open(p, encoding='utf-8')) as fh: return [l.rstrip('\r\n') for l in fh if not l.startswith('#')]
 
-@claim('C45', 'N-SERIES stages registered: n00_inventory, e_joint_library, n01-n09 are stages of group 7; implemented ones (optional) have a command whose script compiles, the others are state "specified" with no command and a reason; the driver refuses to enable a specified stage', 'dag: dag/stages.toml + code/satchain_v5.py (STATES, --with guard)')
+@claim('C45', 'N-SERIES stages registered: n00_inventory, e_joint_library, n01-n12 are stages of group 7; implemented ones (optional) have a command whose script compiles, the others are state "specified" with no command and a reason; the driver refuses to enable a specified stage', 'dag: dag/stages.toml + code/satchain_v5.py (STATES, --with guard)')
 def _():
     import ast
-    want_ = ['n00_inventory', 'e_joint_library', 'n01', 'n02', 'n03', 'n04', 'n05', 'n06a', 'n06bc', 'n07', 'n08', 'n09']; bad = []
+    want_ = ['n00_inventory', 'e_joint_library', 'n01', 'n02', 'n03', 'n04', 'n05', 'n06a', 'n06bc', 'n07', 'n08', 'n09', 'n10', 'n11', 'n12']; bad = []
     for i in want_:
         s = by.get(i)
         if not s: bad.append(f'{i} missing'); continue

@@ -221,6 +221,9 @@ flowchart TD
     n07[["n07<br/>N07 COMPARATIVE ARCHITECTURE: corresponding loci of the two <br/>(specified, off)"]]:::specified
     n08[["n08<br/>N08 DETECTION LOSS under truth-controlled perturbation (subs<br/>(specified, off)"]]:::specified
     n09[["n09<br/>N09 FALSE DETECTION under realistic negatives: held-out end-<br/>(specified, off)"]]:::specified
+    n10[["n10<br/>N10 COPIED SPACING: stretches of an array that return inside<br/>(optional, off)"]]:::optional
+    n11[["n11<br/>N11 MODULES ACROSS CHROMOSOMES: the same ordered series of e<br/>(optional, off)"]]:::optional
+    n12[["n12<br/>N12 MODULES BETWEEN SPECIES: what corresponding loci share a<br/>(optional, off)"]]:::optional
   end
   prep_genome --> genome
   genome --> genome_denominators
@@ -532,6 +535,9 @@ flowchart TD
   cmc_run --> n07
   n00_inventory --> n08
   n00_inventory --> n09
+  e_scan --> n10
+  n00_inventory --> n11
+  n00_inventory --> n12
   gfinal --> release_manifest
   release_manifest --> results_folder
   satdna_report --> results_folder
