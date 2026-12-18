@@ -1,12 +1,12 @@
 """n_series.inventory.copies: one row per E copy (product E_copies). Inputs are the SatChain E-path compound-scan tables (e_compound_scan.py), the E library
 v1.1.0 (e_library.py), the per-copy host table E_PERIOD_TABLE (epm_build.py) and the haplotype FASTA. No paths inside the functions.
-SatChain functions used: satutils.io.Fasta (raw=True keeps the case, for the soft-mask count) and satutils.seq.rc, through .io. The copy rule
+SatChain functions used: satutils.io.Fasta (raw=True keeps the case, for the soft-mask count) and satutils.seq.rc, through .inv_io. The copy rule
 (short interruption between two host tracts, reading = rc when flank_strand '-') is that of e_compound_scan.py (lines 709-715 at v5.0.2)
 and is checked here by re-extraction, not re-implemented. The parent-copy table and the period table are optional inputs: a path that
 does not exist gives empty joins and an INFO row in the checks (test trees), never a silent PASS."""
 import bisect, collections, hashlib, os
 import edlib
-from .io import read_tsv, rc, Fasta, check_row
+from .inv_io import read_tsv, rc, Fasta, check_row
 
 COPY_COLUMNS = ['copy_id', 'copy_uid', 'haplotype', 'chrom', 'start0', 'end', 'length_bp', 'strand', 'sequence_reading', 'sequence_genome_plus', 'extraction_equal',
                 'orientation_check', 'boundary_status', 'host_motif', 'host_left_flank_reading', 'host_phase', 'entry_id', 'library_id', 'entry_state', 'variant_id',

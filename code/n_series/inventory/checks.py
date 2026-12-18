@@ -1,6 +1,6 @@
 """n_series.inventory.checks: cross-product checks (total count, chain closure) and the state-count table (products CHECKS, STATE_COUNTS)."""
 import collections
-from .io import check_row
+from .inv_io import check_row
 
 CHECK_COLUMNS = ['check', 'genome', 'n_tested', 'n_fail', 'result', 'detail']
 STATE_FIELDS = ('entry_state', 'callability', 'boundary_status', 'orientation_check', 'direct_run_overlap')

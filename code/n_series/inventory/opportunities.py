@@ -2,7 +2,7 @@
 Eligible slot = one short interruption of a compound block (where the scan can call an E copy); host_tract_bp_est = block length - short-interruption bp - module-junction bp
 (point changes stay in the tract bp; the scan writes no per-tract coordinates). Inputs: <G>_compounds / _interruptions / _regions / _module_boundaries rows + copies."""
 import collections
-from .io import check_row
+from .inv_io import check_row
 
 MOTIF_COLUMNS = ['haplotype', 'host_motif', 'blocks', 'blocks_with_slots', 'blocks_with_E', 'blocks_masked', 'block_bp', 'host_tract_bp_est', 'eligible_slots', 'e_copies',
                  'e_copies_above_chance', 'slot_fill_E']

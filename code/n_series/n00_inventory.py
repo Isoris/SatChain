@@ -8,7 +8,7 @@ usage: python -B -P -X utf8 code/n_series/n00_inventory.py --run <run root> [--o
            [--mask <bed>] [--expected-total N] [--out-dir <folder>]"""
 import argparse, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from n_series.inventory.io import write_tsv, read_mask_bed
+from n_series.inventory.inv_io import write_tsv, read_mask_bed
 from n_series.inventory import copies as C, entries as E, chains as CH, opportunities as O, checks as K
 
 SUB = 'n_series/n00_inventory'

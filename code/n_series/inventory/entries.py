@@ -1,6 +1,6 @@
 """n_series.inventory.entries: one row per E entry (product E_entries) + per-entry count reconciliation checks. Inputs: <G>_elements.tsv rows and the copies of einv.copies."""
 import collections
-from .io import check_row
+from .inv_io import check_row
 
 
 def build_entries(genome, elements, copies, lib_ids, library_version='E 1.1.0'):
