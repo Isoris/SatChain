@@ -234,11 +234,13 @@ def test_real(root):
 
 
 def write_claims(path):
-    with open(path, encoding='utf-8', newline='') as fh: rows = list(csv.DictReader(fh, delimiter='\t'))
-    cols = list(rows[0]) if rows else ['id', 'claim', 'how_tested', 'result', 'detail']; new = {r['id']: r for r in ROWS}
-    out = [new.pop(r['id'], r) for r in rows] + list(new.values())
-    with open(path, 'w', encoding='utf-8', newline='') as fh:
-        w = csv.DictWriter(fh, cols, delimiter='\t', lineterminator='\n', extrasaction='ignore'); w.writeheader(); w.writerows(out)
+    """replace or append the rows of this test; every other line keeps its bytes (no re-quoting)"""
+    with open(path, encoding='utf-8', newline='') as fh: lines = fh.read().splitlines(keepends=True)
+    cols = lines[0].rstrip('\r\n').split('\t'); nl = '\r\n' if lines[0].endswith('\r\n') else '\n'
+    new = {r['id']: '\t'.join(' '.join(str(r.get(c, '')).split()) for c in cols) + nl for r in ROWS}
+    if not lines[-1].endswith('\n'): lines[-1] += nl
+    out = [new.pop(l.split('\t', 1)[0], l) for l in lines] + list(new.values())
+    with open(path, 'w', encoding='utf-8', newline='') as fh: fh.write(''.join(out))
 
 
 if __name__ == '__main__':
