@@ -46,6 +46,7 @@ if want('n04'):
     c = BO.coverage(np.array([[0, 1, 0, 1, 0, 1, 0, 1]]), 1, 99, True); check('n04: filters refuse a pattern of two labels', c[0] == 0)
     mod = [(0, 1), (2,), (3, 4), (5,)]; t = N4.test_unit(mod * 4, 'x', 199); t2 = N4.test_unit(mod * 4, 'x', 199); check('n04: planted module of 4 blocks x 4 copies is called by both tests', t['p'] <= .05 and t['p_search'] <= .05, (t['p'], t['p_search']))
     check('n04: same key, same result', t['p'] == t2['p'] and (t['cov_null'] == t2['cov_null']).all() and (t['max_null'] == t2['max_null']).all())
+    rr = lambda a, b: N4.rate_row('null', 'x', [0.01] * a + [1.0] * (1000 - a), [0.01] * b + [1.0] * (1000 - b), 1000); g = [[v['state'] for v in N4.gate_of(rr(*x)).values()] for x in ((50, 50), (91, 50), (91, 208))]; check('n04: one failing null cell closes the gate of that test only', g == [['ELIGIBLE'] * 2, ['NOT_ELIGIBLE', 'ELIGIBLE'], ['NOT_ELIGIBLE'] * 2], g)
     check('n04: P floor and ties', N4.p_upper(1.0, np.array([1.0, .5, .5])) == 0.5 and N4.p_upper(1.0, np.zeros(999)) == 0.001)
 
 if want('groups'):
@@ -60,6 +61,11 @@ if want('groups'):
         check('groups: default = the entries of the inventory', c['tok'] == ['E1+', 'E1+', 'E2+', 'E1+'] and c['gaps'] == [30, 30, 30] and (T['E1']['copies'], T['E1']['copies_length_ok']) == (3, 2), (c, T['E1']))
         write_tsv(f'{d}/g.tsv', [dict(copy_id=f'c{k}', group_id=g) for k, g in enumerate(('A', '', 'B', 'A'))], ['copy_id', 'group_id']); C = CG.load_copies(d, f'{d}/g.tsv'); c = CG.chains(C)[0]; T = {x['token']: x for x in CG.group_table(C)}
         check('groups: a copy without annotation is no token and the gap spans it', c['tok'] == ['A+', 'B+', 'A+'] and c['gaps'] == [30 + 8 + 30, 30] and T['A']['copies'] == 2 and T['A']['ref'] == LONG, c)
+        tk = lambda bp: write_tsv(f'{d}/t.tsv', [dict(copy_id=f'c{k}', token_id=g, token_state='element' if g else '', token_reference_bp=bp if g == 'A' else 5 if g else '') for k, g in enumerate(('A', 'A', 'B', 'A'))], ['copy_id', 'token_id', 'token_state', 'token_reference_bp'])
+        tk(8); T = {x['token']: x for x in CG.group_table(CG.load_copies(d, f'{d}/t.tsv'))}; check('groups: token_id columns; the reference has the stated length', T['A']['ref'] == LONG[:8] and T['A']['modal'] == LONG and T['A']['state'] == 'element', T['A']); tk(9)
+        try: CG.load_copies(d, f'{d}/t.tsv'); ok = False
+        except SystemExit: ok = True
+        check('groups: a reference length without a reading is refused', ok)
         write_tsv(f'{d}/bad.tsv', [dict(copy_id='c0', group_id='A')], ['copy_id', 'group_id'])
         try: CG.load_copies(d, f'{d}/bad.tsv'); ok = False
         except SystemExit: ok = True

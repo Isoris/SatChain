@@ -5,6 +5,8 @@ entry can hold copies of very different length. A regrouped table replaces them 
       one row per inventory copy; an EMPTY group_id = the copy is not annotated: it stops being a token and is read as ordinary interruption
       (the gap between its neighbours spans it). group_state 'element' = eligible for N06c (default 'element' when the column is absent);
       reference_sequence default = the most common reading of the group (longer, then alphabetical, on ties)
+      the names token_id, token_state, token_reference_bp are read too; with token_reference_bp the reference is the most common reading of
+      that length (no such reading = stop)
   --annotation-label <text>       written into every table, so that two annotations are never mixed up
 A copy missing from the file, or an unknown copy_id, stops the stage."""
 import collections, os, sys
@@ -36,14 +38,17 @@ def load_copies(inv, groups=''):
         return C
     G = read_tsv(groups); g = {r['copy_id']: r for r in G}; ids = {c['copy_id'] for c in C}
     if len(g) != len(G) or set(g) != ids: sys.exit(f'!! {groups}: {len(G)} rows, {len(g)} copy ids, {len(ids - set(g))} inventory copies missing, {len(set(g) - ids)} unknown')
-    for c in C: r = g[c['copy_id']]; c.update(token=r['group_id'], state=r.get('group_state') or 'element', ref=r.get('reference_sequence') or '')
+    if G and not {'group_id', 'token_id'} & set(G[0]): sys.exit(f'!! {groups}: no column group_id or token_id')
+    for c in C: r = g[c['copy_id']]; c.update(token=r.get('group_id') or r.get('token_id') or '', state=r.get('group_state') or r.get('token_state') or 'element', ref=r.get('reference_sequence') or '', ref_bp=int(r.get('token_reference_bp') or 0))
     by = collections.defaultdict(list)
     for c in C:
         if c['token']: by[c['token']].append(c)
     for t, v in by.items():
         if len({(c['haplotype'], c['host_motif']) for c in v}) > 1: sys.exit(f'!! group {t} mixes haplotypes or host motifs')
         if not all(c['ref'] for c in v):
-            q = modal([c['sequence_reading'] for c in v])
+            bp = {c['ref_bp'] for c in v}; x = [c['sequence_reading'] for c in v if bp == {0} or len(c['sequence_reading']) in bp]
+            if len(bp) > 1 or not x: sys.exit(f'!! group {t}: reference lengths {sorted(bp)}, readings of that length {len(x)}')
+            q = modal(x)
             for c in v: c['ref'] = q
     return C
 

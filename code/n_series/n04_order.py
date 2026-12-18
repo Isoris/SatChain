@@ -137,6 +137,13 @@ def add(path, r):
     with open(path, 'a', encoding='utf-8', newline='\n') as fh: fh.write(json.dumps(r) + '\n')
 
 
+def gate_of(R):
+    g = {}
+    for t in ('N04A_BLOCK_PERMUTATION', 'N04MAX_SEARCH_REPLAY'):
+        bad = [r['cell'] for r in R if r['analysis_id'] == t and r['kind'] == 'null' and r['clearly_above_alpha']]; g[t] = dict(state='NOT_ELIGIBLE' if bad else 'ELIGIBLE', failing_null_cells=bad)
+    return g
+
+
 def calibrate(a, log):
     ch = load_chains(a); models = fit_models(ch); shapes = []
     for c in ch:
@@ -144,7 +151,9 @@ def calibrate(a, log):
         if not structural(b): shapes.append(([len(x) for x in b], c['run'].split(':')[0], sorted(set(c['tok']))))
     log(len(shapes), 'real block shapes'); ck = f'{a.work}/n04_calibration.jsonl'; done = jsonl(ck); R = []; PW = []
     cells = [('null', c) for c in K.NULL_CELLS] + [('report', c) for c in K.REPORT_CELLS] + [('power', f'{m} blocks, {n} copies, loss {l}') for m in (2, 3, 4) for n in (3, 4, 6) for l in (0, 0.1, 0.25)]
+    skipped = []
     for kind, cell in cells:
+        if cell not in done and kind != 'null' and all(v['failing_null_cells'] for v in gate_of(R).values()): skipped.append(cell); continue      # both tests are NOT ELIGIBLE already: power has no use
         if cell not in done:
             ps = []; pm = []; tried = 0; want = a.reps if kind != 'power' else max(20, a.reps // 4); r = rng_of('sim', cell); cap = (20 if kind != 'power' else 4) * want
             while len(ps) < want and tried < cap:                            # batches give the numbers of a one-by-one loop: each chain has its own seed, and the batch is read in order until `want`
@@ -164,11 +173,9 @@ def calibrate(a, log):
         d = done[cell]; (PW if kind == 'power' else R).extend(rate_row(kind, cell, d['ps'], d['pm'], d['tried']))
     for r in PW: r['power_label'] = '' if r['rate'] == '' else 'power >= 0.8' if r['rate'] >= 0.8 else 'insufficient power'; r.pop('clearly_above_alpha'); r.pop('lower_bound_rule')
     write_tsv(f'{a.out_dir}/N04_calibration.tsv', R, CALC); write_tsv(f'{a.out_dir}/N04_power.tsv', PW, [c for c in CALC if c not in ('clearly_above_alpha', 'lower_bound_rule')] + ['power_label'])
-    gate = {}
-    for t in ('N04A_BLOCK_PERMUTATION', 'N04MAX_SEARCH_REPLAY'):
-        bad = [r['cell'] for r in R if r['analysis_id'] == t and r['kind'] == 'null' and r['clearly_above_alpha']]; gate[t] = dict(state='NOT_ELIGIBLE' if bad else 'ELIGIBLE', failing_null_cells=bad)
-    with open(f'{a.out_dir}/N04_GATE.json', 'w', encoding='utf-8', newline='\n') as fh: json.dump(dict(contract=K.VERSION, commit=git_commit(), reps=a.reps, **CG.provenance(a), gate=gate), fh, indent=1)
-    log(json.dumps(gate)); return 0
+    gate = gate_of(R)
+    with open(f'{a.out_dir}/N04_GATE.json', 'w', encoding='utf-8', newline='\n') as fh: json.dump(dict(contract=K.VERSION, commit=git_commit(), reps=a.reps, **CG.provenance(a), cells_not_computed=skipped, reason_not_computed='both tests had failed a null cell, so the gate was decided' if skipped else '', gate=gate), fh, indent=1)
+    log(len(skipped), 'report and power cells not computed'); log(json.dumps(gate)); return 0
 
 
 def bh(p):
