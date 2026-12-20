@@ -154,6 +154,9 @@ arch_axes	arch_evidence
 runpair	arch_evidence
 arch_evidence	arch_cp_class
 abh_controls	arch_cp_class
+arch_tables	arch_major_arrays
+arch_major_arrays	arch_genes_near_arrays
+arch_major_arrays	arch_array_correspondence
 arch_evidence	garch
 e_seeds	profile_anchors
 defs5_apply	profile_anchors

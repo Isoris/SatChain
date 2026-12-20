@@ -156,3 +156,13 @@ Listed in `OPEN_DECISIONS.md`, section D.
 `prep_genome`, `genome`, `annotation` (inputs checked before anything runs); `stage03` (untouched step-03 tables kept apart);
 **`fork`**, `gfork`; **`xsp_export`, `xsp_update`, `gxsp`** (cross-species library); **`merge`**; report-only `amb_*` / `abl_*`
 stages (ambiguity rule, evidence state of I and S, ablation).
+
+## Added 2026-12-20: array context (lane WL143; author: "yes add the three steps to SatChain")
+
+| step | script | v5.0 |
+|---|---|---|
+| genes near arrays | `code/array_context.py genes` | **optional**: `arch_genes_near_arrays` (port of `genes_near_arrays.py`, r73; all-loci table of the run of record byte-identical) |
+| major satellite array per chromosome | `code/array_context.py major` | **optional**: `arch_major_arrays` (rule of lanes L35 / L61; 51 arrays of the run of record with the given cluster BED) |
+| arrays at corresponding positions of two genomes | `code/array_context.py correspond` | **optional**: `arch_array_correspondence` (port of lanes L26 l07_03 / l07_14 and L35 s02v2; flank genes by gene id, not symbol) |
+
+Off by default: a default run is unchanged. Columns: `docs/ARRAY_CONTEXT_COLUMNS.tsv`. Tests: `tests/test_array_context.py`.

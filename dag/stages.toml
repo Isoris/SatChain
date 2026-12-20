@@ -1470,6 +1470,53 @@ cmds = [["{py}", "{code}/arch_cp_class.py", "--arch", "{s.arch}", "--out", "{s.a
 source = "NEW STAGE 2026-11-29 (arch_cp_class.py, tests/test_arch_cp_class.py): P is read from the claim 'same interruption end to end AND shared junction architecture' with its evidence status; a locus of the same element inserted independently is flagged same_element_not_same_unit and is not P."
 
 [[stage]]
+id = "arch_major_arrays"
+memcap = 2000
+group = "8 architecture layer"
+title = "MAJOR SATELLITE ARRAYS: per chromosome the satellite array with the most satellite sequence inside the main cluster of runs with a period of 200-240 bp (merged within 500 kb, >= 20 kb); clusters holding only an RNA-gene array are reported, no major array"
+scope = "joint"
+state = "optional"
+after = ["arch_tables"]
+inputs = ["{s.arch}/loci.tsv", "@each:{run}/run/cat59/59_catalogue_{g}.tsv", "@each:{g.fasta}"]
+outputs = ["{s.arch}/array_context/major_arrays.tsv", "{s.arch}/array_context/major_arrays_trace.tsv", "{s.arch}/array_context/major_DONE.json"]
+cmds = [["{py}", "{code}/array_context.py", "major", "--loci", "{s.arch}/loci.tsv", "--catalogue", "@each:{g}={run}/run/cat59/59_catalogue_{g}.tsv", "--fai", "@each:{g}={g.fasta}.fai",
+         "--clusters", "@each:{g}={g.major_clusters|}", "--period-min", "{s.major_period_min}", "--period-max", "{s.major_period_max}", "--merge-bp", "{s.major_merge_bp}", "--min-bp", "{s.major_min_bp}",
+         "--out-dir", "{s.arch}/array_context"]]
+reason = "optional 2026-12-20: new step, off by default so the results of a default run are unchanged. Genome key major_clusters (BED) gives the clusters instead of the runs (the run of record used the TRF-based cluster BED of the annotation)"
+source = "NEW 2026-12-20 (lane WL143; author: 'yes add the three steps to SatChain'). Port of the rule of lanes L35 / L61 (51 arrays of the run of record). tests/test_array_context.py"
+
+[[stage]]
+id = "arch_genes_near_arrays"
+memcap = 2000
+group = "8 architecture layer"
+title = "GENES NEAR ARRAYS: every gene inside or within 200 kb of every array (locus) and of every major array; per-array summary with the nearest gene on each side"
+scope = "joint"
+state = "optional"
+after = ["arch_major_arrays"]
+inputs = ["{s.arch}/loci.tsv", "{s.arch}/array_context/major_arrays.tsv", "@each:{g.func_dir}/{g.prefix}_genes_lifton/{g.prefix}.lifton.gff3"]
+outputs = ["{s.arch}/array_context/genes_within_200kb_all_loci.tsv", "{s.arch}/array_context/summary_all_loci.tsv", "{s.arch}/array_context/genes_within_200kb_major_arrays.tsv", "{s.arch}/array_context/summary_major_arrays.tsv"]
+cmds = [["{py}", "{code}/array_context.py", "genes", "--loci", "{s.arch}/loci.tsv", "--major", "{s.arch}/array_context/major_arrays.tsv", "--gff", "@each:{g}={g.func_dir}/{g.prefix}_genes_lifton/{g.prefix}.lifton.gff3",
+         "--flank", "200000", "--out-dir", "{s.arch}/array_context"]]
+reason = "optional 2026-12-20: new step, off by default. Joins by chromosome and coordinates only; gene names are copied for reading"
+source = "NEW 2026-12-20 (lane WL143). Port of genes_near_arrays.py (r73): the all-loci table of the run of record is byte-identical. tests/test_array_context.py"
+
+[[stage]]
+id = "arch_array_correspondence"
+memcap = 3000
+group = "8 architecture layer"
+title = "ARRAY CORRESPONDENCE: the 200-kb flanks of every major array placed on the corresponding chromosome of the other genome (20-mers, else single-copy flank genes by id); position H / O / N / U / X; reciprocal pairs"
+scope = "joint"
+state = "optional"
+after = ["arch_major_arrays"]
+inputs = ["{s.arch}/array_context/major_arrays.tsv", "{s.arch}/loci.tsv", "@each:{g.fasta}", "@each:{run}/run/cat59/59_catalogue_{g}.tsv"]
+outputs = ["{s.arch}/array_context/array_correspondence.tsv", "{s.arch}/array_context/array_correspondence_pairs.tsv", "{s.arch}/array_context/correspond_DONE.json"]
+cmds = [["{py}", "{code}/array_context.py", "correspond", "--major", "{s.arch}/array_context/major_arrays.tsv", "--loci", "{s.arch}/loci.tsv", "--fasta", "@each:{g}={g.fasta}",
+         "--catalogue", "@each:{g}={run}/run/cat59/59_catalogue_{g}.tsv", "--gff", "@each:{g}={g.func_dir}/{g.prefix}_genes_lifton/{g.prefix}.lifton.gff3",
+         "--pairs={s.ac_corresponding_chromosomes}", "--orthologs={s.ac_orthologs}", "--out-dir", "{s.arch}/array_context"]]
+reason = "optional 2026-12-20: new step, off by default. Two genomes; one genome only = skipped with a receipt. Corresponding chromosomes from settings ac_corresponding_chromosomes, else derived from shared single-copy gene ids"
+source = "NEW 2026-12-20 (lane WL143). Port of lanes L26 (l07_03, l07_14) and L35 s02v2; flank genes joined by gene id (Dbxref GeneID of the lift-over), never by symbol as in l07_14. tests/test_array_context.py"
+
+[[stage]]
 id = "runpair"
 group = "8 architecture layer"
 title = "Run-pair concordance: are two runs of one family in one locus one interrupted array or two arrays? (five signatures, pooled NEG- pairs)"

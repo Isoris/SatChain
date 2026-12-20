@@ -131,6 +131,15 @@ n_copy_groups = ""
 n_annotation_label = ""
 # ADDED 2026-12-18 (lane WL143): alignment of the two genomes (PAF, first genome = query, second = target) that stage n12 uses to find corresponding loci; "" = n12 stops and says so.
 n_species_paf = ""
+# ADDED 2026-12-20 (lane WL143, array context stages arch_major_arrays / arch_array_correspondence; optional, never in the default chain):
+# the main cluster of runs per chromosome (period window, merge distance, minimum bp of runs); genome key major_clusters (BED) replaces the run clusters
+major_period_min = 200
+major_period_max = 240
+major_merge_bp = 500000
+major_min_bp = 20000
+# chrom<TAB>corresponding_chrom table ("" = derived from shared single-copy gene ids); gene_id_1<TAB>gene_id_2 table ("" = the Dbxref GeneID of the lift-over is the shared id)
+ac_corresponding_chromosomes = ""
+ac_orthologs = ""
 # ---- the size rule of the fork (code/sizerule.py): "legacy_v49" = the limits the code had; "design" = the author's limits. DECISION D1.
 size_rule = "legacy_v49"
 # ---- the fork is NON-EXCLUSIVE and has no mode: the chain always runs on every unit size (docs/SPEC_fork_evidence_layers_v5.0.md).

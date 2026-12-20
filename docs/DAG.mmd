@@ -129,6 +129,9 @@ flowchart TD
     runpair[["runpair<br/>Run-pair concordance: are two runs of one family in one locu"]]:::wired
     arch_evidence[["arch_evidence<br/>Architecture evidence: planted POS- / NEG- controls and an e"]]:::wired
     arch_cp_class[["arch_cp_class<br/>Manuscript class of an array locus: gene array / P (composit"]]:::wired
+    arch_major_arrays[["arch_major_arrays<br/>MAJOR SATELLITE ARRAYS: per chromosome the satellite array w<br/>(optional, off)"]]:::optional
+    arch_genes_near_arrays[["arch_genes_near_arrays<br/>GENES NEAR ARRAYS: every gene inside or within 200 kb of eve<br/>(optional, off)"]]:::optional
+    arch_array_correspondence[["arch_array_correspondence<br/>ARRAY CORRESPONDENCE: the 200-kb flanks of every major array<br/>(optional, off)"]]:::optional
     garch[["garch<br/>GATE garch: controls inside limits or the method is FAILED_V"]]:::wired
     arch_layers[["arch_layers<br/>Architecture loci and features joined to the feature layers "]]:::wired
   end
@@ -380,6 +383,9 @@ flowchart TD
   runpair --> arch_evidence
   arch_evidence --> arch_cp_class
   abh_controls --> arch_cp_class
+  arch_tables --> arch_major_arrays
+  arch_major_arrays --> arch_genes_near_arrays
+  arch_major_arrays --> arch_array_correspondence
   arch_evidence --> garch
   e_seeds --> profile_anchors
   defs5_apply --> profile_anchors

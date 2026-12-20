@@ -1,0 +1,56 @@
+file	column	meaning	unit
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	haplotype	genome id of the array
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	locus_id (all loci) / array_id (major arrays)	array id of the architecture layer (loci.tsv)
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	chrom	chromosome
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	array_start0, array_end	array coordinates, 0-based half-open	bp
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	family	dominant family of the array
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	architecture_class	class of the array (loci.tsv arch_class)
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	gene_id	GFF3 ID of the gene (top-level gene or pseudogene)
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	transcript_id	child transcript with the largest summed exon length (ties: longest span, then id); empty without a transcript
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	gene_name, gene_biotype, gene_description	copied from the GFF3 attributes Name (or gene), gene_biotype, description; for reading only, never used to join
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	gene_start0, gene_end, strand	gene coordinates, 0-based half-open (GFF3 start - 1, end)	bp
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	side	inside = the gene overlaps the array; left = the gene ends at or before array_start0; right = it starts at or after array_end
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	overlap	for side inside: full (gene within the array) or partial
+genes_within_200kb_all_loci.tsv / genes_within_200kb_major_arrays.tsv	distance_bp	0 inside; left: array_start0 - gene_end; right: gene_start0 - array_end. Rows have distance_bp <= flank	bp
+summary_all_loci.tsv / summary_major_arrays.tsv	genes_inside	genes that overlap the array	genes
+summary_all_loci.tsv / summary_major_arrays.tsv	genes_within_50kb, genes_within_100kb, genes_within_200kb	genes within 50 / 100 / 200 kb, inside included (each capped at the flank)	genes
+summary_all_loci.tsv / summary_major_arrays.tsv	nearest_left_gene_id, nearest_left_gene_name, nearest_left_distance_bp	nearest gene left of the array on the whole chromosome (not limited by the flank); empty when none (array at the chromosome start)	bp
+summary_all_loci.tsv / summary_major_arrays.tsv	nearest_right_gene_id, nearest_right_gene_name, nearest_right_distance_bp	the same on the right	bp
+major_arrays.tsv	haplotype, chrom	genome and chromosome
+major_arrays.tsv	array_id	the major satellite array: the satellite array (locus of loci.tsv) with the most satellite sequence inside the main cluster
+major_arrays.tsv	array_start0, array_end, array_kb	coordinates of the whole array (it may extend beyond the cluster)	bp; kb
+major_arrays.tsv	array_family	dominant family of the array (loci.tsv)
+major_arrays.tsv	array_main_family_in_cluster	family with the most satellite run bp of this array inside the cluster
+major_arrays.tsv	architecture_class	class of the array (loci.tsv arch_class)
+major_arrays.tsv	cluster_start0, cluster_end, cluster_kb	main cluster of the chromosome: runs with a period in [period_min, period_max] (any element class) merged when <= merge_bp apart, >= min_bp of runs; the cluster with the most such run bp is the main one (or the given BED interval)	bp; kb
+major_arrays.tsv	array_satellite_bp_in_cluster	satellite run bp (element class satellite, union) of the array inside the cluster	bp
+major_arrays.tsv	satellite_share_of_cluster	satellite run bp in the cluster / cluster length	fraction
+major_arrays.tsv	n_satellite_arrays_in_cluster	arrays with satellite runs inside the cluster	arrays
+major_arrays_trace.tsv	chrom_bp	chromosome length (from the .fai; empty without one)	bp
+major_arrays_trace.tsv	status	major_array; rna_gene_array_cluster (the cluster holds no satellite run, only RNA-gene array runs: no major array); no_satellite_in_cluster (runs of other classes only); no_cluster
+major_arrays_trace.tsv	cluster_source	runs (clusters from the run catalogue) or bed (clusters given with --clusters / genome key major_clusters)
+major_arrays_trace.tsv	n_clusters	clusters of the chromosome that pass min_bp (or given intervals)	clusters
+major_arrays_trace.tsv	cluster_period_bp_in_window	run bp (union) with a period in the window inside the main cluster	bp
+major_arrays_trace.tsv	satellite_bp_in_cluster	satellite run bp (union) inside the main cluster	bp
+major_arrays_trace.tsv	main_tandem_class_in_cluster	element class with the most run bp inside the cluster (e.g. satellite, gene_array:5S_rRNA)
+major_arrays_trace.tsv	largest_satellite_array_of_chromosome	array with the most satellite run bp on the whole chromosome
+major_arrays_trace.tsv	largest_satellite_array_outside_cluster	yes when that array lies outside the main cluster
+major_arrays_trace.tsv	note	why a chromosome has no major array
+array_correspondence.tsv	haplotype, chrom, array_id, array_start0, array_end, array_kb, array_family, architecture_class	the major array (from major_arrays.tsv)	bp; kb
+array_correspondence.tsv	corresponding_genome, corresponding_chrom	the other genome and its corresponding chromosome (pair table, or derived from shared single-copy gene ids)
+array_correspondence.tsv	corresponding_major_array	major array of the corresponding chromosome; empty when it has none
+array_correspondence.tsv	placement_method	20-mers (colinear words that occur once in the flank); flank genes (single-copy genes by id); not placed; no corresponding chromosome
+array_correspondence.tsv	left_flank_placement, right_flank_placement	20-mers: placed interval, strand, share of the flank words on the best diagonal band, number of words; flank genes: the gene keys used
+array_correspondence.tsv	placement_note	shorter flank at a chromosome end, one flank only, flanks far apart, gene placement wide, or why nothing was placed
+array_correspondence.tsv	window_start0, window_end	position on the corresponding chromosome: placed flanks + pad (100 kb for 20-mers, 50 kb for genes)	bp
+array_correspondence.tsv	position_configuration	H = the major array of the corresponding chromosome overlaps the window; O = otherwise, the window holds >= o_min_bp (20 kb) of satellite runs; N = less; U = flanks not placed; X = no corresponding chromosome
+array_correspondence.tsv	satellite_kb_in_window	satellite run bp (element class satellite) of the corresponding genome in the window	kb
+array_correspondence.tsv	top_family_in_window	family with the most satellite run bp in the window; none
+array_correspondence.tsv	corresponding_major_array_in_window	yes / no
+array_correspondence.tsv	largest_locus_in_window, largest_locus_in_window_family, largest_locus_in_window_class	when not H: the array (locus) with the largest overlap with the window
+array_correspondence_pairs.tsv	haplotype_1, array_id_1, chrom_1	a major array of the first genome
+array_correspondence_pairs.tsv	haplotype_2, array_id_2, chrom_2	the major array of its corresponding chromosome
+array_correspondence_pairs.tsv	chroms_correspond_both_ways	yes when chrom_2 corresponds back to chrom_1
+array_correspondence_pairs.tsv	position_configuration_1, position_configuration_2	configuration of each array at the other's chromosome
+array_correspondence_pairs.tsv	reciprocal_pair	yes when the two arrays are H of each other
+array_correspondence_pairs.tsv	same_family, same_architecture_class	yes / no
